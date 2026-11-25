@@ -212,6 +212,26 @@ def _reset_revised_flag(decomp_path):
             f.write(body)
 
 
+def _review_passed(review_path, allow_issues=True):
+    """Whether the review approves the decomposition.
+
+    A missing, unreadable, errored or self-contradictory review (pass: true
+    with a failing score or a revise recommendation) is not a pass. With
+    ``allow_issues=False`` the pass must also list no issues (a clean pass).
+    """
+    from artifact_utils import read_frontmatter
+    try:
+        data, _ = read_frontmatter(review_path)
+    except Exception:
+        return False
+    score = data.get("score") if data else None
+    return bool(data and data.get("pass") is True
+                and data.get("recommendation") == "accept"
+                and isinstance(score, int) and score >= 10
+                and not data.get("error")
+                and (allow_issues or not data.get("issues")))
+
+
 def _run_script(cmd):
     result = subprocess.run(
         cmd, shell=True, capture_output=True, text=True)
@@ -307,6 +327,8 @@ def advance(state, dry_run=False):
         batch = state.get("batch", 0) + 1
         if not dry_run:
             state["batch"] = batch
+            state["revise_cycle"] = 0
+            state["no_edit_re_reviewed"] = []
             batch_file = f"tmp/pipeline-batch-{batch}-ids.txt"
             _copy_ids(batch_file, "tmp/pipeline-active-ids.txt")
         return "FETCH", f"BATCH_START → FETCH: batch={batch}"
@@ -323,27 +345,11 @@ def advance(state, dry_run=False):
 
     # --- REVIEW_DECOMP → REVISE_DECOMP (skip IDs with a clean pass) ---
     if phase == "REVIEW_DECOMP":
-        from artifact_utils import read_frontmatter
-        # Revise every ID unless its review passed with no issues at all.
-        # A pass with minor issues is still revised (all feedback applied);
-        # a missing, unreadable or self-contradictory review (pass: true with
-        # a failing score or a revise recommendation) is revised to be safe.
+        # Revise unless a clean pass; minor issues are still revised.
         revise_ids = []
         for strat_id in _read_ids("tmp/pipeline-active-ids.txt"):
             review_path = f"artifacts/epic-reviews/{strat_id}-decomp-review.md"
-            clean_pass = False
-            if os.path.exists(review_path):
-                try:
-                    data, _ = read_frontmatter(review_path)
-                    score = data.get("score") if data else None
-                    clean_pass = bool(data and data.get("pass") is True
-                                      and data.get("recommendation") == "accept"
-                                      and isinstance(score, int) and score >= 10
-                                      and not data.get("issues")
-                                      and not data.get("error"))
-                except Exception:
-                    pass
-            if not clean_pass:
+            if not _review_passed(review_path, allow_issues=False):
                 revise_ids.append(strat_id)
         if not revise_ids:
             return ("BATCH_DONE",
@@ -367,31 +373,47 @@ def advance(state, dry_run=False):
             _compute_ai_scores("tmp/pipeline-revise-ids.txt")
         return "RE_REVIEW_CHECK", "REVISE_DECOMP → RE_REVIEW_CHECK"
 
-    # --- RE_REVIEW_CHECK: did revision change anything? ---
+    # --- RE_REVIEW_CHECK: revision changed it, or first unchanged failure? ---
     if phase == "RE_REVIEW_CHECK":
         from artifact_utils import read_frontmatter
         check_ids = _read_ids("tmp/pipeline-revise-ids.txt")
-        revised_ids = []
+        no_edit_done = state.get("no_edit_re_reviewed") or []
+        re_review_ids = []
+        no_edit_ids = []
         for strat_id in check_ids:
             decomp_path = f"artifacts/epic-tasks/{strat_id}-decomposition.md"
+            review_path = f"artifacts/epic-reviews/{strat_id}-decomp-review.md"
             if os.path.exists(decomp_path):
                 try:
                     data, _ = read_frontmatter(decomp_path)
-                    if data and data.get("revised"):
-                        revised_ids.append(strat_id)
+                    if not data:
+                        continue
+                    if data.get("revised"):
+                        re_review_ids.append(strat_id)
+                    # Re-review a failed review once per batch even when
+                    # revision made no changes: the failure may be a reviewer
+                    # false negative, and a stale pass: false would block
+                    # submission. Repeating it would only re-sample the
+                    # reviewer on an identical artifact.
+                    elif (strat_id not in no_edit_done
+                          and not _review_passed(review_path)):
+                        re_review_ids.append(strat_id)
+                        no_edit_ids.append(strat_id)
                 except Exception:
                     pass
-        if not revised_ids:
-            return "BATCH_DONE", "RE_REVIEW_CHECK → BATCH_DONE: revision made no changes"
+        if not re_review_ids:
+            return ("BATCH_DONE",
+                    "RE_REVIEW_CHECK → BATCH_DONE: nothing to re-review")
         if not dry_run:
-            _write_ids("tmp/pipeline-revise-ids.txt", revised_ids)
+            state["no_edit_re_reviewed"] = no_edit_done + no_edit_ids
+            _write_ids("tmp/pipeline-revise-ids.txt", re_review_ids)
             # Delete old review files so the poller can detect fresh reviews
-            for strat_id in revised_ids:
+            for strat_id in re_review_ids:
                 review_path = f"artifacts/epic-reviews/{strat_id}-decomp-review.md"
                 if os.path.exists(review_path):
                     os.remove(review_path)
         return ("RE_REVIEW",
-                f"RE_REVIEW_CHECK → RE_REVIEW: {len(revised_ids)} revised")
+                f"RE_REVIEW_CHECK → RE_REVIEW: {len(re_review_ids)} to re-review")
 
     # --- RE_REVIEW → REVISE_CHECK ---
     if phase == "RE_REVIEW":
@@ -399,18 +421,12 @@ def advance(state, dry_run=False):
 
     # --- REVISE_CHECK: only revise again if review fails, with cycle cap ---
     if phase == "REVISE_CHECK":
-        from artifact_utils import read_frontmatter
         revise_ids = _read_ids("tmp/pipeline-revise-ids.txt")
         failing_ids = []
         for strat_id in revise_ids:
             review_path = f"artifacts/epic-reviews/{strat_id}-decomp-review.md"
-            if os.path.exists(review_path):
-                try:
-                    data, _ = read_frontmatter(review_path)
-                    if data and not data.get("pass", True):
-                        failing_ids.append(strat_id)
-                except Exception:
-                    pass
+            if not _review_passed(review_path):
+                failing_ids.append(strat_id)
         cycle = state.get("revise_cycle", 0)
         if failing_ids and cycle < 2:
             if not dry_run:
