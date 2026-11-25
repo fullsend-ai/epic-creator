@@ -1479,7 +1479,8 @@ judges:
         - pass <=> (score >= 10 AND no criterion at 0) (review-agent.md:106-110);
         - recommendation accept <=> pass (review-agent.md:109-110).
       It matters because a single inflated `pass` deletes the pipeline's whole
-      self-correction path: REVISE_CHECK reads only data.get("pass", True).
+      self-correction path: REVISE_CHECK trusts the review's own pass,
+      score and recommendation (_review_passed in pipeline_state.py).
 
       Integration fixes applied on top of the candidate body:
       - A6: the section regex is loosened — optional `Criterion` prefix,
