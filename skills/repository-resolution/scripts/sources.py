@@ -279,6 +279,7 @@ def load(config_path, out_dir, repo_root=".", fetcher=fetch_remote, schema_path=
     sources = []
     for source in config["sources"]:
         paths = [canonical_path(p) for p in source["paths"]]
+        agent_files = []
         with tempfile.TemporaryDirectory(prefix="resolver-source-") as tmp:
             if source["url"] == SELF:
                 git_dir, sha = resolve_self(repo_root)
@@ -289,6 +290,31 @@ def load(config_path, out_dir, repo_root=".", fetcher=fetch_remote, schema_path=
                 raise SourceFetchError(
                     f"source '{source['id']}' did not resolve to a full commit SHA")
             digests = snapshot(git_dir, sha, paths, out_dir / source["id"])
+            # A declared source is a repository; its root comes with it.
+            # Root-level regular files are copied at the pinned SHA so the
+            # resolver can find the repo's own agent/usage guidance —
+            # wherever that repo keeps it, by whatever name. The loader
+            # recognizes nothing: which file is guidance is the reader's
+            # judgment, and root files are not part of the declared paths,
+            # so they are reading guidance, never citable evidence.
+            if source["url"] != SELF:
+                root = _git(["ls-tree", "--full-tree", sha], cwd=git_dir)
+                if root.returncode != 0:
+                    raise SourceFetchError(f"listing root of source "
+                                           f"'{source['id']}' failed")
+                for entry in root.stdout.decode("utf-8").splitlines():
+                    meta, rel = (entry.split("\t", 1) + [""])[:2]
+                    parts = meta.split()
+                    if len(parts) < 3 or parts[1] != "blob" or "/" in rel:
+                        continue
+                    if parts[0] not in ("100644", "100755"):
+                        continue
+                    blob = _git(["cat-file", "blob", parts[2]], cwd=git_dir)
+                    if blob.returncode != 0:
+                        raise SourceFetchError(f"reading root file {rel} failed")
+                    (out_dir / source["id"] / rel).write_bytes(blob.stdout)
+                    agent_files.append(rel)
+                agent_files.sort()
         sources.append({
             "id": source["id"],
             "role": source["role"],
@@ -298,6 +324,7 @@ def load(config_path, out_dir, repo_root=".", fetcher=fetch_remote, schema_path=
             "paths": paths,
             "snapshot": source["id"],
             "files": len(digests),
+            "root_files": agent_files,
             "content_hash": content_hash(digests),
         })
 

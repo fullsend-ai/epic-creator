@@ -180,6 +180,41 @@ class TestLoad:
         assert (out / "manifest.json").exists()
         assert fetcher.calls == [(ARCH_URL, "main", ["architecture/v1"])]
 
+    def test_agent_files_are_copied_and_recorded(self, tmp_path, arch_repo):
+        (arch_repo / "AGENTS.md").write_text("# Agents\n")
+        (arch_repo / "AGENT_USAGE.md").write_text("# Usage\n")
+        _git(arch_repo, "add", "-A")
+        _git(arch_repo, "commit", "--quiet", "-m", "agent files")
+        fetcher = _local_fetcher({ARCH_URL: arch_repo})
+        out = tmp_path / "out"
+        manifest = sources.load(_write_config(tmp_path, _config()), out,
+                                fetcher=fetcher, schema_path=SCHEMA)
+        entry = manifest["sources"][0]
+        assert "AGENTS.md" in entry["root_files"]
+        assert "AGENT_USAGE.md" in entry["root_files"]
+        assert (out / "architecture/AGENT_USAGE.md").read_text() == "# Usage\n"
+        # guidance files are not part of the content hash (not evidence)
+        assert entry["files"] == 2
+
+    def test_agent_files_absent_is_an_empty_list(self, tmp_path, arch_repo):
+        fetcher = _local_fetcher({ARCH_URL: arch_repo})
+        manifest = sources.load(_write_config(tmp_path, _config()), tmp_path / "out",
+                                fetcher=fetcher, schema_path=SCHEMA)
+        assert "AGENTS.md" not in manifest["sources"][0]["root_files"]
+
+    def test_self_source_has_no_agent_files(self, tmp_path, arch_repo):
+        consumer = _make_repo(tmp_path / "consumer",
+                              {"config/mapping.yaml": "committed: true\n"})
+        config = _config()
+        config["sources"].append({"id": "mapping", "url": "self", "ref": "HEAD",
+                                  "paths": ["config/mapping.yaml"], "role": "mapping"})
+        manifest = sources.load(_write_config(tmp_path, config), tmp_path / "out",
+                                repo_root=consumer,
+                                fetcher=_local_fetcher({ARCH_URL: arch_repo}),
+                                schema_path=SCHEMA)
+        by_id = {s["id"]: s for s in manifest["sources"]}
+        assert by_id["mapping"]["root_files"] == []
+
     def test_content_hash_is_stable_and_content_sensitive(self, tmp_path, arch_repo):
         fetcher = _local_fetcher({ARCH_URL: arch_repo})
         config = _write_config(tmp_path, _config())
