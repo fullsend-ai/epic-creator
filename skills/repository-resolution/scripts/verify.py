@@ -114,9 +114,13 @@ def verify(manifest, root, request, result):
     hints = set(expected_phase1.get("hints", []))
 
     if result["status"] == "unresolved":
-        extra = sorted(set(result["candidates"]) - hints)
-        if extra:
-            errors.append(f"candidates: {extra} are not Phase 1 hints")
+        # Candidates may be Phase 1 hints or repositories named by
+        # conflicting architecture evidence; either way they must be known
+        # repository keys, never invented names.
+        known = load_component_map(manifest, root)
+        unknown = sorted(k for k in result["candidates"] if k not in known)
+        if unknown:
+            errors.append(f"candidates: {unknown} are not in the repository data")
         for i, ev in enumerate(result["evidence"]):
             error = _check_citation(manifest, root, ev, f"evidence[{i}]")
             if error:

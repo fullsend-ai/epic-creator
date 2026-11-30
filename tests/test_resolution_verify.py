@@ -164,11 +164,23 @@ class TestUnresolved:
         manifest, root = env
         assert verify.verify(manifest, root, _request(), self._unresolved()) == []
 
-    def test_candidates_must_come_from_hints(self, env):
+    def test_unknown_candidate_keys_are_rejected(self, env):
         manifest, root = env
-        result = self._unresolved(candidates=["kserve"])
+        result = self._unresolved(candidates=["invented-repo"])
         [error] = verify.verify(manifest, root, _request(), result)
-        assert "not Phase 1 hints" in error
+        assert "not in the repository data" in error
+
+    def test_candidates_from_conflicting_evidence_are_accepted(self, env):
+        """Two arch documents disagreeing about ownership is unresolved with
+        both repositories as candidates — the candidate need not be a hint."""
+        manifest, root = env
+        result = self._unresolved(
+            candidates=["kserve", "odh-dashboard"],
+            reason="conflicting evidence: the odh-dashboard document claims the "
+                   "BFF, but the kserve document says it replaced it",
+            evidence=[_evidence(quote="The ODH Dashboard is the web UI for "
+                                       "OpenShift AI")])
+        assert verify.verify(manifest, root, _request(), result) == []
 
     def test_available_evidence_is_still_checked(self, env):
         manifest, root = env

@@ -95,7 +95,14 @@ ticket and the mapping are maintained by people and can be wrong.
      evidence for the repository you chose instead, and record the
      overridden hint. An override is a signal that the mapping may need
      maintenance.
-5. If you cannot support a repository with evidence, do not include it. If
+5. Conflicting evidence: if two documents in the architecture context
+   disagree about which repository owns a responsibility this work needs —
+   for example, one document describes the responsibility and another says
+   it replaced that component — do not choose between them. Return
+   unresolved, with the reason "conflicting evidence: <the conflict, in
+   one sentence>" and both repositories as candidates, citing a quote for
+   each in the evidence list.
+6. If you cannot support a repository with evidence, do not include it. If
    you cannot support **any** repository, the result is unresolved.
 
 ### Repository details
@@ -150,7 +157,7 @@ overridden.
   "status": "unresolved",
   "phase1": {"hints": ["<key>"]},
   "reason": "<why no repository could be supported with evidence>",
-  "candidates": ["<keys from Phase 1 hints, if any>"],
+  "candidates": ["<candidate keys: Phase 1 hints, and any repositories named by conflicting evidence>"],
   "evidence": [
     {"source": "<source id>", "path": "<file path>", "quote": "<exact text you found, if any>"}
   ]
