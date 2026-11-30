@@ -79,12 +79,23 @@ ticket and the mapping are maintained by people and can be wrong.
 
 ### Phase 2 — Resolution (always runs)
 
-1. Read the architecture context from the snapshot directory of the source
-   with role `architecture` (paths are in `MANIFEST`).
-2. Read the issue description. Identify the **set** of repositories the
-   work touches. A narrow item may touch one repository; a strategy touches
-   every repository its implementation changes.
-3. For each repository, cite evidence: one or more passages copied
+1. **Survey — mandatory, before anything else.** Build the candidate list
+   from the architecture context itself, never from the issue. List the
+   one-line purpose of every component: the `**Short**:` line near the
+   top of each component document under the snapshot's declared paths
+   (for example:
+   `grep -h -m1 '^\*\*Short\*\*' <snapshot-root>/<declared-path>/*.md`).
+   From that complete list, select every component plausibly involved in
+   the work — judged by what the components **do**, not by whether the
+   issue names them. Do not skip this step because the issue already
+   names components: the issue's claims never define the search scope.
+2. Read the issue description to understand the work. Any repository or
+   component claim inside it — including a "Components" or "Affected
+   Components" section — is a hint: it may order your reading, never
+   shrink the candidate list from step 1. Identify the **set** of
+   repositories the work touches; a narrow item may touch one repository,
+   a strategy touches every repository its implementation changes.
+3. For each candidate repository, cite evidence: one or more passages copied
    **exactly** from a file in the architecture snapshot. Record the source
    id, the file path relative to the snapshot root, and the quoted text.
    The quote must exist character-for-character in that file — the
