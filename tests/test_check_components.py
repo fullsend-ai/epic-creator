@@ -16,6 +16,7 @@ from check_components import (
     STATUS_VALID,
     check_component,
     check_strategy,
+    confident_suggestion,
     format_result,
     suggest_components,
 )
@@ -27,6 +28,11 @@ FM_SCRIPT = os.path.join(SCRIPTS, "frontmatter.py")
 
 VALID = {"MLflow", "vLLM", "Documentation", "Model Serving Runtimes",
          "AI Pipelines"}
+# Snapshot of the shapes in the real component list (names, not the list).
+SNAPSHOT = {"AutoML", "MLflow", "RAG", "Agentic", "llm-d", "Documentation",
+            "Model Registry", "Model Serving", "Model Runtimes", "Dashboard",
+            "Notebooks", "Training", "Feature Store", "AI Pipelines", "vLLM",
+            "Distributed Inference"}
 STRAT = "RHAISTRAT-9999"
 
 
@@ -81,6 +87,50 @@ class TestSuggestComponents:
         many = {f"Widget {i}" for i in range(10)}
         assert len(suggest_components("Widget", many)) <= 3
 
+    def test_containment_respects_token_boundaries(self):
+        # "rag" is a substring of "storage" and "average" but not a token.
+        assert "RAG" not in suggest_components(
+            "Model Registry Storage", SNAPSHOT)
+        assert suggest_components("average coverage", SNAPSHOT) == []
+
+    def test_containment_still_matches_across_separators(self):
+        assert suggest_components("automl BFF", SNAPSHOT)[0] == "AutoML"
+        assert suggest_components(
+            "mlflow-kubernetes-plugins", SNAPSHOT)[0] == "MLflow"
+        assert suggest_components("llm-d-kv-cache", SNAPSHOT)[0] == "llm-d"
+        assert suggest_components(
+            "agentic-starter-kits", SNAPSHOT)[0] == "Agentic"
+
+    def test_containment_hits_ranked_longest_first(self):
+        valid = {"AI", "Model", "Model Registry", "Registry Tools Plugin"}
+        assert suggest_components(
+            "model registry tools plugin", valid)[:2] == [
+                "Registry Tools Plugin", "Model Registry"]
+
+    @pytest.mark.parametrize("name", [
+        "automl data loaders", "automl BFF", "automl frontend module"])
+    def test_production_names_suggest_automl(self, name):
+        assert suggest_components(name, SNAPSHOT)[0] == "AutoML"
+
+    def test_production_name_without_canonical_match(self):
+        assert suggest_components("odh-model-controller", SNAPSHOT) == []
+
+
+class TestConfidentSuggestion:
+    def test_exact_case_insensitive(self):
+        assert confident_suggestion("mlflow", VALID) == "MLflow"
+
+    def test_parenthetical(self):
+        assert confident_suggestion("MLflow (AI Gateway)", VALID) == "MLflow"
+        assert confident_suggestion("Gateway (vllm)", VALID) == "vLLM"
+
+    def test_containment_is_not_confident(self):
+        assert confident_suggestion("automl BFF", SNAPSHOT) is None
+
+    def test_no_match(self):
+        assert confident_suggestion("Quantum Billing Portal", VALID) is None
+        assert confident_suggestion(None, VALID) is None
+
 
 class TestCheckComponent:
     def test_valid_name(self):
@@ -124,6 +174,27 @@ class TestCheckStrategy:
             (f"{STRAT}-E001", STATUS_VALID),
         ]
 
+    def test_strategy_id_prefix_does_not_match_longer_id(self, tmp_dir):
+        _write_epic("RHAISTRAT-12-E001", "MLflow")
+        _write_epic("RHAISTRAT-123-E001", "Unrelated")
+        _write_epic("RHAISTRAT-123-BRANCH-A-E002", "Unrelated")
+        short = check_strategy("artifacts", "RHAISTRAT-12", VALID)
+        assert [r["epic_id"] for r in short] == ["RHAISTRAT-12-E001"]
+        longer = check_strategy("artifacts", "RHAISTRAT-123", VALID)
+        assert [r["epic_id"] for r in longer] == [
+            "RHAISTRAT-123-BRANCH-A-E002", "RHAISTRAT-123-E001"]
+
+    def test_epic_without_frontmatter_is_invalid(self, tmp_dir):
+        path = f"artifacts/epic-tasks/{STRAT}-E001.md"
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w") as f:
+            f.write("## Title\n\nNo frontmatter here.\n")
+        results = check_strategy("artifacts", STRAT, VALID)
+        assert len(results) == 1
+        assert results[0]["epic_id"] == f"{STRAT}-E001"
+        assert results[0]["status"] == STATUS_INVALID
+        assert results[0]["component"] == ""
+
 
 class TestCli:
     def test_all_valid_exits_zero(self, tmp_dir):
@@ -144,6 +215,22 @@ class TestCli:
         assert f'frontmatter.py set {path} component=MLflow' \
             in result.stdout
         assert "needs_component=true" in result.stdout
+
+    def test_containment_match_prints_candidates_not_fix(self, tmp_dir):
+        _write_components(SNAPSHOT)
+        _write_epic(f"{STRAT}-E001", "automl BFF")
+        result = _run(STRAT)
+        assert result.returncode == 1
+        assert "Candidates (verify scope): 'AutoML'" in result.stdout
+        assert "Fix:" not in result.stdout
+        assert "needs_component=true" in result.stdout
+
+    def test_storage_name_does_not_suggest_rag(self, tmp_dir):
+        _write_components(SNAPSHOT)
+        _write_epic(f"{STRAT}-E001", "Model Registry Storage")
+        result = _run(STRAT)
+        assert result.returncode == 1
+        assert "RAG" not in result.stdout
 
     def test_needs_component_flag_exits_zero(self, tmp_dir):
         _write_components()
@@ -196,7 +283,7 @@ class TestFormatResult:
         message = format_result({
             "path": path, "epic_id": "E001", "component": "MLflow (x)",
             "needs_component": None, "status": STATUS_INVALID,
-            "suggestions": ['ML"$(id)"flow'],
+            "suggestions": ['ML"$(id)"flow'], "confident": True,
         })
         fix_lines = [ln for ln in message.splitlines() if "frontmatter.py" in ln]
         assert len(fix_lines) == 2

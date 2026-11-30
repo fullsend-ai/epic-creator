@@ -214,7 +214,16 @@ def _build_plan(epics, valid_components):
         # Only validate when the component cache is available (not None).
         # None means the cache file is missing — pass through the
         # frontmatter value rather than stripping valid components.
-        if needs_component:
+        if (needs_component and valid_components is not None
+                and raw_component in valid_components):
+            # Contradiction: flagged, yet the component is canonical.
+            # Keep the valid component rather than silently dropping it.
+            component = raw_component
+            needs_component = False
+            print(f"  WARNING: {epic_id} has needs_component=true but "
+                  f"component {raw_component!r} is canonical — keeping "
+                  f"the component", file=sys.stderr)
+        elif needs_component:
             component = None
         elif valid_components is not None:
             component = validate_component(raw_component, valid_components)

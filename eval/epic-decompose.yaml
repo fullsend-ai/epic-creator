@@ -1733,6 +1733,12 @@ judges:
                   + ("" if len(bad) <= 8 else " (+%d more)" % (len(bad) - 8)))
       if not checked:
           return (True, "no epic carries a readable component value")
+      if checked > 1 and flagged == checked:
+          # needs_component is an escape hatch, not a way to skip choosing a
+          # component: flagging every epic of a decomposition is a failure.
+          return (False, "all %d checked epics set needs_component=true;"
+                         " at least one should map to a canonical component"
+                  % checked)
       return (True, "all %d epic components are canonical or explicitly"
                     " flagged (%d needs_component; %d in the list)"
               % (checked, flagged, len(valid)))

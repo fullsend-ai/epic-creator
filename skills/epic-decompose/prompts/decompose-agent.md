@@ -58,7 +58,7 @@ If the strategy contains a Staff Engineer Input section that is non-empty (beyon
 
 ## Step 2: Build Component Graph
 
-**Component name constraint:** Read `.context/rhai-components.txt` for the canonical list of RHAI Jira components. When assigning a component to an epic, you MUST use a name from this list. Match the strategy's Affected Components to the closest canonical name. If no reasonable match exists, use the closest parent-level component (e.g. "Model Serving Runtimes" for a new runtime not yet in the list). Log any non-obvious mappings in the decomposition summary. Only if no canonical component — not even a parent-level one — genuinely fits, set `needs_component=true` on the epic and keep the most descriptive name in `component`; the epic is then created without a Jira component and labeled for human review. Do not use `needs_component` to avoid choosing between plausible canonical names, and do not force a misleading mapping just to avoid it.
+**Component name constraint:** Read `.context/rhai-components.txt` for the canonical list of RHAI Jira components. When assigning a component to an epic, you MUST use a name from this list. Match the strategy's Affected Components to the closest canonical name. If no reasonable match exists, use the closest parent-level component (e.g. "Model Runtimes" for a new runtime not yet in the list). Log any non-obvious mappings in the decomposition summary. Only if no canonical component — not even a parent-level one — genuinely fits, set `needs_component=true` on the epic and keep the most descriptive name in `component`; the epic is then created without a Jira component and labeled for human review. Do not use `needs_component` to avoid choosing between plausible canonical names, and do not force a misleading mapping just to avoid it. Record a one-line justification for every `needs_component` epic in the decomposition summary (epic, descriptive name, why no canonical component fits).
 
 For each (component, change, owner team) tuple from the Affected Components table:
 
@@ -316,7 +316,7 @@ python3 scripts/frontmatter.py set artifacts/epic-tasks/{ID}-E001.md \
     investigation_signals.human_judgment_required=0
 ```
 
-Add optional fields only when non-null: `implementation_type=<value>`, `branch=<value>`, `gated_by=<epic_id>`, `gate_failure_impact.action=<value> gate_failure_impact.fallback_approach="<text>"`. Every epic that depends on an Investigation should have `gated_by` pointing to that Investigation (see Rule 3).
+Add optional fields only when non-null: `implementation_type=<value>`, `needs_component=true` (only when no canonical component fits — see Step 2), `branch=<value>`, `gated_by=<epic_id>`, `gate_failure_impact.action=<value> gate_failure_impact.fallback_approach="<text>"`. Every epic that depends on an Investigation should have `gated_by` pointing to that Investigation (see Rule 3).
 
 Do **not** include `ai_implementability` or `ai_implementability_score` — the pipeline computes those from `ai_signals` (Implementation) or `investigation_signals` (Investigation) automatically.
 
@@ -334,7 +334,7 @@ Then check every epic's component against the canonical list:
 python3 scripts/check_components.py {ID}
 ```
 
-A non-zero exit lists each `INVALID` or `CONFLICT` epic with the closest canonical names and the exact fix command. Correct each one (set `component` to the canonical name that fits, or set `needs_component=true` only when none fits — see Step 2) and re-run until it exits 0. `FLAGGED` lines are informational.
+A non-zero exit lists each `INVALID`, `CONFLICT` or `BAD FLAG` epic with the closest canonical names and the exact fix command. Correct each one (set `component` to the canonical name that fits, or set `needs_component=true` only when none fits — see Step 2) and re-run until it exits 0. `FLAGGED` lines are informational.
 
 Then, as your **final action** — after every epic file is written and any divergence is fixed — mark the decomposition complete:
 
@@ -361,6 +361,7 @@ If an Investigation epic has ≤3 bounded outcomes that change downstream struct
    - `branch=<letter>` — the outcome label, matching the `-BRANCH-<letter>-` in the filename (`branch=A` for `{ID}-BRANCH-A-E003.md`).
    - `gated_by={ID}-E001` — the `epic_id` of the **main-plan Investigation** whose outcome selects this branch (must be a real main-plan epic). It **MUST also appear in this branch epic's `dependencies`** — `gated_by` is always a member of `dependencies` (the branch cannot start until the Investigation resolves).
    - `gate_failure_impact.action=<rewrite|remove|add_remediation> gate_failure_impact.fallback_approach="<text>"`.
+   - `needs_component=true` — optional, only when no canonical component fits (see Step 2).
 
    ```bash
    python3 scripts/frontmatter.py set artifacts/epic-tasks/{ID}-BRANCH-A-E003.md \

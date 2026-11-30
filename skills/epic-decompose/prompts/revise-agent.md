@@ -21,7 +21,7 @@ Epic files: artifacts/epic-tasks/{ID}-E*.md
 
 **Only fix issues the reviewer identified.** If a criterion scored full points, don't touch it. Never rewrite the entire decomposition from scratch.
 
-If the review passed all criteria with no issues to fix, skip to Step 3.
+If the review passed all criteria with no issues to fix, skip to Step 4.
 
 For each issue in the review's `issues` list, apply the appropriate correction:
 
@@ -39,7 +39,7 @@ For each issue in the review's `issues` list, apply the appropriate correction:
 - **Scope duplication across sibling epics**: Two or more epics independently build the same data structure, UI surface, or API endpoint. Merge the overlapping epics into one, or re-split along an architectural sub-system boundary (e.g., backend vs. frontend) instead of the current axis. Deduplicate acceptance criteria and scope. Delete any epic files that were merged away and update the decomposition summary.
 - **Multi-component/team epic**: Split into separate epics per the component/team tuple rule. Assign new epic IDs continuing the sequence (e.g., if last epic is E007, new ones are E008, E009).
 - **Oversized epic**: Split by sub-deliverable into smaller epics.
-- **Non-canonical component**: Run `python3 scripts/check_components.py {ID}` for the closest canonical names. Change only the epic's component fields (`component`, and `needs_component` where noted below) — e.g. `python3 scripts/frontmatter.py set <epic file> component="<canonical name>"` — to the canonical name that fits its scope (the owning or parent-level component). Only if no canonical component fits, keep the descriptive name and set `needs_component=true` instead, so the epic goes to human review rather than getting a misleading component. If the reviewer named a canonical component for a `needs_component: true` epic, set that component and `needs_component=false`.
+- **Non-canonical component** (`INVALID`, `CONFLICT` or `BAD FLAG`): Run `python3 scripts/check_components.py {ID}` for the closest canonical names. Change only the epic's component fields (`component`, and `needs_component` where noted below) — e.g. `python3 scripts/frontmatter.py set <epic file> component="<canonical name>"` — to the canonical name that fits its scope (the owning or parent-level component). Only if no canonical component fits, keep the descriptive name and set `needs_component=true` instead, so the epic goes to human review rather than getting a misleading component. If the reviewer named a canonical component for a `needs_component: true` epic, set that component and `needs_component=false`.
 
 ### Type Correctness issues
 - **Investigation should be Implementation**: Change the `type` field to Implementation. Remove downstream blocking edges if the epic doesn't actually determine downstream structure. Add concrete artifact description.
@@ -62,32 +62,35 @@ For each issue in the review's `issues` list, apply the appropriate correction:
 
 ## Step 3: Update Decomposition Summary
 
-If no corrections were needed (review passed with no issues):
-
-```bash
-python3 scripts/frontmatter.py set artifacts/epic-tasks/{ID}-decomposition.md revised=false
-```
-
-Skip the remaining updates — nothing changed.
+If no corrections were needed (review passed with no issues), skip the updates below — nothing changed — and go to Step 4.
 
 If corrections were applied:
 
 1. Update the **Epic List** table to reflect any added, removed, or modified epics
 2. Update the **Dependency DAG** diagram
 3. Update the **HLR Traceability Matrix** if HLR mappings changed
-4. Update frontmatter:
+4. If you set `needs_component=true` on any epic, add a one-line justification for it to the summary (epic ID, the descriptive component name, and why no canonical component — not even a parent-level one — fits)
+5. Update frontmatter (do **not** set `revised` yet — that happens in Step 5):
 
 ```bash
-python3 scripts/frontmatter.py set artifacts/epic-tasks/{ID}-decomposition.md revised=true epic_count=<N> critical_path_length=<N>
+python3 scripts/frontmatter.py set artifacts/epic-tasks/{ID}-decomposition.md epic_count=<N> critical_path_length=<N>
 ```
 
 ## Step 4: Verify Consistency
 
-Before finishing, verify:
+Before marking the revision complete, verify:
 - All epic files have valid frontmatter with all required fields
 - No circular dependencies in the DAG
 - Every epic referenced in `dependencies` lists actually exists as a file
 - `epic_count` in the summary matches the actual number of epic files
-- `python3 scripts/check_components.py {ID}` exits 0
+- `python3 scripts/check_components.py {ID}` exits 0 (fix every `INVALID`, `CONFLICT` and `BAD FLAG` line and re-run; `FLAGGED` lines are informational)
 
-Do not return a summary. Your work is complete when you have run `frontmatter.py set` with `revised=true` (changes made) or `revised=false` (no corrections needed). The pipeline uses this field to detect that the revision agent has finished.
+## Step 5: Mark Completion
+
+As your **final action** — only after Step 4 passes — run `frontmatter.py set` with `revised=true` (changes made) or `revised=false` (no corrections needed):
+
+```bash
+python3 scripts/frontmatter.py set artifacts/epic-tasks/{ID}-decomposition.md revised=<true|false>
+```
+
+Do not return a summary. Your work is complete when you have set `revised`. The pipeline uses this field to detect that the revision agent has finished.

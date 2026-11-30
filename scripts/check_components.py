@@ -52,42 +52,89 @@ def load_components(path=COMPONENTS_PATH):
         return {line.strip() for line in f if line.strip()}
 
 
+def _exact_matches(name, by_lower):
+    """Canonical names that match `name` exactly, ignoring case.
+
+    Also tries the name with any parenthetical removed, and the
+    parenthetical text itself. These are high-confidence matches.
+    """
+    matches = []
+
+    def add(comp):
+        if comp and comp not in matches:
+            matches.append(comp)
+
+    add(by_lower.get(name.lower()))
+    stripped = re.sub(r"\s*\([^)]*\)", "", name).strip().lower()
+    add(by_lower.get(stripped))
+    for inner in re.findall(r"\(([^)]*)\)", name):
+        add(by_lower.get(inner.strip().lower()))
+    return matches
+
+
+def _by_lower(valid_components):
+    by_lower = {}
+    for comp in sorted(valid_components):
+        by_lower.setdefault(comp.lower(), comp)
+    return by_lower
+
+
+def _contains_token(haystack, needle):
+    """True if `needle` occurs in `haystack` on token boundaries.
+
+    Hyphens and spaces count as boundaries ("automl" is in "automl BFF",
+    "llm-d" is in "llm-d-kv-cache"), but "rag" is not in "storage".
+    """
+    return re.search(r"(?<![a-z0-9])" + re.escape(needle) + r"(?![a-z0-9])",
+                     haystack) is not None
+
+
+def confident_suggestion(name, valid_components):
+    """Return the canonical name that `name` matches exactly, or None.
+
+    Case-insensitive exact and parenthetical matches only. Containment and
+    fuzzy matches are candidates to verify, not safe to apply blindly.
+    """
+    name = (name or "").strip()
+    if not name or not valid_components:
+        return None
+    matches = _exact_matches(name, _by_lower(valid_components))
+    return matches[0] if matches else None
+
+
 def suggest_components(name, valid_components, limit=MAX_SUGGESTIONS):
     """Return up to `limit` canonical names closest to `name`, best first.
 
     Tries, in order: a case-insensitive exact match, the name with any
     parenthetical removed (and the parenthetical text itself), canonical
-    names contained in the name or containing it, and finally fuzzy
-    string similarity.
+    names contained in the name or containing it on token boundaries
+    (longest first), and finally fuzzy string similarity.
     """
     name = (name or "").strip()
     if not name or not valid_components:
         return []
-    by_lower = {}
-    for comp in sorted(valid_components):
-        by_lower.setdefault(comp.lower(), comp)
+    by_lower = _by_lower(valid_components)
 
-    suggestions = []
+    suggestions = list(_exact_matches(name, by_lower))
 
     def add(comp):
         if comp and comp not in suggestions:
             suggestions.append(comp)
 
     lower = name.lower()
-    add(by_lower.get(lower))
-
     stripped = re.sub(r"\s*\([^)]*\)", "", name).strip().lower()
-    add(by_lower.get(stripped))
-    for inner in re.findall(r"\(([^)]*)\)", name):
-        add(by_lower.get(inner.strip().lower()))
 
     # Containment needs a minimum length so short names like "AI" do not
-    # match almost everything.
-    for comp_lower, comp in by_lower.items():
-        if len(comp_lower) >= 3 and (comp_lower in lower
+    # match almost everything, and token boundaries so "RAG" does not match
+    # "Storage".
+    contained = [
+        comp for comp_lower, comp in by_lower.items()
+        if len(comp_lower) >= 3 and (_contains_token(lower, comp_lower)
                                      or (len(lower) >= 3
-                                         and lower in comp_lower)):
-            add(comp)
+                                         and _contains_token(comp_lower,
+                                                             lower)))]
+    for comp in sorted(contained, key=lambda c: (-len(c), c)):
+        add(comp)
 
     for match in difflib.get_close_matches(
             stripped or lower, list(by_lower), n=limit, cutoff=0.6):
@@ -146,6 +193,8 @@ def check_strategy(artifacts_dir, strat_id, valid_components):
             "needs_component": data.get("needs_component"),
             "status": status,
             "suggestions": suggestions,
+            "confident": bool(suggestions) and suggestions[0]
+            == confident_suggestion(component, valid_components),
         })
     return results
 
@@ -161,10 +210,13 @@ def format_result(result):
                  f"{COMPONENTS_PATH}."]
         if result["suggestions"]:
             names = ", ".join(repr(s) for s in result["suggestions"])
-            lines.append(f"  Closest canonical names: {names}")
-            lines.append("  Fix: " + shlex.join(
-                ["python3", "scripts/frontmatter.py", "set", path,
-                 f"component={result['suggestions'][0]}"]))
+            if result.get("confident"):
+                lines.append(f"  Closest canonical names: {names}")
+                lines.append("  Fix: " + shlex.join(
+                    ["python3", "scripts/frontmatter.py", "set", path,
+                     f"component={result['suggestions'][0]}"]))
+            else:
+                lines.append(f"  Candidates (verify scope): {names}")
         else:
             lines.append("  No close canonical name found. Pick the owning "
                          "or parent-level component from the list.")
@@ -181,7 +233,7 @@ def format_result(result):
     if status == STATUS_BAD_FLAG:
         return (f"BAD FLAG {epic_id}: needs_component is "
                 f"{result['needs_component']!r}, expected true or false "
-                f"(submit.py would reject this epic).\n"
+                f"(submit.py would skip this epic and continue).\n"
                 "  Fix: " + shlex.join(
                     ["python3", "scripts/frontmatter.py", "set", path,
                      "needs_component=true"]) + " or needs_component=false")
