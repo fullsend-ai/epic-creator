@@ -10,11 +10,11 @@ topics:
 # 1. Descriptor-driven planning workloads
 
 Date: 2026-10-11
-Updated: 2026-10-18 — align submission, recovery, producer contracts and verification with the implementation.
+Updated: 2026-11-30 — split into its own review PR; implementation stays in [#40](https://github.com/fullsend-ai/epic-creator/pull/40).
 
 ## Status
 
-Proposed — awaiting team review. The implementation PR is the review vehicle.
+Proposed — awaiting team review. This ADR is reviewed in its own pull request; the implementation is [PR #40](https://github.com/fullsend-ai/epic-creator/pull/40).
 
 ## Context
 
