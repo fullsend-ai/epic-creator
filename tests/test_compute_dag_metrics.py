@@ -9,7 +9,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
 import pipeline_state
 from artifact_utils import read_frontmatter, write_frontmatter
-from compute_dag_metrics import compute_for_strategy, compute_metrics, longest_chain
+import compute_dag_metrics
+from compute_dag_metrics import MetricsError, compute_for_strategy, compute_metrics, longest_chain
 
 SID = "RHAISTRAT-9100"
 DIR = "artifacts/epic-tasks"
@@ -94,10 +95,26 @@ class TestComputeMetrics:
 
     def test_cycle_not_computable(self, tmp_dir):
         _epic("E001", ["E002"]); _epic("E002", ["E001"])
-        assert compute_metrics(SID) is None
+        with pytest.raises(MetricsError, match="cycle"):
+            compute_metrics(SID)
+
+    def test_cycle_confined_to_a_branch_not_computable(self, tmp_dir):
+        # The main plan alone is acyclic; the cycle lives between two branch epics.
+        _epic("E001"); _epic("E002", ["E001"])
+        _epic("BRANCH-A-E003", ["E001", "BRANCH-A-E004"]); _epic("BRANCH-A-E004", ["BRANCH-A-E003"])
+        with pytest.raises(MetricsError, match="cycle"):
+            compute_metrics(SID)
 
     def test_no_epics(self, tmp_dir):
-        assert compute_metrics(SID) is None
+        with pytest.raises(MetricsError, match="no epic files"):
+            compute_metrics(SID)
+
+    def test_malformed_epic_yaml(self, tmp_dir):
+        _epic("E001")
+        with open(os.path.join(DIR, f"{SID}-E002.md"), "w") as f:
+            f.write("---\nepic_id: [unclosed\ndependencies: []\n---\n")
+        with pytest.raises(MetricsError, match=f"{SID}-E002.md"):
+            compute_metrics(SID)
 
 
 class TestComputeForStrategy:
@@ -138,6 +155,46 @@ class TestComputeForStrategy:
         assert compute_for_strategy(SID) is False
         assert not os.path.exists(os.path.join(DIR, f"{SID}-decomposition.md"))
 
+    def test_branch_cycle_leaves_summary_unchanged(self, tmp_dir):
+        _epic("E001"); _epic("E002", ["E001"])
+        _epic("BRANCH-A-E003", ["E001", "BRANCH-A-E004"]); _epic("BRANCH-A-E004", ["BRANCH-A-E003"])
+        path = _summary(epic_count=9, cpl=9)
+        assert compute_for_strategy(SID) is False
+        data, _ = read_frontmatter(path)
+        assert (data["epic_count"], data["critical_path_length"]) == (9, 9)
+
+    def test_malformed_summary_yaml_is_reported_not_raised(self, tmp_dir):
+        _epic("E001")
+        with open(os.path.join(DIR, f"{SID}-decomposition.md"), "w") as f:
+            f.write("---\nparent_strat: [unclosed\n---\n")
+        assert compute_for_strategy(SID) is False
+
+
+class TestCli:
+    def _run(self, monkeypatch, *ids):
+        monkeypatch.setattr(sys, "argv", ["compute_dag_metrics.py", *ids])
+        with pytest.raises(SystemExit) as exc:
+            compute_dag_metrics.main()
+        return exc.value.code
+
+    def test_exit_zero_when_every_strategy_computed(self, tmp_dir, monkeypatch):
+        _epic("E001"); _summary()
+        assert self._run(monkeypatch, SID) == 0
+
+    def test_one_malformed_strategy_does_not_stop_the_others(self, tmp_dir, monkeypatch):
+        bad, good = "RHAISTRAT-9101", "RHAISTRAT-9102"
+        with open(os.path.join(DIR, f"{bad}-E001.md"), "w") as f:
+            f.write("---\nepic_id: [unclosed\n---\n")
+        _summary(sid=bad)
+        _epic("E001", sid=good); _epic("E002", ["E001"], sid=good)
+        path = _summary(epic_count=2, cpl=1, sid=good)
+        assert self._run(monkeypatch, bad, good) == 1
+        data, _ = read_frontmatter(path)
+        assert data["critical_path_length"] == 2
+
+    def test_usage(self, monkeypatch):
+        assert self._run(monkeypatch) == 2
+
 
 class TestPipelineHook:
     @pytest.mark.parametrize("phase,ids_file", [
@@ -151,6 +208,19 @@ class TestPipelineHook:
         monkeypatch.setattr(pipeline_state, "_compute_dag_metrics", lambda f: calls.append(("dag", f)))
         pipeline_state.advance({"phase": phase})
         assert ("dag", ids_file) in calls and ("ai", ids_file) in calls
+
+    def test_failure_is_reported_and_the_transition_proceeds(self, tmp_dir, monkeypatch, capsys):
+        import subprocess
+        os.makedirs("tmp")
+        with open("tmp/pipeline-active-ids.txt", "w") as f:
+            f.write(SID + "\n")
+        monkeypatch.setattr(pipeline_state, "_compute_ai_scores", lambda f: None)
+        monkeypatch.setattr(pipeline_state.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(
+            a, 1, stdout="", stderr=f"  {SID}: NOT computed, summary left unchanged: cycle\n"))
+        nxt, _ = pipeline_state.advance({"phase": "DECOMPOSE"})
+        assert nxt == "REVIEW_DECOMP"
+        err = capsys.readouterr().err
+        assert "NOT computed" in err and "WARNING: compute_dag_metrics.py exited 1" in err
 
     def test_not_run_on_dry_run(self, tmp_dir, monkeypatch):
         calls = []
