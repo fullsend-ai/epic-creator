@@ -90,7 +90,14 @@ def test_quick_mode_names_existing_cases():
     assert all((CASES / n).is_dir() for n in names), names
 
 
-def _write_raw(raw_dir, key, synthetic, slug, notes, **meta):
+_ABSENT = object()
+
+
+def _write_raw(raw_dir, key, synthetic, slug, notes, sme_substantive=False, **meta):
+    """Write a raw snapshot + meta. ``sme_substantive`` is always written
+    (the builder requires it); pass ``_ABSENT`` to omit the key."""
+    if sme_substantive is not _ABSENT:
+        meta["sme_substantive"] = sme_substantive
     (raw_dir / f"{key}.raw.md").write_text(textwrap.dedent(f"""\
         ---
         real_key: {key}
@@ -165,6 +172,14 @@ def test_builder_rejects_non_bool_sme_flag(builder_env):
         _build_all(raw)
 
 
+def test_builder_rejects_absent_sme_flag(builder_env):
+    raw, _, _ = builder_env
+    _write_raw(raw, "RHAISTRAT-1", "RHAISTRAT-7001", "case-091-real-sme", "notes\n",
+               sme_substantive=_ABSENT)
+    with pytest.raises(SystemExit, match="sme_substantive"):
+        _build_all(raw)
+
+
 def test_builder_rejects_empty_component_list(builder_env):
     raw, _, comps = builder_env
     comps.write_text("\n   \n")
@@ -173,14 +188,42 @@ def test_builder_rejects_empty_component_list(builder_env):
         _build_all(raw)
 
 
+@pytest.mark.parametrize("rejection", ["absent-sme", "non-bool-sme", "empty-components"])
+def test_rejected_case_leaves_existing_files_untouched(builder_env, rejection):
+    """Validation runs before the first write, so a rejected case is not clobbered."""
+    raw, cases, comps = builder_env
+    sme = {"absent-sme": _ABSENT, "non-bool-sme": "true"}.get(rejection, False)
+    if rejection == "empty-components":
+        comps.write_text("\n")
+    _write_raw(raw, "RHAISTRAT-1", "RHAISTRAT-7001", "case-091-real-sme", "notes\n",
+               sme_substantive=sme)
+
+    case_dir = cases / "case-091-real-sme"
+    seeded = {
+        case_dir / "artifacts" / "strat-tasks" / "RHAISTRAT-7001.md": "old strategy\n",
+        case_dir / "input.yaml": "old input\n",
+        case_dir / "annotations.yaml": "old annotations\n",
+    }
+    for path, content in seeded.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+
+    with pytest.raises(SystemExit):
+        _build_all(raw)
+
+    for path, content in seeded.items():
+        assert path.read_text() == content
+    written = {p for p in case_dir.rglob("*") if p.is_file()}
+    assert written == set(seeded)
+
+
 @pytest.mark.parametrize("case_dir", REAL_DIRS, ids=lambda p: p.name)
 def test_render_matches_committed_layout(case_dir):
     """The renderer reproduces every committed real case byte for byte."""
     committed = (case_dir / "annotations.yaml").read_text()
     ann = yaml.safe_load(committed)
-    meta = {"notes": ann["notes"]}
-    for key in ("sme_substantive", "expected_triage"):
-        if key in ann:
-            meta[key] = ann[key]
+    meta = {"notes": ann["notes"], "sme_substantive": ann.get("sme_substantive", False)}
+    if "expected_triage" in ann:
+        meta["expected_triage"] = ann["expected_triage"]
     rendered = build_real_cases.render_annotations(ann["strat_id"], meta, _lines(REAL_COMPONENTS))
     assert rendered == committed

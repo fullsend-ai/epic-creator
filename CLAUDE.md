@@ -116,7 +116,8 @@ applied by script:
 python3 eval/scripts/extract_strategy.py <mcp-tool-result.json>
 # 2. per strategy, an LLM pass writes eval/.raw/<KEY>.tokens.yaml (semantic PII)
 #    and <KEY>.meta.yaml (case slug, arch files, grader notes, and
-#    sme_substantive: true when the SME section is substantive)
+#    sme_substantive, required for every strategy: true when the SME
+#    section is substantive, otherwise false)
 # 3. resolve originals -> fictional values globally in eval/.entity-map.yaml,
 #    then build the cases (re-keys tickets, redacts links, provisions .context)
 python3 eval/scripts/build_real_cases.py

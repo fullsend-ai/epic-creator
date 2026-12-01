@@ -21,7 +21,11 @@ The emitted ``annotations.yaml`` carries the two judge-gating fields:
 ``valid_components`` (mirrors the shared real component list; gates
 ``component_vocabulary``) and ``sme_substantive`` (from ``<KEY>.meta.yaml``;
 gates ``sme_input_fidelity``).  Dropping either silently skips that judge for
-the case, so they are generated here rather than hand-edited afterwards.  A
+the case, so they are generated here rather than hand-edited afterwards.
+``sme_substantive`` is required in every ``<KEY>.meta.yaml`` (``true`` or
+``false``): a missing or non-bool flag aborts the build instead of silently
+disabling the judge.  Component list and annotations are validated before any
+file of a case is written, so a rejected case leaves the tree untouched.  A
 rebuild must reproduce the committed cases byte for byte; see
 ``tests/test_eval_dataset.py``.
 
@@ -175,9 +179,12 @@ def render_annotations(synth_key, meta, components):
     the per-strategy flag recorded in ``<KEY>.meta.yaml`` by the review pass.
     """
     text = _dump({"strat_id": synth_key, "tier": "real"})
-    sme = meta.get("sme_substantive", False)
+    case_id = meta.get("case_slug", synth_key)
+    if "sme_substantive" not in meta:
+        raise SystemExit(f"{case_id}: sme_substantive is required in meta.yaml (true or false)")
+    sme = meta["sme_substantive"]
     if not isinstance(sme, bool):
-        raise SystemExit(f"{meta.get('case_slug', synth_key)}: sme_substantive must be a YAML bool, got {sme!r}")
+        raise SystemExit(f"{case_id}: sme_substantive must be a YAML bool, got {sme!r}")
     if sme:
         text += SME_COMMENT + "sme_substantive: true\n"
     if meta.get("expected_triage"):
@@ -214,6 +221,9 @@ def build_case(raw_path, entity_map, check_only=False):
     if leaks:
         return {"key": key, "status": "LEAK", "reason": "; ".join(leaks)}
 
+    # Validate everything that can reject the case before the first write.
+    annotations = render_annotations(synth_key, meta, load_components())
+
     if check_only:
         return {"key": key, "status": "OK(check)", "case": str(case_dir), "redactions": redactions}
 
@@ -248,9 +258,7 @@ def build_case(raw_path, entity_map, check_only=False):
     (case_dir / "input.yaml").write_text(head + "\nstrategy_markdown: |\n" + indented + "\n")
 
     # --- annotations.yaml (judge gates included; see render_annotations) ---
-    (case_dir / "annotations.yaml").write_text(
-        render_annotations(synth_key, meta, load_components())
-    )
+    (case_dir / "annotations.yaml").write_text(annotations)
 
     # --- .context provisioning (real component list + real architecture docs) ---
     ctx = case_dir / ".context"
