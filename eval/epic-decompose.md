@@ -87,8 +87,10 @@ Each case directory provides:
 - `.context/architecture-context/architecture/rhoai-3.0/<component>.md` — a component is
   "in the platform" iff it has a file here; drives Investigation identification,
   onboarding chains, and the `architecture_claims` signal.
-- `annotations.yaml` — `strat_id` (**required**; check judges key artifact lookups off
-  it), optional `expected_triage` and `notes`.
+- `annotations.yaml` — **required**: `strat_id` (check judges key artifact lookups
+  off it), `tier` (`synthetic` | `real`) and `valid_components` (mirror of the
+  case's `.context/rhai-components.txt`; gates `component_vocabulary`); optional:
+  `sme_substantive` (gates `sme_input_fidelity`), `expected_triage` and `notes`.
 
 ### External-service handling
 
