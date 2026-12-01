@@ -280,6 +280,15 @@ def _compute_dag_metrics(ids_file):
 
     Runs wherever the AI scores are recomputed, so the summary's two DAG
     numbers are derived from the epic files rather than counted by an agent.
+
+    A non-zero exit means some strategy's values could not be computed (no
+    epic files or summary, an unreadable file, or a dependency cycle); the
+    script names each one and leaves its summary unchanged. The transition
+    still proceeds, as it does when compute_ai_scores.py fails: those cases
+    are decomposition defects, and the review phase that runs next is where
+    the pipeline catches them (and revise where it fixes them). Holding the
+    transition here would stall the pipeline on exactly the cases it exists
+    to repair.
     """
     ids = _read_ids(ids_file)
     if not ids:
@@ -288,6 +297,11 @@ def _compute_dag_metrics(ids_file):
     result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
     if result.stderr:
         print(result.stderr, file=sys.stderr)
+    if result.returncode != 0:
+        print("WARNING: compute_dag_metrics.py exited "
+              f"{result.returncode}: the strategies marked NOT computed above"
+              " keep their agent-typed epic_count / critical_path_length",
+              file=sys.stderr)
 
 
 # ---------- Transition logic ----------
