@@ -93,23 +93,26 @@ ticket and the mapping are maintained by people and can be wrong.
    listing lives, how the source is organized, what its fields mean.
    The source's own instructions are how you are meant to consume it;
    do not invent your own reading while one exists.
-2. **Survey — mandatory, before anything else.** Build the candidate
-   list from the architecture context itself, never from the issue.
-   Follow the source's guidance (step 1) for where its complete
-   component listing lives. Without guidance, take the one-line purpose
-   of every component from the component documents under the snapshot's
-   declared paths (for example
-   `grep -h -m1 '^\*\*Short\*\*' <snapshot-root>/<declared-path>/*.md`).
-   From that complete list, select every component plausibly involved in
-   the work — judged by what the components **do**, not by whether the
-   issue names them. Do not skip this step because the issue already
-   names components: the issue's claims never define the search scope.
-3. Read the issue description to understand the work. Any repository or
-   component claim inside it — including a "Components" or "Affected
-   Components" section — is a hint: it may order your reading, never
-   shrink the candidate list from step 2. Identify the **set** of
+2. **Read the issue description and collect its hints.** Understand the
+   work. Then gather every hint available: the Phase 1 hints, and any
+   repository or component named in the description — including a
+   "Components" or "Affected Components" section. Hints are starting
+   points, not answers: begin your reading with the hinted components'
+   documents, but never let them shrink the search — the sweep in step 3
+   is what catches wrong or missing hints. Identify the **set** of
    repositories the work touches; a narrow item may touch one repository,
    a strategy touches every repository its implementation changes.
+3. **Survey — mandatory, after the hints.** Go over the entire component
+   list anyway. Follow the source's guidance (step 1) for where its
+   complete component listing lives. Without guidance, take the one-line
+   purpose of every component from the component documents under the
+   snapshot's declared paths (for example
+   `grep -h -m1 '^\*\*Short\*\*' <snapshot-root>/<declared-path>/*.md`).
+   From that complete list, select every component plausibly involved in
+   the work that the starting reads have not already covered — judged by
+   what the components **do**, not by whether the issue names them. Do
+   not skip this step because the hints looked sufficient: the issue's
+   claims never define the search scope.
 4. For each candidate repository, cite evidence: one or more passages copied
    **exactly** from a file in the architecture snapshot. Record the source
    id, the file path relative to the snapshot root, and the quoted text.
