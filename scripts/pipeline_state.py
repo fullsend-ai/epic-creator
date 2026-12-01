@@ -275,6 +275,21 @@ def _verify_run_report(state):
     _run_script(PHASE_CONFIG["REPORT"]["command"].format_map(state))
 
 
+def _compute_dag_metrics(ids_file):
+    """Recompute epic_count and critical_path_length from the epic files.
+
+    Runs wherever the AI scores are recomputed, so the summary's two DAG
+    numbers are derived from the epic files rather than counted by an agent.
+    """
+    ids = _read_ids(ids_file)
+    if not ids:
+        return
+    cmd = f"python3 scripts/compute_dag_metrics.py {' '.join(ids)}"
+    result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+    if result.stderr:
+        print(result.stderr, file=sys.stderr)
+
+
 # ---------- Transition logic ----------
 
 MAIN_SEQUENCE = ["FETCH", "DECOMPOSE", "REVIEW_DECOMP"]
@@ -359,6 +374,7 @@ def advance(state, dry_run=False):
         nxt = sequence[sequence.index(phase) + 1]
         if phase == "DECOMPOSE" and not dry_run:
             _compute_ai_scores("tmp/pipeline-active-ids.txt")
+            _compute_dag_metrics("tmp/pipeline-active-ids.txt")
         if phase == "RESOLVE_REPOSITORIES":
             return nxt, f"{phase} → {nxt}: {_verify_resolutions(dry_run)}"
         return nxt, f"{phase} → {nxt}"
@@ -391,6 +407,7 @@ def advance(state, dry_run=False):
     if phase == "REVISE_DECOMP":
         if not dry_run:
             _compute_ai_scores("tmp/pipeline-revise-ids.txt")
+            _compute_dag_metrics("tmp/pipeline-revise-ids.txt")
         return "RE_REVIEW_CHECK", "REVISE_DECOMP → RE_REVIEW_CHECK"
 
     # --- RE_REVIEW_CHECK: revision changed it, or first unchanged failure? ---
@@ -472,6 +489,7 @@ def advance(state, dry_run=False):
     if phase == "RE_REVISE":
         if not dry_run:
             _compute_ai_scores("tmp/pipeline-revise-ids.txt")
+            _compute_dag_metrics("tmp/pipeline-revise-ids.txt")
         return "RE_REVIEW_CHECK", "RE_REVISE → RE_REVIEW_CHECK"
 
     # --- BATCH_DONE decision ---

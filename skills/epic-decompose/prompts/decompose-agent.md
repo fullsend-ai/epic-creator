@@ -334,6 +334,8 @@ python3 scripts/frontmatter.py set artifacts/epic-tasks/{ID}-decomposition.md \
     parent_strat="{ID}" epic_count=<N> critical_path_length=<N>
 ```
 
+`epic_count` and `critical_path_length` are provisional here: once all epic files exist, `scripts/compute_dag_metrics.py` recomputes both from the epic files' `dependencies` and overwrites them (the pipeline runs it after this step; outside the pipeline, run `python3 scripts/compute_dag_metrics.py {ID}` yourself). Do not spend effort counting them by hand.
+
 Add `triage=<value> triage_rationale="<reason>"` for triaged strategies (Step 0).
 
 ### Scope constraint: decompose, don't design
@@ -456,6 +458,6 @@ If an Investigation epic has ≤3 bounded outcomes that change downstream struct
 
 Otherwise, write each branch epic **exactly like a main-plan epic (Step 8b)** — the same body sections (Description / Scope / Acceptance Criteria / HLR Traceability) **and its own separate signal-rationale file** `{ID}-BRANCH-<letter>-ENNN-ai-signals.md` (Step 6, one per branch epic) — in addition to the branch-specific frontmatter above. A branch epic missing its `-ai-signals.md` file fails the same artifact contract as a main-plan epic.
 
-Document branches in the decomposition summary. Branch epics are excluded from the main-plan critical path; `epic_count` may count either main-plan epics only or all epics including branches.
+Document branches in the decomposition summary. Branch epics are excluded from the main-plan critical path; `epic_count` counts all epic files, including branches. `scripts/compute_dag_metrics.py` sets both.
 
 Do not return a summary. Your work is complete when the decomposition summary and all epic files exist in `artifacts/epic-tasks/`.
