@@ -129,7 +129,9 @@ python3 eval/scripts/scan_real_pii.py
 of the originals. The builder writes the judge-gating annotations itself
 (`valid_components` from `eval/shared/real/rhai-components.txt`,
 `sme_substantive` from the meta file), so a rebuild reproduces the committed
-cases byte for byte; `tests/test_eval_dataset.py` pins both the dataset and the
+cases byte for byte. A missing or non-boolean `sme_substantive` or an empty
+component list aborts the build before any case file is written, also under
+`--check-only`; `tests/test_eval_dataset.py` pins both the dataset and the
 builder. Ticket keys are re-keyed into 7000-7899; `scan_real_pii.py` flags any
 Jira-prefixed key outside 7000-9999, so high-numbered real keys cannot slip
 through. Two lessons already paid for: keep public vendor names (a cloud

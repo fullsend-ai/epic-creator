@@ -176,8 +176,22 @@ def test_builder_rejects_absent_sme_flag(builder_env):
     raw, _, _ = builder_env
     _write_raw(raw, "RHAISTRAT-1", "RHAISTRAT-7001", "case-091-real-sme", "notes\n",
                sme_substantive=_ABSENT)
-    with pytest.raises(SystemExit, match="sme_substantive"):
+    with pytest.raises(SystemExit, match="sme_substantive is required"):
         _build_all(raw)
+
+
+def test_check_only_validates_without_writing(builder_env):
+    """--check-only runs the same validation as a build and never writes."""
+    raw, cases, _ = builder_env
+    _write_raw(raw, "RHAISTRAT-1", "RHAISTRAT-7001", "case-091-real-sme", "notes\n",
+               sme_substantive=True)
+    _write_raw(raw, "RHAISTRAT-2", "RHAISTRAT-7002", "case-092-real-plain", "notes\n",
+               sme_substantive=_ABSENT)
+    ok = build_real_cases.build_case(raw / "RHAISTRAT-1.raw.md", {}, check_only=True)
+    assert ok["status"] == "OK(check)"
+    with pytest.raises(SystemExit, match="sme_substantive is required"):
+        build_real_cases.build_case(raw / "RHAISTRAT-2.raw.md", {}, check_only=True)
+    assert not cases.exists()
 
 
 def test_builder_rejects_empty_component_list(builder_env):
