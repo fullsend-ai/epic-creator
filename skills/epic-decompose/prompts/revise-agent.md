@@ -78,7 +78,7 @@ Before marking the revision complete, verify:
 - All epic files have valid frontmatter with all required fields
 - No circular dependencies in the DAG
 - Every epic referenced in `dependencies` lists actually exists as a file
-- `epic_count` in the summary matches the actual number of epic files
+- The `epic_count` you noted in Step 3 item 5 (the pending value — not the one currently persisted in the summary frontmatter, which is stale until Step 5) matches the actual number of epic files. If no corrections were applied, compare the existing summary `epic_count` instead.
 - `python3 scripts/check_components.py {ID}` exits 0 (fix every `INVALID`, `CONFLICT` and `BAD FLAG` line and re-run; `FLAGGED` lines are informational)
 
 ## Step 5: Mark Completion
