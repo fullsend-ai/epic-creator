@@ -25,7 +25,8 @@ the case, so they are generated here rather than hand-edited afterwards.
 ``sme_substantive`` is required in every ``<KEY>.meta.yaml`` (``true`` or
 ``false``): a missing or non-bool flag aborts the build instead of silently
 disabling the judge.  Component list and annotations are validated before any
-file of a case is written, so a rejected case leaves the tree untouched.  A
+file of a case is written, so a rejected case leaves the tree untouched;
+``--check-only`` runs the same leak gate and validation without writing.  A
 rebuild must reproduce the committed cases byte for byte; see
 ``tests/test_eval_dataset.py``.
 
@@ -177,6 +178,8 @@ def render_annotations(synth_key, meta, components):
     component list the case also receives as ``.context/rhai-components.txt``
     (check judges only see outputs + annotations), and ``sme_substantive`` is
     the per-strategy flag recorded in ``<KEY>.meta.yaml`` by the review pass.
+    The flag is required and must be a YAML bool; the key is emitted only
+    when it is true.  Raises ``SystemExit`` when it is missing or not a bool.
     """
     text = _dump({"strat_id": synth_key, "tier": "real"})
     case_id = meta.get("case_slug", synth_key)
