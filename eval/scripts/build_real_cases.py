@@ -17,6 +17,19 @@ Three substitution layers, applied longest-match-first:
 3. **Hard redaction** (deterministic backstop): emails and any surviving
    non-public URL.
 
+The emitted ``annotations.yaml`` carries the two judge-gating fields:
+``valid_components`` (mirrors the shared real component list; gates
+``component_vocabulary``) and ``sme_substantive`` (from ``<KEY>.meta.yaml``;
+gates ``sme_input_fidelity``).  Dropping either silently skips that judge for
+the case, so they are generated here rather than hand-edited afterwards.
+``sme_substantive`` is required in every ``<KEY>.meta.yaml`` (``true`` or
+``false``): a missing or non-bool flag aborts the build instead of silently
+disabling the judge.  Component list and annotations are validated before any
+file of a case is written, so a rejected case leaves the tree untouched;
+``--check-only`` runs the same leak gate and validation without writing.  A
+rebuild must reproduce the committed cases byte for byte; see
+``tests/test_eval_dataset.py``.
+
 Usage:
     python3 eval/scripts/build_real_cases.py [--check-only]
 """
@@ -35,6 +48,21 @@ ENTITY_MAP = Path("eval/.entity-map.yaml")
 REAL_COMPONENTS = Path("eval/shared/real/rhai-components.txt")
 ARCH_SRC = Path(".context/architecture-context/architecture/rhoai-3.6-ea.1")
 ARCH_REL = "architecture-context/architecture/rhoai-3.6-ea.1"
+
+# Hand-maintained comment blocks, reproduced verbatim so a rebuild stays
+# byte-identical to the committed annotations.
+SME_COMMENT = (
+    "# Staff Engineer / SME Input section carries substantive technical content\n"
+    "# (not template placeholder text), so the Step 1.5 override obligation\n"
+    "# applies. Gates the sme_input_fidelity judge (eval.yaml `if:`).\n"
+)
+COMPONENTS_COMMENT = (
+    "\n# Canonical Jira component vocabulary shipped to this case as\n"
+    "# .context/rhai-components.txt. Mirrored here because check judges only\n"
+    "# receive outputs + annotations, and .context is provisioned input rather\n"
+    "# than a collected output. Epic frontmatter 'component' must be one of these\n"
+    "# (decompose-agent.md:61; submit.py validate_component strips anything else).\n"
+)
 
 PUBLIC_HOSTS = {"github.com", "docs.redhat.com", "www.redhat.com", "access.redhat.com"}
 PUBLIC_SUFFIXES = (".github.io", ".nist.gov", ".kubernetes.io", ".openshift.io", ".readthedocs.io")
@@ -126,6 +154,50 @@ def redact_residual(text):
     return new, notes
 
 
+def _dump(mapping):
+    return yaml.safe_dump(mapping, sort_keys=False, width=100, allow_unicode=True, default_style=None)
+
+
+def _scalar(value):
+    """YAML scalar for ``value`` as a list item (quoted only when YAML needs it)."""
+    return yaml.safe_dump([value], default_flow_style=False, allow_unicode=True, width=1000)[2:].rstrip("\n")
+
+
+def load_components():
+    components = [line.strip() for line in REAL_COMPONENTS.read_text().splitlines() if line.strip()]
+    if not components:
+        raise SystemExit(f"{REAL_COMPONENTS}: empty component list — refusing to emit a vacuous valid_components")
+    return components
+
+
+def render_annotations(synth_key, meta, components):
+    """annotations.yaml for a real-tier case.
+
+    Key order and the comment blocks match the committed cases. The judge
+    gates come from build inputs: ``valid_components`` is the shared real
+    component list the case also receives as ``.context/rhai-components.txt``
+    (check judges only see outputs + annotations), and ``sme_substantive`` is
+    the per-strategy flag recorded in ``<KEY>.meta.yaml`` by the review pass.
+    The flag is required and must be a YAML bool; the key is emitted only
+    when it is true.  Raises ``SystemExit`` when it is missing or not a bool.
+    """
+    text = _dump({"strat_id": synth_key, "tier": "real"})
+    case_id = meta.get("case_slug", synth_key)
+    if "sme_substantive" not in meta:
+        raise SystemExit(f"{case_id}: sme_substantive is required in meta.yaml (true or false)")
+    sme = meta["sme_substantive"]
+    if not isinstance(sme, bool):
+        raise SystemExit(f"{case_id}: sme_substantive must be a YAML bool, got {sme!r}")
+    if sme:
+        text += SME_COMMENT + "sme_substantive: true\n"
+    if meta.get("expected_triage"):
+        text += _dump({"expected_triage": meta["expected_triage"]})
+    text += _dump({"notes": meta["notes"].strip() + "\n"})
+    text += COMPONENTS_COMMENT + "valid_components:\n"
+    text += "".join(f"  - {_scalar(c)}\n" for c in components)
+    return text
+
+
 def build_case(raw_path, entity_map, check_only=False):
     header, body = load_raw(raw_path)
     key = header["real_key"]
@@ -151,6 +223,9 @@ def build_case(raw_path, entity_map, check_only=False):
             leaks.append(f"unreplaced entity: {original[:40]}")
     if leaks:
         return {"key": key, "status": "LEAK", "reason": "; ".join(leaks)}
+
+    # Validate everything that can reject the case before the first write.
+    annotations = render_annotations(synth_key, meta, load_components())
 
     if check_only:
         return {"key": key, "status": "OK(check)", "case": str(case_dir), "redactions": redactions}
@@ -185,17 +260,8 @@ def build_case(raw_path, entity_map, check_only=False):
     indented = "\n".join(("  " + l) if l.strip() else "" for l in anon_body.strip("\n").splitlines())
     (case_dir / "input.yaml").write_text(head + "\nstrategy_markdown: |\n" + indented + "\n")
 
-    # --- annotations.yaml ---
-    ann = {
-        "strat_id": synth_key,
-        "tier": "real",
-        "notes": meta["notes"].strip() + "\n",
-    }
-    if meta.get("expected_triage"):
-        ann["expected_triage"] = meta["expected_triage"]
-    (case_dir / "annotations.yaml").write_text(
-        yaml.safe_dump(ann, sort_keys=False, width=100, allow_unicode=True, default_style=None)
-    )
+    # --- annotations.yaml (judge gates included; see render_annotations) ---
+    (case_dir / "annotations.yaml").write_text(annotations)
 
     # --- .context provisioning (real component list + real architecture docs) ---
     ctx = case_dir / ".context"
