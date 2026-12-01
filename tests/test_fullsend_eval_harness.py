@@ -251,3 +251,18 @@ def test_config_registers_eval_harness():
     sources = [a.get("source") for a in _load(FULLSEND_DIR / "config.yaml")["agents"]]
     assert "epic-creator/epic-creator.yaml" in sources
     assert "epic-creator/epic-creator-eval.yaml" in sources
+
+
+def test_revise_agent_writes_summary_frontmatter_once_with_revised():
+    """Any `frontmatter.py set` on the summary re-inserts the schema default `revised: false`,
+    which the poller reads as completion. The revise prompt must therefore write the summary
+    frontmatter exactly once, as its final action, together with `revised=`."""
+    prompt = REPO / "skills" / "epic-decompose" / "prompts" / "revise-agent.md"
+    commands = [
+        line
+        for line in prompt.read_text().splitlines()
+        if "frontmatter.py set" in line and "{ID}-decomposition.md" in line
+    ]
+    assert len(commands) == 1, commands
+    assert "revised=" in commands[0]
+    assert "epic_count=" in commands[0] and "critical_path_length=" in commands[0]

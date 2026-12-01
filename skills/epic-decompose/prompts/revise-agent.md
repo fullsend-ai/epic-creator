@@ -70,11 +70,7 @@ If corrections were applied:
 2. Update the **Dependency DAG** diagram
 3. Update the **HLR Traceability Matrix** if HLR mappings changed
 4. If you set `needs_component=true` on any epic, add a one-line justification for it to the summary (epic ID, the descriptive component name, and why no canonical component — not even a parent-level one — fits)
-5. Update frontmatter (do **not** set `revised` yet — that happens in Step 5):
-
-```bash
-python3 scripts/frontmatter.py set artifacts/epic-tasks/{ID}-decomposition.md epic_count=<N> critical_path_length=<N>
-```
+5. Note the new `epic_count` and `critical_path_length` values. Do **not** write the summary's frontmatter yet — setting any summary field re-inserts the schema default `revised: false`, which the pipeline reads as "revision complete". Step 5 writes the counts and `revised` together in a single final command.
 
 ## Step 4: Verify Consistency
 
@@ -87,10 +83,12 @@ Before marking the revision complete, verify:
 
 ## Step 5: Mark Completion
 
-As your **final action** — only after Step 4 passes — run `frontmatter.py set` with `revised=true` (changes made) or `revised=false` (no corrections needed):
+As your **final action** — only after Step 4 passes — run the single `frontmatter.py set` on the decomposition summary, writing the final `epic_count` and `critical_path_length` (from Step 3 item 5; on the no-change path they are unchanged, so rewriting them is a no-op) together with `revised`:
 
 ```bash
-python3 scripts/frontmatter.py set artifacts/epic-tasks/{ID}-decomposition.md revised=<true|false>
+python3 scripts/frontmatter.py set artifacts/epic-tasks/{ID}-decomposition.md epic_count=<N> critical_path_length=<N> revised=<true|false>
 ```
+
+Use `revised=true` if any file changed in Step 2 **or Step 4** (a revision that needed no Step 2 corrections but fixed an `INVALID` or other inconsistency during Step 4 must not be marked unchanged). Use `revised=false` only if no file changed at all.
 
 Do not return a summary. Your work is complete when you have set `revised`. The pipeline uses this field to detect that the revision agent has finished.

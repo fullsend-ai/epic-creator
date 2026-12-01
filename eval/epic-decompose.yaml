@@ -511,7 +511,7 @@ judges:
           nc = e.get("needs_component")
           if nc is not None and not isinstance(nc, bool):
               probs.append("%s: needs_component %r is not a bool"
-                           " (submit.py rejects the epic)" % (name, nc))
+                           " (submit.py skips the epic and continues)" % (name, nc))
           dep = e.get("dependencies")
           if dep is not None and not isinstance(dep, list):
               probs.append("%s: dependencies is %s, expected list"

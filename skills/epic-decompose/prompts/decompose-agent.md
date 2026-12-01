@@ -334,7 +334,7 @@ Then check every epic's component against the canonical list:
 python3 scripts/check_components.py {ID}
 ```
 
-A non-zero exit lists each `INVALID`, `CONFLICT` or `BAD FLAG` epic with the closest canonical names and the exact fix command. Correct each one (set `component` to the canonical name that fits, or set `needs_component=true` only when none fits — see Step 2) and re-run until it exits 0. `FLAGGED` lines are informational.
+A non-zero exit lists each `INVALID`, `CONFLICT` or `BAD FLAG` epic with the closest canonical names and an exact fix command when the name matches exactly. Correct each one (set `component` to the canonical name that fits, or set `needs_component=true` only when none fits — see Step 2) and re-run until it exits 0. `FLAGGED` lines are informational.
 
 Then, as your **final action** — after every epic file is written and any divergence is fixed — mark the decomposition complete:
 
