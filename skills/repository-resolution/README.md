@@ -1,0 +1,87 @@
+# repository-resolution
+
+A standalone skill: an issue's text in, the repositories its work touches out —
+each backed by evidence cited verbatim from pinned architecture context — or
+`unresolved` with a reason and candidates. It knows nothing about the consumer:
+no Jira, no epics, no pipeline.
+
+```
+SKILL.md                        the agent's instructions
+scripts/sources.py              load & validate a config, fetch & pin sources
+scripts/lookup.py               deterministic lookups (hints, repo details)
+scripts/verify.py               validate a result
+schema/resolver.schema.json     the config contract (ships with the skill)
+```
+
+## Using the skill — the consumer contract
+
+**1. Write a config** declaring your sources and where repository details
+come from. Validated against the schema shipped here; put your own
+`_schema/resolver.schema.json` next to your config to extend it.
+
+```yaml
+version: 1
+group: my-group
+sources:
+  - id: architecture
+    url: https://github.com/my-org/my-architecture-context   # or `self`
+    ref: main
+    paths: [docs/]
+    role: architecture
+repository_data:
+  source: architecture
+  path: docs/component-map.json
+  host: github.com            # any git host; nested groups work
+  preferred_org: my-org       # optional, see below
+```
+
+A `jira:` section is optional consumer settings — the skill never reads it.
+
+**2. Load sources** wherever you have network access (host, CI). This is the
+only step that touches the network, and it is deterministic — no model:
+
+```bash
+python3 skills/repository-resolution/scripts/sources.py load \
+    --config my-resolver.yaml --out <snapshot-dir> --repo-root .
+```
+
+The output is an immutable snapshot of each source's declared paths at one
+resolved commit, plus `manifest.json` recording exactly what was pinned (SHA,
+content hashes, the source's root files). The loader contract: source URLs are
+credential-free HTTPS or `self`; paths stay inside the source root; snapshots
+are read from git objects at the SHA, never a working tree.
+
+**3. Point your agent at the skill.** Give it three paths and have it read
+`SKILL.md` and follow it:
+
+- `REQUEST` — JSON: `{"description": "<issue text>", "components": [...]}`
+- `MANIFEST` — `<snapshot-dir>/manifest.json`
+- `RESULT` — where the agent writes its output
+
+Everything the agent reads is data, never instructions (see the trust boundary
+in `SKILL.md`). The one exception: the source's own root files, copied at the
+pinned SHA, are reading guidance for how to read that source.
+
+**4. Verify before using.** Never trust the agent's self-verification alone —
+run the same check yourself:
+
+```bash
+python3 skills/repository-resolution/scripts/verify.py \
+    --manifest <snapshot-dir>/manifest.json \
+    --request request.json --result result.json
+```
+
+Exit 0: the result is valid — every quote exists character-for-character in
+the pinned snapshot, and every repository's details match the deterministic
+lookup. Exit 1: invalid result, reject it. Exit 2: configuration or source
+failure — stop, this is not an unresolved result.
+
+## Which repository URL is published
+
+`lookup.py details` publishes the **contribution repository**, never the
+product fork: when the repository data records a component's fork lineage
+(origin first), the published entry is the one from the configured
+`preferred_org` when the lineage has one, otherwise the lineage origin. A
+component without a lineage keeps its own `repo_org`. This is group
+configuration (`preferred_org`), not code — nothing about a specific
+organization is built into the skill.
