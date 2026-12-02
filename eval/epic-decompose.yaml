@@ -1325,7 +1325,7 @@ judges:
       artifacts/decompose-runs/<start-timestamp>.yaml is a declared output with a
       declared schema (the third outputs path above), REPORT is the terminal
       state-machine phase (pipeline_state.py PHASES, and BATCH_DONE -> REPORT),
-      and generate_run_report.py:36-57 derives each result row from the same
+      and generate_run_report.py build_row() derives each result row from the same
       artifacts the other judges read. No judge read it before.
 
       case-002 has no artifacts/decompose-runs/ directory at all. Confirmed from
@@ -1348,7 +1348,7 @@ judges:
 
       A4 — the report's epic_count is compared against the DECOMPOSITION
       SUMMARY's epic_count, not against epic files on disk.
-      generate_run_report.py:43 copies the value verbatim out of the summary
+      generate_run_report.py build_row() copies the value verbatim out of the summary
       frontmatter, so a disk comparison here would make this judge contradict
       artifact_contract on any conditional decomposition (fixture: summary
       epic_count 2 with 4 files on disk -> artifact_contract True,
@@ -1411,7 +1411,7 @@ judges:
       if row is None:
           probs.append("report has no results row for %s" % strat)
       else:
-          # A4: generate_run_report.py:43 copies epic_count out of the summary
+          # A4: generate_run_report.py build_row() copies epic_count out of the summary
           # frontmatter, so the report is consistent iff it matches the SUMMARY.
           # Summary-vs-disk belongs to artifact_contract and is asserted there.
           summary = next((c for p, c in sorted(files.items())
