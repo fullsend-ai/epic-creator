@@ -10,12 +10,17 @@ fi
 CONTEXT_DIR=".context/architecture-context"
 
 if [ "${EPIC_CREATOR_REPOSITORY_MODE:-}" = "true" ]; then
-  # Repository mode: pin to the version the resolver's declared paths use,
-  # so decomposition and repository resolution see the same architecture
-  # view. Must move together with the architecture source declared in
-  # config/resolver.yaml; a test (tests/test_repository_pipeline.py) fails
-  # when the two drift apart.
-  ARCHITECTURE_VERSION="rhoai-3.6"
+  # Repository mode: use the version the resolver's declared paths pin, so
+  # decomposition and repository resolution see the same architecture view.
+  # One source of truth: config/resolver.yaml. It is only read here with
+  # the flag on — a broken file never fails a flag-off run.
+  ARCHITECTURE_VERSION=$(python3 -c "
+import re, sys
+text = open('config/resolver.yaml').read()
+match = re.search(r'architecture/(rhoai-[A-Za-z0-9.-]+)/', text)
+if not match:
+    sys.exit('config/resolver.yaml declares no architecture/rhoai-* path')
+print(match.group(1))")
 else
   # Legacy behavior, unchanged: detect the newest rhoai-* folder.
   LATEST=$(curl -sL https://api.github.com/repos/opendatahub-io/architecture-context/contents/architecture | python3 -c "import sys,json; entries=json.load(sys.stdin); names=sorted(e['name'] for e in entries if e['name'].startswith('rhoai-')); print(names[-1] if names else '')")
