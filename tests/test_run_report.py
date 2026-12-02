@@ -19,6 +19,7 @@ import pipeline_state
 
 ROOT = Path(__file__).resolve().parents[1]
 POST_SCRIPT = ROOT / ".fullsend/epic-creator/post-epic-creator.sh"
+PUBLISHER = ROOT / ".fullsend/epic-creator/publish-run-report.py"
 VALIDATOR = ROOT / ".fullsend/epic-creator/validate-output-schema.sh"
 SCHEMA = ROOT / ".fullsend/epic-creator/result.schema.json"
 _spec = importlib.util.spec_from_file_location(
@@ -634,6 +635,67 @@ class TestLateWriterAfterDone:
         assert not (target / "tmp/pipeline-state.yaml").exists()
         assert not list(target.glob(".epic-creator-stage.*"))
 
+    def _signalling_mv(self, tmp_path, fail_restore=False):
+        """A mv that signals the hook right after the first tree moves aside.
+
+        The signal is sent once tmp/ has been renamed into the staging
+        directory's old/ and before the new tmp/ is installed.  With
+        fail_restore, moving anything back out of old/ also fails, as a
+        recovery that cannot complete would.
+        """
+        bin_dir = tmp_path / "signal-bin"
+        bin_dir.mkdir()
+        fake_mv = bin_dir / "mv"
+        restore_guard = (
+            "case \"$2\" in */old/*) exit 1 ;; esac\n" if fail_restore else "")
+        fake_mv.write_text(
+            "#!/bin/sh\n"
+            + restore_guard +
+            f"{shutil.which('mv')} \"$@\" || exit $?\n"
+            "case \"$3\" in */old/tmp) kill -TERM $PPID ;; esac\n")
+        fake_mv.chmod(0o755)
+        return str(bin_dir)
+
+    def _previous_target(self, tmp_path):
+        target = tmp_path / "target"
+        (target / "tmp").mkdir(parents=True)
+        (target / "tmp/marker").write_text("previous tmp")
+        (target / "artifacts/epic-tasks").mkdir(parents=True)
+        (target / "artifacts/epic-tasks/old.md").write_text("old summary")
+        (target / REPORT).parent.mkdir(parents=True)
+        (target / REPORT).write_text("previous report\n")
+        return target
+
+    def test_signal_during_swap_rolls_back_and_cleans_stage(
+            self, pipeline_dir, tmp_path):
+        """TERM after the first tree moved aside restores the previous trees."""
+        self._reach_done(pipeline_dir)
+        target = self._previous_target(tmp_path)
+        _, result = _publish_with_post_script(
+            tmp_path, pipeline_dir,
+            path_prefix=self._signalling_mv(tmp_path))
+        assert result.returncode == 143, result.stderr
+        assert (target / "tmp/marker").read_text() == "previous tmp"
+        assert (target / "artifacts/epic-tasks/old.md").read_text() == (
+            "old summary")
+        assert (target / REPORT).read_text() == "previous report\n"
+        assert not (target / "tmp/pipeline-state.yaml").exists()
+        assert not list(target.glob(".epic-creator-stage.*"))
+
+    def test_signal_with_failed_recovery_keeps_the_only_backup(
+            self, pipeline_dir, tmp_path):
+        """If rollback cannot restore the backup, the stage must survive."""
+        self._reach_done(pipeline_dir)
+        target = self._previous_target(tmp_path)
+        _, result = _publish_with_post_script(
+            tmp_path, pipeline_dir,
+            path_prefix=self._signalling_mv(tmp_path, fail_restore=True))
+        assert result.returncode != 0
+        stages = list(target.glob(".epic-creator-stage.*"))
+        assert len(stages) == 1
+        assert (stages[0] / "old/tmp/marker").read_text() == "previous tmp"
+        assert "manual recovery" in result.stderr
+
     def test_successful_publish_replaces_tree_and_cleans_stage(
             self, pipeline_dir, tmp_path):
         self._reach_done(pipeline_dir)
@@ -757,65 +819,100 @@ class TestAliasBombs:
     The generator's diagnostics (in-sandbox) still name types only.
     """
 
-    LIMIT = 5.0  # seconds; an expanded depth-40 bomb would not finish
+    LIMIT = 10  # seconds; an expanded depth-40 bomb would not finish
+    MEMORY = 1 << 30  # bytes of address space for the parsing subprocess
 
     def _bomb_md(self, path, field, depth=40):
         body = "\n".join(_alias_bomb(depth) + [f"{field}: *l{depth - 1}"])
         path.write_text(f"---\n{body}\n---\nbody\n")
 
-    def _bounded(self, fn):
-        begin = time.monotonic()
+    def _bounded(self, workdir, call, prelude=""):
+        """Run a publisher call in a subprocess with a deadline and a memory cap.
+
+        A parser that expands the bomb would hang or exhaust memory; in a
+        subprocess that is a killed or timed-out child instead of a wedged
+        test run, and either fails the test.  `prelude` runs after the
+        modules are imported (``pub``, ``grr``) and before the call.  Returns
+        what the call produced: {"result": value} or {"error": exception
+        name, "message": text}, plus the child's "stderr".
+        """
+        script = (
+            "import importlib.util, json, sys\n"
+            f"sys.path.insert(0, {str(ROOT / 'scripts')!r})\n"
+            "import generate_run_report as grr\n"
+            f"spec = importlib.util.spec_from_file_location("
+            f"'publish_run_report', {str(PUBLISHER)!r})\n"
+            "pub = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(pub)\n"
+            f"{prelude}\n"
+            "try:\n"
+            f"    out = {{'result': {call}}}\n"
+            "except Exception as exc:\n"
+            "    out = {'error': type(exc).__name__, 'message': str(exc)}\n"
+            "print(json.dumps(out))\n")
+
+        def limit_memory():
+            import resource
+            resource.setrlimit(resource.RLIMIT_AS, (self.MEMORY, self.MEMORY))
+
         try:
-            return fn()
-        finally:
-            assert time.monotonic() - begin < self.LIMIT
+            proc = subprocess.run(
+                [sys.executable, "-I", "-c", script, str(workdir)],
+                cwd=workdir, capture_output=True, text=True,
+                timeout=self.LIMIT, preexec_fn=limit_memory)
+        except subprocess.TimeoutExpired:
+            pytest.fail(f"parsing did not finish within {self.LIMIT}s")
+        assert proc.returncode == 0, proc.stderr[-500:]
+        return {**json.loads(proc.stdout), "stderr": proc.stderr}
 
     @pytest.mark.parametrize("field", ["error", "score"])
     def test_review_values_are_reported_by_type_only(self, workdir, field):
         _summary(workdir, 7)
         self._bomb_md(workdir / f"artifacts/epic-reviews/{SID}-decomp-review.md",
                       field)
-        with pytest.raises(publisher.ReportError) as pub:
-            self._bounded(lambda: publisher.build_row(str(workdir), SID))
+        pub = self._bounded(workdir, "pub.build_row(sys.argv[1], %r)" % SID)
         with pytest.raises(grr.ArtifactError) as gen:
             grr.build_row(SID)
-        assert "unparseable" in str(pub.value)
-        assert len(str(pub.value)) < 300
+        assert pub["error"] == "ReportError"
+        assert "unparseable" in pub["message"]
+        assert len(pub["message"]) < 300
         assert "list" in str(gen.value)
         assert len(str(gen.value)) < 300
 
     def test_epic_count_alias_is_rejected_at_parse_time(self, workdir):
         self._bomb_md(workdir / f"artifacts/epic-tasks/{SID}-decomposition.md",
                       "epic_count")
-        with pytest.raises(publisher.ReportError) as pub:
-            self._bounded(lambda: publisher.build_row(str(workdir), SID))
+        pub = self._bounded(workdir, "pub.build_row(sys.argv[1], %r)" % SID)
         with pytest.raises(grr.ArtifactError) as gen:
             grr.build_row(SID)
-        assert "unparseable" in str(pub.value)
-        assert len(str(pub.value)) < 300
+        assert pub["error"] == "ReportError"
+        assert "unparseable" in pub["message"]
+        assert len(pub["message"]) < 300
         assert "list" in str(gen.value)
         assert len(str(gen.value)) < 300
 
     def test_pipeline_state_alias_is_rejected_at_parse_time(self, workdir):
         body = "\n".join(_alias_bomb() + ["phase: *l39", "start_time: x"])
         (workdir / "tmp/pipeline-state.yaml").write_text(body + "\n")
-        with pytest.raises(publisher.ReportError) as exc:
-            self._bounded(lambda: publisher.load_inputs(str(workdir)))
-        assert "not parseable" in str(exc.value)
+        out = self._bounded(workdir, "pub.load_inputs(sys.argv[1])")
+        assert out["error"] == "ReportError"
+        assert "not parseable" in out["message"]
 
     def test_merge_bomb_in_frontmatter_is_rejected(self, workdir):
         _summary(workdir, 7)
         body = "\n".join(_merge_bomb() + ["<<: *m39"])
         (workdir / f"artifacts/epic-reviews/{SID}-decomp-review.md").write_text(
             f"---\n{body}\n---\nbody\n")
-        with pytest.raises(publisher.ReportError, match="unparseable"):
-            self._bounded(lambda: publisher.build_row(str(workdir), SID))
+        out = self._bounded(workdir, "pub.build_row(sys.argv[1], %r)" % SID)
+        assert out["error"] == "ReportError"
+        assert "unparseable" in out["message"]
 
     def test_merge_bomb_in_pipeline_state_is_rejected(self, workdir):
         body = "\n".join(_merge_bomb() + ["<<: *m39", "phase: DONE"])
         (workdir / "tmp/pipeline-state.yaml").write_text(body + "\n")
-        with pytest.raises(publisher.ReportError, match="not parseable"):
-            self._bounded(lambda: publisher.load_inputs(str(workdir)))
+        out = self._bounded(workdir, "pub.load_inputs(sys.argv[1])")
+        assert out["error"] == "ReportError"
+        assert "not parseable" in out["message"]
 
     @pytest.mark.parametrize("text", [
         "a: &x [1]\nb: *x\n",
@@ -833,13 +930,42 @@ class TestAliasBombs:
         with pytest.raises(yaml.YAMLError):
             publisher.safe_load("[" * 100000)
 
-    def test_cleanup_path_does_not_expand_a_state_bomb(self, workdir, capsys):
-        """main()'s failure cleanup re-parses the state; it must stay bounded."""
-        body = "\n".join(_alias_bomb() + ["start_time: *l39", "phase: DONE"])
-        (workdir / "tmp/pipeline-state.yaml").write_text(body + "\n")
-        assert self._bounded(
-            lambda: publisher.main(["publish", str(workdir)])) == 1
-        assert "FAIL" in capsys.readouterr().err
+    # Records every yaml entry point the child uses.  Plain safe_load is
+    # refused outright: a MemoryError from expanding a bomb would be swallowed
+    # by main()'s best-effort cleanup, so the loader used must be asserted too.
+    SPY_YAML = (
+        "import yaml\n"
+        "loaders = []\n"
+        "_load = yaml.load\n"
+        "def _spy(text, Loader=None):\n"
+        "    loaders.append(getattr(Loader, '__name__', str(Loader)))\n"
+        "    return _load(text, Loader=Loader)\n"
+        "def _no_safe_load(*args, **kwargs):\n"
+        "    loaders.append('yaml.safe_load')\n"
+        "    raise RuntimeError('yaml.safe_load must not be used')\n"
+        "yaml.load = _spy\n"
+        "yaml.safe_load = _no_safe_load\n")
+
+    @pytest.mark.parametrize("bomb,tail", [
+        (_alias_bomb, ["start_time: *l39", "phase: DONE"]),
+        (_merge_bomb, ["<<: *m39", "start_time: x", "phase: DONE"]),
+    ])
+    def test_cleanup_path_does_not_expand_a_state_bomb(
+            self, workdir, bomb, tail):
+        """main()'s failure cleanup re-parses the state; it must stay bounded.
+
+        Merge expansion is what makes plain safe_load blow up, so the merge
+        case is the one that would catch a cleanup reverted to safe_load.
+        """
+        (workdir / "tmp/pipeline-state.yaml").write_text(
+            "\n".join(bomb() + tail) + "\n")
+        out = self._bounded(
+            workdir, "[pub.main(['publish', sys.argv[1]]), loaders]",
+            prelude=self.SPY_YAML)
+        assert out["result"][0] == 1
+        assert "FAIL" in out["stderr"]
+        # once for the failed publish, once for the cleanup re-parse
+        assert out["result"][1] == ["_NoAliasLoader"] * 2
 
     def test_check_report_diagnostics_do_not_repr_containers(self, workdir):
         """The standalone checker names container values by type only."""
@@ -850,7 +976,9 @@ class TestAliasBombs:
         report = workdir / REPORT
         report.parent.mkdir(parents=True, exist_ok=True)
         report.write_text("\n".join(bomb) + "\n" + text)
-        problems = self._bounded(lambda: grr.check_report(REPORT, [SID]))
+        out = self._bounded(
+            workdir, f"grr.check_report({REPORT!r}, [{SID!r}])")
+        problems = out["result"]
         assert problems
         assert all(len(p) < 300 for p in problems)
         assert any("<list>" in p for p in problems)

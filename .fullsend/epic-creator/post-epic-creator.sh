@@ -41,17 +41,18 @@ fi
 # Stage the complete tree next to the target (same filesystem), then swap each
 # directory in with a rename. A copy that fails midway aborts here with the
 # live tmp/ and artifacts/ untouched, so a report is never visible beside a
-# missing or partial summary or review. If a rename fails, the swaps already
-# made are rolled back.
+# missing or partial summary or review. If a rename fails, or the hook is
+# interrupted (TERM/INT/HUP), the swaps already made are rolled back.
 STAGE="$(mktemp -d "${TARGET_REPO_DIR%/}/.epic-creator-stage.XXXXXX")"
 # The staging directory also holds the only surviving copy of the previous
-# tmp/ and artifacts/ once they are moved aside. Delete it only after a
-# successful publication or a fully successful rollback; if rollback fails,
-# keep it so the previous trees can be recovered by hand.
+# tmp/ and artifacts/ once they are moved aside. KEEP_STAGE is 1 for the whole
+# swap phase and is cleared only after every swap succeeded or a rollback
+# finished cleanly, so any other exit (a signal that bypasses rollback, a
+# failed rollback) keeps the stage for manual recovery.
 KEEP_STAGE=0
 cleanup_stage() {
   if [[ "${KEEP_STAGE}" == "1" ]]; then
-    echo "ERROR: rollback failed; previous tmp/artifacts may be in ${STAGE}/old. Staging directory kept for manual recovery." >&2
+    echo "ERROR: rollback failed or never completed; previous tmp/artifacts may be in ${STAGE}/old. Staging directory kept for manual recovery." >&2
     return 0
   fi
   rm -rf -- "${STAGE}"
@@ -68,22 +69,43 @@ for name in tmp artifacts; do
 done
 
 SWAPPED=()
+# Restore each tree from the filesystem state, so it is correct wherever the
+# swap was interrupted: a backup in old/ goes back; with no backup, an
+# installed new tree (gone from new/) is removed; a target still untouched is
+# left alone. Signals are ignored meanwhile so recovery is not itself cut
+# short. KEEP_STAGE is cleared only if every step succeeded.
 rollback() {
-  local n
+  trap '' TERM INT HUP
+  local n ok=1
   for n in ${SWAPPED[@]+"${SWAPPED[@]}"}; do
-    rm -rf -- "${TARGET_REPO_DIR}/${n}" || KEEP_STAGE=1
     if [[ -e "${STAGE}/old/${n}" || -L "${STAGE}/old/${n}" ]]; then
-      mv -- "${STAGE}/old/${n}" "${TARGET_REPO_DIR}/${n}" || KEEP_STAGE=1
+      rm -rf -- "${TARGET_REPO_DIR}/${n}" || ok=0
+      mv -- "${STAGE}/old/${n}" "${TARGET_REPO_DIR}/${n}" || ok=0
+    elif [[ ! -e "${STAGE}/new/${n}" && ! -L "${STAGE}/new/${n}" ]]; then
+      rm -rf -- "${TARGET_REPO_DIR}/${n}" || ok=0
     fi
   done
+  if [[ "${ok}" == "1" ]]; then
+    KEEP_STAGE=0
+  fi
 }
+on_signal() {
+  rollback
+  exit "$1"
+}
+KEEP_STAGE=1
+trap 'on_signal 143' TERM
+trap 'on_signal 130' INT
+trap 'on_signal 129' HUP
 for name in ${NAMES[@]+"${NAMES[@]}"}; do
+  SWAPPED+=("${name}")
   if [[ -e "${TARGET_REPO_DIR}/${name}" || -L "${TARGET_REPO_DIR}/${name}" ]]; then
     mv -- "${TARGET_REPO_DIR}/${name}" "${STAGE}/old/${name}" || { rollback; exit 1; }
   fi
-  SWAPPED+=("${name}")
   mv -- "${STAGE}/new/${name}" "${TARGET_REPO_DIR}/${name}" || { rollback; exit 1; }
 done
+trap - TERM INT HUP
+KEEP_STAGE=0
 
 case "${ACTION}" in
   completed|skipped) exit 0 ;;
