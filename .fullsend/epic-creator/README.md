@@ -77,8 +77,9 @@ path or a skill run directly, there is no settled-artifact publication step. The
 and regenerates it if stale, but that narrows the window rather than closing it.
 A background agent that writes a summary or review after `DONE` can still leave a
 stale report there. Once all writers have finished, run
-`scripts/generate_run_report.py --start-time <start> <IDs...>` to regenerate the
-report, or add `--check` to validate the existing one without rewriting it.
+`python3 scripts/generate_run_report.py --start-time <start> [<IDs...>]` to
+regenerate the report, or add `--check` to validate the existing one without
+rewriting it. The IDs are optional and default to `tmp/pipeline-all-ids.txt`.
 
 Jira access from the sandbox is read-only; local runs produce artifacts for
 review. Submission currently uses the standalone `scripts/submit.py` script
