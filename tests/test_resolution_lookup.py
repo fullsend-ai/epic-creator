@@ -251,12 +251,12 @@ class TestCli:
     def test_unknown_key_exits_nonzero(self, tmp_path, capsys):
         _, root = _snapshot(tmp_path)
         assert lookup.main(["details", "--manifest", str(root / "manifest.json"),
-                            "--keys", "nope"]) == 1
-        assert "not an unresolved result" in capsys.readouterr().err
+                            "--keys", "nope"]) == 2
+        assert "configuration or source failure" in capsys.readouterr().err
 
     def test_bad_request_exits_nonzero(self, tmp_path, capsys):
         _, root = _snapshot(tmp_path)
         request = tmp_path / "request.json"
         request.write_text(json.dumps({"components": ["x"]}))
         assert lookup.main(["hints", "--manifest", str(root / "manifest.json"),
-                            "--request", str(request)]) == 1
+                            "--request", str(request)]) == 2

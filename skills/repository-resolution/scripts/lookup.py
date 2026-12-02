@@ -257,9 +257,11 @@ def main(argv=None):
             result = resolve_details(manifest, root, keys)
     except (ResolutionError, SourceError) as e:
         print(f"ERROR [{e.kind}]: {e}", file=sys.stderr)
-        print("This is a hard failure, not an unresolved result. Stop and report it.",
-              file=sys.stderr)
-        return 1
+        print("This is a configuration or source failure, not an unresolved "
+              "result. Stop the run and report it.", file=sys.stderr)
+        # Exit 2 = configuration/source failure, the same contract verify.py
+        # documents; the resolve agent is told "exit 2 → stop and report".
+        return 2
     print(json.dumps(result, indent=2))
     return 0
 

@@ -16,6 +16,10 @@ artifacts, and emit a single structured result file.
 - `FULLSEND_OUTPUT_DIR` — write `agent-result.json` here.
 - `JIRA_SERVER`, `JIRA_USER`, `JIRA_TOKEN` — Jira REST credentials (always set;
   fullsend validates them before the run starts).
+- `EPIC_CREATOR_REPOSITORY_MODE` — optional. Unset or empty means legacy
+  behavior. When `true`, the pipeline resolves each strategy's repositories
+  before decomposition (the RESOLVE_REPOSITORIES phase); the pre-script loads
+  the sources and `pipeline_state.py init` validates the flag.
 
 The working directory is the epic-creator target repo. Invoke `scripts/*.py` by
 that relative path exactly. Do not expand it to an absolute path.

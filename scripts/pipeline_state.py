@@ -251,12 +251,17 @@ def _verify_resolutions(dry_run):
     ids = _read_ids("tmp/pipeline-active-ids.txt")
     if dry_run:
         return f"verify {len(ids)} resolutions"
-    from repository_resolution import verify_strategy
+    from repository_resolution import SourceError, verify_strategy
+    from lookup import ResolutionError
     try:
         records = [verify_strategy(strat_id) for strat_id in ids]
-    except Exception as e:
+    except (SourceError, ResolutionError, OSError, ValueError) as e:
         print(f"Repository resolution verification failed: {e}", file=sys.stderr)
-        sys.exit(1)
+        print("Stop the run and report it. This is a configuration or "
+              "source failure.", file=sys.stderr)
+        # Exit 2 = configuration/source failure, the documented contract;
+        # exit 1 is an invalid result, which verification output is not.
+        sys.exit(2)
     invalid = [r["strat_id"] for r in records if not r["verified"]]
     for record in records:
         for error in record["errors"]:
