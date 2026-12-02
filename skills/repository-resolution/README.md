@@ -34,10 +34,14 @@ sources:
     paths: [docs/]
     role: architecture
 repository_data:
-  source: architecture
-  path: docs/component-map.json
-  host: github.com            # any git host; nested groups work
-  preferred_org: my-org       # optional, see below
+  source: architecture          # which declared source holds the repository data
+  path: docs/component-map.json # repository key -> details, inside that source
+  host: github.com              # any git host; nested groups work
+  preferred_org: my-org         # optional: when the repository data records a
+                                # fork lineage, publish the lineage entry from
+                                # this organization — the contribution level —
+                                # or the lineage origin when it has none; never
+                                # the product-fork level
 ```
 
 **2. Load sources** wherever you have network access (host, CI). This is the
