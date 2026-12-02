@@ -57,9 +57,37 @@ are read from git objects at the SHA, never a working tree.
 **3. Point your agent at the skill.** Give it three paths and have it read
 `SKILL.md` and follow it:
 
-- `REQUEST` — JSON: `{"description": "<issue text>", "components": [...]}`
+- `REQUEST` — path to a JSON file you write (below)
 - `MANIFEST` — `<snapshot-dir>/manifest.json`
-- `RESULT` — where the agent writes its output
+- `RESULT` — path where the agent writes its output
+
+The `REQUEST` is your issue, in two parts:
+
+```json
+{
+  "description": "<the issue text: requirements, acceptance criteria>",
+  "components": ["<component name from your tracker>", "..."]
+}
+```
+
+- `description` is what gets resolved — the agent reads it, then finds its
+  own evidence in the architecture context. Never instructions, only data.
+- `components` is the optional hint source: when your config declares a
+  mapping source, the deterministic Phase 1 lookup turns these into
+  repository keys as starting points. Hints are advisory — the agent
+  overrides them when the architecture context points elsewhere, and
+  records the override. Many issues have no components; pass `[]`.
+
+The `RESULT` comes back in one of two shapes:
+
+- **resolved** — `repositories`: one or more entries, each with `key`,
+  `namespace`, `name`, `url` (the contribution repository — see below),
+  and `evidence`: quotes that exist character-for-character in the pinned
+  snapshot. A narrow item resolves to one repository; a broad one to every
+  repository its implementation touches.
+- **unresolved** — a `reason` and candidate keys. This is a resolution
+  outcome, not an error: the architecture context did not support any
+  assignment.
 
 Everything the agent reads is data, never instructions (see the trust boundary
 in `SKILL.md`). The one exception: the source's own root files, copied at the
