@@ -255,6 +255,26 @@ def _compute_ai_scores(ids_file):
         print(result.stderr, file=sys.stderr)
 
 
+def _verify_run_report(state):
+    """Never finish with a run report that contradicts the artifacts.
+
+    The report copies epic_count from the decomposition summary and
+    status/score from the review.  If either changed after the REPORT script
+    ran (e.g. a late revise or re-review write), regenerate the report;
+    the generator re-validates and exits non-zero if it still disagrees.
+    """
+    from generate_run_report import check_report, report_path_for
+    ids = _read_ids("tmp/pipeline-all-ids.txt")
+    problems = check_report(report_path_for(state["start_time"]), ids)
+    if not problems:
+        return
+    print("REPORT: run report disagrees with the artifacts; regenerating:",
+          file=sys.stderr)
+    for p in problems:
+        print(f"  - {p}", file=sys.stderr)
+    _run_script(PHASE_CONFIG["REPORT"]["command"].format_map(state))
+
+
 # ---------- Transition logic ----------
 
 MAIN_SEQUENCE = ["FETCH", "DECOMPOSE", "REVIEW_DECOMP"]
@@ -501,6 +521,8 @@ def advance(state, dry_run=False):
 
     # --- REPORT → DONE (with optional announce) ---
     if phase == "REPORT":
+        if not dry_run:
+            _verify_run_report(state)
         if not dry_run and state.get("announce_complete"):
             _run_script("python3 scripts/finish.py")
         return "DONE", "REPORT → DONE"
