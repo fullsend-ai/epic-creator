@@ -11,6 +11,7 @@ scripts/sources.py              load & validate a config, fetch & pin sources
 scripts/lookup.py               deterministic lookups (hints, repo details)
 scripts/verify.py               validate a result
 schema/resolver.schema.json     the config contract (ships with the skill)
+schemas/result.schema.json      the result contract (what verify.py enforces)
 ```
 
 ## Using the skill — the consumer contract
@@ -108,6 +109,7 @@ The `RESULT` comes back in one of two shapes.
 ```json
 {
   "status": "resolved",
+  "phase1": {"skipped": "no-components"},
   "repositories": [
     {
       "key": "odh-dashboard",
@@ -125,6 +127,12 @@ The `RESULT` comes back in one of two shapes.
   "overridden_hints": []
 }
 ```
+
+`phase1` is required — `{"hints": ["<key>"]}` when Phase 1 applied,
+`{"skipped": "no-components"}` or `{"skipped": "no-mapping"}` when it
+did not. With hints, it may also carry `unmapped_components` (Jira
+components the mapping does not list); `verify.py` tolerates that key,
+but do not invent others.
 
 Every quote must exist verbatim in the pinned snapshot of the named
 source, at the named path — that is what `verify.py` checks. A narrow
