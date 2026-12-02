@@ -226,6 +226,9 @@ def read_request(path):
     components = request.get("components", [])
     if not isinstance(components, list):
         raise ResolutionError("request 'components' must be a list")
+    hints = request.get("hints")
+    if hints is not None and not isinstance(hints, str):
+        raise ResolutionError("request 'hints' must be a string")
     return request
 
 

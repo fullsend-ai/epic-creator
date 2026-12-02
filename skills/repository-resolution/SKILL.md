@@ -22,10 +22,18 @@ The caller gives you:
   ```json
   {
     "description": "<the issue text: requirements, acceptance criteria>",
-    "components": ["<Jira component>", "..."]
+    "components": ["<Jira component>", "..."],
+    "hints": "<optional: advisory context, e.g. the parent issue's text>"
   }
   ```
   `components` may be empty. Many issues have none.
+
+  `description` alone defines **what is being resolved** — its scope is
+  the scope of the answer. `hints`, when present, is advisory context
+  and only that: read it to understand where this work came from and to
+  choose starting reads, but it never expands the scope. A work item
+  carved out of a broader parent resolves to its own repositories, not
+  the parent's. Never merge the hints into the description.
 - `MANIFEST` — path to the source manifest written by
   `scripts/sources.py load`. It lists each declared source (`id`, `role`,
   resolved commit `sha`, content hash, and the local snapshot directory).
@@ -94,14 +102,17 @@ ticket and the mapping are maintained by people and can be wrong.
    The source's own instructions are how you are meant to consume it;
    do not invent your own reading while one exists.
 2. **Read the issue description and collect its hints.** Understand the
-   work. Then gather every hint available: the Phase 1 hints, and any
+   work. Then gather every hint available: the Phase 1 hints, any
    repository or component named in the description — including a
-   "Components" or "Affected Components" section. Hints are starting
-   points, not answers: begin your reading with the hinted components'
-   documents, but never let them shrink the search — the sweep in step 3
-   is what catches wrong or missing hints. Identify the **set** of
-   repositories the work touches; a narrow item may touch one repository,
-   a strategy touches every repository its implementation changes.
+   "Components" or "Affected Components" section — and the request's
+   `hints` text when it carries one. Hints are starting points, not
+   answers: begin your reading with the hinted components' documents,
+   but never let them shrink the search — the sweep in step 3 is what
+   catches wrong or missing hints — and never let them widen what you
+   resolve: the description alone defines the work. Identify the
+   **set** of repositories the work touches; a narrow item may touch
+   one repository, a strategy touches every repository its
+   implementation changes.
 3. **Survey — mandatory, after the hints.** Go over the entire component
    list anyway. Follow the source's guidance (step 1) for where its
    complete component listing lives. Without guidance, take the one-line

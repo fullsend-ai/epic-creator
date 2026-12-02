@@ -170,6 +170,29 @@ class TestContributionRepository:
         assert detail["url"] == "https://github.com/ibm/ai4rag"
 
 
+class TestRequest:
+    def _request(self, tmp_path, payload):
+        path = tmp_path / "request.json"
+        path.write_text(json.dumps(payload))
+        return path
+
+    def test_accepts_hints(self, tmp_path):
+        path = self._request(tmp_path, {"description": "work",
+                                        "components": [],
+                                        "hints": "broader context"})
+        assert lookup.read_request(path)["hints"] == "broader context"
+
+    def test_hints_is_optional(self, tmp_path):
+        path = self._request(tmp_path, {"description": "work", "components": []})
+        assert "hints" not in lookup.read_request(path)
+
+    def test_hints_must_be_a_string(self, tmp_path):
+        path = self._request(tmp_path, {"description": "work", "components": [],
+                                        "hints": 5})
+        with pytest.raises(ResolutionError, match="hints"):
+            lookup.read_request(path)
+
+
 class TestPhase1:
     def test_no_components_skips(self, tmp_path):
         manifest, root = _snapshot(tmp_path, mapping=MAPPING)

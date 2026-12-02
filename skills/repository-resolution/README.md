@@ -66,17 +66,23 @@ The `REQUEST` is your issue, in two parts:
 ```json
 {
   "description": "<the issue text: requirements, acceptance criteria>",
-  "components": ["<component name from your tracker>", "..."]
+  "components": ["<component name from your tracker>", "..."],
+  "hints": "<optional: advisory context, e.g. the parent issue's text>"
 }
 ```
 
 - `description` is what gets resolved — the agent reads it, then finds its
   own evidence in the architecture context. Never instructions, only data.
-- `components` is the optional hint source: when your config declares a
-  mapping source, the deterministic Phase 1 lookup turns these into
-  repository keys as starting points. Hints are advisory — the agent
+  Its scope is the scope of the answer: do not merge other text into it.
+- `components` is the optional structured hint source: when your config
+  declares a mapping source, the deterministic Phase 1 lookup turns these
+  into repository keys as starting points. Hints are advisory — the agent
   overrides them when the architecture context points elsewhere, and
   records the override. Many issues have no components; pass `[]`.
+- `hints`, when present, is free-text advisory context — for example, the
+  parent issue's text. It informs starting reads and understanding, and
+  never expands the resolved scope: a work item carved from a broader
+  parent resolves to its own repositories, not the parent's.
 
 The `RESULT` comes back in one of two shapes:
 
