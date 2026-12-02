@@ -81,15 +81,15 @@ def _default_schema(config_path):
     The contract the skill enforces ships WITH the skill, so code and
     schema cannot drift: `skills/repository-resolution/schema/`. A config
     sitting next to its own `_schema/resolver.schema.json` overrides the
-    shipped one (a consumer extending the contract), and `load()` accepts
-    an explicit schema_path in either case.
+    shipped one (a consumer tightening validation for its group), and
+    `load()` accepts an explicit schema_path in either case.
     """
-    shipped = Path(__file__).resolve().parent.parent / "schema" / \
+    # Consumer-side override wins: <config dir>/_schema/resolver.schema.json
+    override = Path(config_path).parent / "_schema" / "resolver.schema.json"
+    if override.exists():
+        return override
+    return Path(__file__).resolve().parent.parent / "schema" / \
         "resolver.schema.json"
-    if shipped.exists():
-        return shipped
-    # Consumer-side extension point: <config dir>/_schema/resolver.schema.json
-    return Path(config_path).parent / "_schema" / "resolver.schema.json"
 
 
 def validate_config(config, schema_path):

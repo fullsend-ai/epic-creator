@@ -92,6 +92,26 @@ class TestRealConfig:
         assert config["group"] == "rhai"
 
 
+class TestSchemaPriority:
+    def test_consumer_schema_overrides_the_shipped_one(self, tmp_path):
+        """A `_schema/resolver.schema.json` beside the config replaces the
+        schema shipped with the skill — tightening validation for the
+        group. The shipped one is the fallback, not the winner."""
+        config = tmp_path / "resolver.yaml"
+        config.write_text("version: 1\n")
+        override = tmp_path / "_schema" / "resolver.schema.json"
+        override.parent.mkdir()
+        override.write_text("{}")
+        assert sources._default_schema(config) == override
+
+    def test_shipped_schema_when_no_override(self, tmp_path):
+        config = tmp_path / "resolver.yaml"
+        config.write_text("version: 1\n")
+        chosen = sources._default_schema(config)
+        assert chosen.name == "resolver.schema.json"
+        assert "skills" in str(chosen) and "schema" in str(chosen)
+
+
 class TestValidation:
     def _invalid(self, config, match):
         with pytest.raises(SourceConfigError, match=match):

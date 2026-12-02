@@ -37,7 +37,14 @@ RESULT_SCHEMA = Path(__file__).resolve().parent.parent / "schemas" / "result.sch
 
 
 def _schema_errors(result):
-    import jsonschema
+    try:
+        import jsonschema
+    except ImportError as e:
+        # A missing dependency is a configuration failure (exit 2), not an
+        # invalid result (exit 1) — otherwise the agent retries a valid
+        # result forever.
+        raise SourceConfigError(
+            "jsonschema is required to validate results") from e
     schema = json.loads(RESULT_SCHEMA.read_text())
     validator = jsonschema.Draft202012Validator(schema)
     if validator.is_valid(result):
