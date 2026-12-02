@@ -120,6 +120,67 @@ class TestConsistencyCheck:
         assert "score=13" in err
         assert "status='passed'" in err
 
+    def _write_report_rows(self, workdir, rows, total=1):
+        path = workdir / REPORT
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(yaml.dump({"started": START, "total": total,
+                                   "results": rows}))
+
+    def test_check_fails_on_duplicate_contradictory_rows(
+            self, workdir, monkeypatch, capsys):
+        _summary(workdir, 7)
+        _review(workdir, score=12, **{"pass": False})
+        stale = {"strat_id": SID, "status": "passed", "epic_count": 12,
+                 "score": 13}
+        current = {"strat_id": SID, "status": "failed", "epic_count": 7,
+                   "score": 12}
+        self._write_report_rows(workdir, [stale, current])
+        with pytest.raises(SystemExit) as exc:
+            _run(monkeypatch, "--check")
+        assert exc.value.code == 1
+        assert "2 results rows" in capsys.readouterr().err
+
+    def test_check_fails_on_unexpected_row(self, workdir, monkeypatch,
+                                           capsys):
+        _summary(workdir, 7)
+        _review(workdir, score=12, **{"pass": False})
+        current = {"strat_id": SID, "status": "failed", "epic_count": 7,
+                   "score": 12}
+        extra = {"strat_id": "RHAISTRAT-9999", "status": "missing"}
+        self._write_report_rows(workdir, [current, extra])
+        with pytest.raises(SystemExit) as exc:
+            _run(monkeypatch, "--check")
+        assert exc.value.code == 1
+        assert "RHAISTRAT-9999" in capsys.readouterr().err
+
+    def test_check_fails_on_non_mapping_row(self, workdir, monkeypatch,
+                                            capsys):
+        _summary(workdir, 7)
+        _review(workdir, score=12, **{"pass": False})
+        current = {"strat_id": SID, "status": "failed", "epic_count": 7,
+                   "score": 12}
+        self._write_report_rows(workdir, [current, "garbage"])
+        with pytest.raises(SystemExit) as exc:
+            _run(monkeypatch, "--check")
+        assert exc.value.code == 1
+        assert "not a mapping" in capsys.readouterr().err
+
+    def test_stale_duplicate_row_report_is_regenerated_before_done(
+            self, workdir, monkeypatch):
+        _summary(workdir, 7)
+        _review(workdir, score=12, **{"pass": False})
+        stale = {"strat_id": SID, "status": "passed", "epic_count": 12,
+                 "score": 13}
+        current = {"strat_id": SID, "status": "failed", "epic_count": 7,
+                   "score": 12}
+        self._write_report_rows(workdir, [stale, current])
+        ran = []
+        monkeypatch.setattr(pipeline_state, "_run_script", ran.append)
+        nxt, _ = pipeline_state.advance(
+            {"phase": "REPORT", "start_time": START, "batch_size": 25})
+        assert nxt == "DONE"
+        assert len(ran) == 1
+
     def test_check_fails_when_report_missing(self, workdir, monkeypatch):
         _summary(workdir, 7)
         with pytest.raises(SystemExit) as exc:
