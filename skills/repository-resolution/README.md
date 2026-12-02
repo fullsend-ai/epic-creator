@@ -16,8 +16,13 @@ schema/resolver.schema.json     the config contract (ships with the skill)
 ## Using the skill — the consumer contract
 
 **1. Write a config** declaring your sources and where repository details
-come from. Validated against the schema shipped here; put your own
-`_schema/resolver.schema.json` next to your config to extend it.
+come from. Validated against the schema shipped here — the schema mirrors
+what the skill's code actually reads, which is why they live together. A
+`_schema/resolver.schema.json` next to your config replaces the shipped
+one, but only to make validation stricter for your group (for example,
+restricting which organizations `preferred_org` may name): the schema
+cannot add or change the skill's behavior, only reject configs earlier
+and more precisely than the code would.
 
 ```yaml
 version: 1
