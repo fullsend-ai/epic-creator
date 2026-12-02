@@ -14,6 +14,8 @@ Implementation thresholds:
 Usage:
     python3 scripts/compute_ai_scores.py RHAISTRAT-1234 RHAISTRAT-1235
     python3 scripts/compute_ai_scores.py --all
+
+Exits 1 if any epic file could not be scored (the others are still scored).
 """
 
 import glob
@@ -34,6 +36,10 @@ SIGNAL_FIELDS = [
     "repo_access",
     "architecture_claims",
 ]
+
+# Epic files end in E + three digits; longer names (the -ai-signals.md
+# rationale files) are not epics.
+EPIC_NUM = "[0-9][0-9][0-9]"
 
 # Investigation epics use a separate, purpose-built signal set (see
 # artifact_utils epic-task schema). It predicts, at decomposition time,
@@ -136,16 +142,34 @@ def compute_for_epic(epic_path):
     return epic_id, total, classification, changed
 
 
-def compute_for_strategy(strat_id):
-    """Compute scores for all epics of a strategy. Returns count of epics processed."""
-    # Two explicit patterns: conditional decompositions name their epics
-    # {strat_id}-BRANCH-<X>-E00N.md, which {strat_id}-E*.md cannot match — the
-    # 2026-08-19 eval's case-007 shipped 7 of 8 epics unscored because of it.
-    # (Not {strat_id}*-E*.md: that would cross-match longer strategy ids
-    # sharing the prefix.)
-    epic_files = sorted(
-        glob.glob(f"artifacts/epic-tasks/{strat_id}-E*.md")
-        + glob.glob(f"artifacts/epic-tasks/{strat_id}-BRANCH-*-E*.md"))
+def find_epic_files(strat_id, artifacts_dir="artifacts"):
+    """Return the main-plan and branch epic files of a strategy, sorted.
+
+    Two explicit patterns: conditional decompositions name their epics
+    {strat_id}-BRANCH-<X>-E00N.md, which {strat_id}-E00N.md cannot match — the
+    2026-08-19 eval's case-007 shipped 7 of 8 epics unscored because of it.
+    (Not {strat_id}*-E*.md: that would cross-match longer strategy ids
+    sharing the prefix.) Both end in E + three digits, so the signal
+    rationale files ({strat_id}-E00N-ai-signals.md) are excluded: they sort
+    before their epic, and one with frontmatter used to abort the whole run
+    before any epic was scored.
+    """
+    epic_dir = os.path.join(artifacts_dir, "epic-tasks")
+    return sorted(
+        glob.glob(os.path.join(epic_dir, f"{strat_id}-E{EPIC_NUM}.md"))
+        + glob.glob(os.path.join(epic_dir,
+                                 f"{strat_id}-BRANCH-*-E{EPIC_NUM}.md")))
+
+
+def compute_for_strategy(strat_id, errors=None):
+    """Compute scores for all epics of a strategy. Returns count of epics processed.
+
+    An epic file that cannot be scored (unparseable frontmatter, a value
+    that fails schema validation) is reported and skipped, so the remaining
+    epics are still scored. Pass a list as `errors` to collect a
+    (path, message) pair for each failure.
+    """
+    epic_files = find_epic_files(strat_id)
 
     if not epic_files:
         print(f"  {strat_id}: no epic files found", file=sys.stderr)
@@ -153,7 +177,15 @@ def compute_for_strategy(strat_id):
 
     count = 0
     for path in epic_files:
-        result = compute_for_epic(path)
+        try:
+            result = compute_for_epic(path)
+        except Exception as e:  # keep scoring the other epics
+            message = f"{type(e).__name__}: {e}"
+            print(f"  ERROR {os.path.basename(path)}: not scored - {message}",
+                  file=sys.stderr)
+            if errors is not None:
+                errors.append((path, message))
+            continue
         if result:
             epic_id, score, classification, changed = result
             print(f"  {epic_id}: {score} ({classification}){changed}",
@@ -173,7 +205,8 @@ def main():
         sys.exit(1)
 
     if sys.argv[1] == "--all":
-        epic_files = sorted(glob.glob("artifacts/epic-tasks/*-E*.md"))
+        epic_files = sorted(
+            glob.glob(f"artifacts/epic-tasks/*-E{EPIC_NUM}.md"))
         strat_ids = set()
         for path in epic_files:
             basename = os.path.basename(path)
@@ -185,12 +218,18 @@ def main():
         strat_ids = sys.argv[1:]
 
     total = 0
+    errors = []
     for strat_id in strat_ids:
         print(f"Computing scores for {strat_id}:", file=sys.stderr)
-        total += compute_for_strategy(strat_id)
+        total += compute_for_strategy(strat_id, errors)
 
     print(f"Computed scores for {total} epics across "
           f"{len(strat_ids)} strategies", file=sys.stderr)
+    if errors:
+        print(f"ERROR: {len(errors)} epic file(s) could not be scored: "
+              + ", ".join(os.path.basename(p) for p, _ in errors),
+              file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

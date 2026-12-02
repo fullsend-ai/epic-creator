@@ -191,7 +191,13 @@ def _run_script(cmd):
 
 
 def _compute_ai_scores(ids_file):
-    """Compute AI implementability scores from signal values in epic frontmatter."""
+    """Compute AI implementability scores from signal values in epic frontmatter.
+
+    A scoring failure does not stop the transition: unscored epics are left
+    with a null score, which check_ai_scores.py reports in review as a major
+    issue so the revise loop fixes them. The failure is printed here so it
+    is visible in the pipeline log rather than discarded.
+    """
     ids = _read_ids(ids_file)
     if not ids:
         return
@@ -199,6 +205,10 @@ def _compute_ai_scores(ids_file):
     result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
     if result.stderr:
         print(result.stderr, file=sys.stderr)
+    if result.returncode != 0:
+        print(f"WARNING: compute_ai_scores.py exited {result.returncode};"
+              " some epics may have a null ai_implementability_score"
+              " (check_ai_scores.py flags them in review)", file=sys.stderr)
 
 
 # ---------- Transition logic ----------

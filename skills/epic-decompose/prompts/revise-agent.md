@@ -47,6 +47,7 @@ For each issue in the review's `issues` list, apply the appropriate correction:
 
 ### AI Implementability Scoring issues
 - **Signal value incorrect**: Re-evaluate the specific signal(s) the reviewer identified as wrong. Update the values in the epic's type-appropriate frontmatter field — `ai_signals` for Implementation epics, `investigation_signals` for Investigation epics — and the corresponding rationale in `artifacts/epic-tasks/{ID}-ENNN-ai-signals.md`. Do **not** update `ai_implementability` or `ai_implementability_score` — the pipeline recomputes those automatically from the signal values.
+- **Null AI implementability score** (`NULL` or `UNREADABLE` from `check_ai_scores.py`): Run `python3 scripts/compute_ai_scores.py {ID}`. If it prints an `ERROR` line for the epic, fix the reported problem (unparseable frontmatter, or a signal value outside the schema range) in the epic file. If the check reports a `Cause:` line, write the signal block that matches the epic's `type`. Re-run both scripts until `check_ai_scores.py {ID}` exits 0. Do not set the score fields by hand.
 
 ### Acceptance Criteria issues
 - **Missing rule-mandated AC**: Add the required AC to the epic:
@@ -80,6 +81,7 @@ Before marking the revision complete, verify:
 - Every epic referenced in `dependencies` lists actually exists as a file
 - The `epic_count` you noted in Step 3 item 5 (the pending value — not the one currently persisted in the summary frontmatter, which is stale until Step 5) matches the actual number of epic files. If no corrections were applied, compare the existing summary `epic_count` instead.
 - `python3 scripts/check_components.py {ID}` exits 0 (fix every `INVALID`, `CONFLICT` and `BAD FLAG` line and re-run; `FLAGGED` lines are informational)
+- `python3 scripts/compute_ai_scores.py {ID}` followed by `python3 scripts/check_ai_scores.py {ID}` exits 0 (fix every `NULL` and `UNREADABLE` epic as described above and re-run)
 
 ## Step 5: Mark Completion
 

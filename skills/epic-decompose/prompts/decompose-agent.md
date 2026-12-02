@@ -318,7 +318,7 @@ python3 scripts/frontmatter.py set artifacts/epic-tasks/{ID}-E001.md \
 
 Add optional fields only when non-null: `implementation_type=<value>`, `needs_component=true` (only when no canonical component fits — see Step 2), `branch=<value>`, `gated_by=<epic_id>`, `gate_failure_impact.action=<value> gate_failure_impact.fallback_approach="<text>"`. Every epic that depends on an Investigation should have `gated_by` pointing to that Investigation (see Rule 3).
 
-Do **not** include `ai_implementability` or `ai_implementability_score` — the pipeline computes those from `ai_signals` (Implementation) or `investigation_signals` (Investigation) automatically.
+Do **not** include `ai_implementability` or `ai_implementability_score` — `scripts/compute_ai_scores.py` computes those from `ai_signals` (Implementation) or `investigation_signals` (Investigation); you run it in Step 8c and the pipeline re-runs it automatically.
 
 ### Step 8c: Verify consistency
 
@@ -335,6 +335,14 @@ python3 scripts/check_components.py {ID}
 ```
 
 A non-zero exit lists each `INVALID`, `CONFLICT` or `BAD FLAG` epic with the closest canonical names and an exact fix command when the name matches exactly. Correct each one (set `component` to the canonical name that fits, or set `needs_component=true` only when none fits — see Step 2) and re-run until it exits 0. `FLAGGED` lines are informational.
+
+Then compute the AI implementability scores from your signals and check that every epic was scored:
+```
+python3 scripts/compute_ai_scores.py {ID}
+python3 scripts/check_ai_scores.py {ID}
+```
+
+`compute_ai_scores.py` prints an `ERROR` line for any epic file it cannot score (unparseable frontmatter, or a value that fails validation). `check_ai_scores.py` exits non-zero and lists each `NULL` or `UNREADABLE` epic: one that has a signal block but no computed score. Fix the epic's frontmatter or signal block (the type-appropriate block for its `type`), then re-run both commands until the check exits 0.
 
 Then, as your **final action** — after every epic file is written and any divergence is fixed — mark the decomposition complete:
 

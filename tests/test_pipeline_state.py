@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for scripts/pipeline_state.py — first-revise skip on a clean review pass."""
 import os
+import subprocess
 import sys
 
 import pytest
@@ -8,6 +9,7 @@ import yaml
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
+import pipeline_state
 from artifact_utils import read_frontmatter
 from pipeline_state import PHASE_CONFIG, advance
 
@@ -155,3 +157,30 @@ class TestReviseWaveUsesReviseIds:
         assert _revise_ids(workdir) == ["RHAISTRAT-2"]
         assert (workdir / "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md").exists()
         assert not (workdir / "artifacts/epic-reviews/RHAISTRAT-2-decomp-review.md").exists()
+
+
+class TestComputeAiScoresFailure:
+    """A failing scoring subprocess must be surfaced, not discarded (#71)."""
+
+    def _fake_run(self, returncode):
+        def run(cmd, **kwargs):
+            return subprocess.CompletedProcess(
+                cmd, returncode, stdout="", stderr="  ERROR x.md: boom\n")
+        return run
+
+    def test_nonzero_exit_is_reported(self, workdir, monkeypatch, capsys):
+        (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
+        monkeypatch.setattr(pipeline_state.subprocess, "run",
+                            self._fake_run(1))
+        nxt, _ = advance({"phase": "DECOMPOSE"})
+        assert nxt == "REVIEW_DECOMP"
+        err = capsys.readouterr().err
+        assert "ERROR x.md: boom" in err
+        assert "WARNING: compute_ai_scores.py exited 1" in err
+
+    def test_success_prints_no_warning(self, workdir, monkeypatch, capsys):
+        (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
+        monkeypatch.setattr(pipeline_state.subprocess, "run",
+                            self._fake_run(0))
+        advance({"phase": "DECOMPOSE"})
+        assert "WARNING" not in capsys.readouterr().err

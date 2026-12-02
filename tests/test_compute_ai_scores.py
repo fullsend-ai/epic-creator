@@ -157,3 +157,68 @@ class TestBranchEpicGlob:
         (d / "RHAISTRAT-9001-E001.md").write_text(
             self.EPIC.format(eid="RHAISTRAT-9001-E001"))
         assert compute_for_strategy("RHAISTRAT-900") == 1
+
+
+class TestScoringFailures:
+    """A file that cannot be scored must not leave every other epic unscored
+    (issue #71: every epic of two eval cases shipped with a null score)."""
+
+    EPIC = TestBranchEpicGlob.EPIC
+    SCRIPT = os.path.join(os.path.dirname(__file__), "..", "scripts",
+                          "compute_ai_scores.py")
+
+    def _epics(self, tmp_dir, *names):
+        d = tmp_dir / "artifacts" / "epic-tasks"
+        d.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            (d / f"{name}.md").write_text(self.EPIC.format(eid=name))
+        return d
+
+    def _score(self, d, name):
+        data, _ = read_frontmatter(str(d / f"{name}.md"))
+        return data.get("ai_implementability_score")
+
+    def _run(self, *args):
+        import subprocess
+        return subprocess.run([sys.executable, self.SCRIPT, *args],
+                              capture_output=True, text=True)
+
+    def test_rationale_file_with_frontmatter_is_not_scored(self, tmp_dir):
+        # The -ai-signals.md rationale file sorts before its epic. With
+        # frontmatter carrying ai_signals it used to be scored as an epic,
+        # fail epic-task validation, and abort the run before any epic.
+        d = self._epics(tmp_dir, "RHAISTRAT-9007-E001", "RHAISTRAT-9007-E002",
+                        "RHAISTRAT-9007-BRANCH-A-E003")
+        for name in ("RHAISTRAT-9007-E001", "RHAISTRAT-9007-BRANCH-A-E003"):
+            (d / f"{name}-ai-signals.md").write_text(
+                "---\nai_signals:\n  change_specificity: 1\n---\n"
+                "| Signal | Value | Rationale |\n")
+        result = self._run("RHAISTRAT-9007")
+        assert result.returncode == 0, result.stderr
+        for name in ("RHAISTRAT-9007-E001", "RHAISTRAT-9007-E002",
+                     "RHAISTRAT-9007-BRANCH-A-E003"):
+            assert self._score(d, name) == 1
+        assert "ai-signals" not in result.stderr
+
+    def test_bad_epic_is_reported_and_others_scored(self, tmp_dir):
+        from compute_ai_scores import compute_for_strategy
+        d = self._epics(tmp_dir, "RHAISTRAT-9007-E001", "RHAISTRAT-9007-E003")
+        (d / "RHAISTRAT-9007-E002.md").write_text(
+            self.EPIC.format(eid="RHAISTRAT-9007-E002").replace(
+                "priority: P1", "priority: P9"))
+        errors = []
+        assert compute_for_strategy("RHAISTRAT-9007", errors) == 2
+        assert [os.path.basename(p) for p, _ in errors] == [
+            "RHAISTRAT-9007-E002.md"]
+        assert self._score(d, "RHAISTRAT-9007-E001") == 1
+        assert self._score(d, "RHAISTRAT-9007-E003") == 1
+        assert self._score(d, "RHAISTRAT-9007-E002") is None
+
+    def test_unparseable_epic_exits_nonzero(self, tmp_dir):
+        d = self._epics(tmp_dir, "RHAISTRAT-9007-E002")
+        (d / "RHAISTRAT-9007-E001.md").write_text(
+            "---\n| Signal | Value |\n---\nBody\n")
+        result = self._run("RHAISTRAT-9007")
+        assert result.returncode == 1
+        assert "ERROR RHAISTRAT-9007-E001.md" in result.stderr
+        assert self._score(d, "RHAISTRAT-9007-E002") == 1

@@ -24,6 +24,13 @@ Output: artifacts/epic-reviews/{ID}-decomp-review.md
    ```
 
    Use its output in Criterion 3.
+7. Check that every epic with a signal block has a computed AI implementability score (covers branch files too):
+
+   ```bash
+   python3 scripts/check_ai_scores.py {ID}
+   ```
+
+   Use its output in Criterion 5.
 
 If the decomposition summary does not exist, create the review file with an error and stop:
 
@@ -46,7 +53,7 @@ Conversely, if `triage` is absent (full decomposition), do not penalize the deco
 Evaluate the decomposition against these 7 criteria. For each, note specific issues found with severity:
 
 - **Critical**: Structural defect — circular DAG, invalid DAG edge (references nonexistent epic or contradicts diagram), missing DAG edge where a data/artifact dependency exists, frontmatter dependencies inconsistent with decomposition DAG, P0 HLR unmapped, epic type fundamentally wrong
-- **Major**: Rule violation or factual error — missing rule-mandated AC (rules 24-26), frontmatter field contradicts summary table, wrong team/component assignment, non-canonical component (`INVALID`, `CONFLICT` or `BAD FLAG` from `check_components.py`), unjustified blocking edge that serializes parallel work, AI implementability score contradicts signals
+- **Major**: Rule violation or factual error — missing rule-mandated AC (rules 24-26), frontmatter field contradicts summary table, wrong team/component assignment, non-canonical component (`INVALID`, `CONFLICT` or `BAD FLAG` from `check_components.py`), unjustified blocking edge that serializes parallel work, AI implementability score contradicts signals, null AI implementability score (`NULL` or `UNREADABLE` from `check_ai_scores.py`)
 - **Minor**: Style or completeness nit — could be more explicit but doesn't cause incorrect execution (e.g., a "should" NFR not explicitly addressed, slightly imprecise component name that is still canonical)
 
 ### Criterion 1: HLR Coverage (0-2 points)
@@ -89,7 +96,7 @@ Each epic type uses its own signal set: **Implementation** epics carry `ai_signa
 - **1**: Most signals are correct but 1-2 have arguable values (e.g., a borderline `existing_foundation` for a partially-greenfield Implementation epic, or a borderline `source_accessibility` for an Investigation), or signal rationales are present but thin.
 - **0**: Signal values contradict the rubric conditions (e.g. Implementation `open_questions: 1` despite unresolved questions; or an Investigation marking `source_accessibility: 1` when the answer is a pending human decision), or the type-appropriate signal field is missing from frontmatter, or the ai-signals file is missing.
 
-Check: For each epic, read `artifacts/epic-tasks/{ID}-ENNN-ai-signals.md` and verify the signal values in frontmatter (`ai_signals` for Implementation, `investigation_signals` for Investigation) against that rubric's conditions and the strategy content. Cross-check that the signal rationales match the frontmatter values. Do **not** check arithmetic or thresholds — `ai_implementability` and `ai_implementability_score` are computed by the pipeline, not the decompose agent.
+Check: For each epic, read `artifacts/epic-tasks/{ID}-ENNN-ai-signals.md` and verify the signal values in frontmatter (`ai_signals` for Implementation, `investigation_signals` for Investigation) against that rubric's conditions and the strategy content. Cross-check that the signal rationales match the frontmatter values. Do **not** check arithmetic or thresholds — `ai_implementability` and `ai_implementability_score` are computed by the pipeline, not the decompose agent. **Every `NULL` or `UNREADABLE` line from `check_ai_scores.py` is a major issue** — the epic has signals but no computed score, so it would ship unscored. Record one issue per epic, quoting the line, so the revise agent can fix it.
 
 ### Criterion 6: Acceptance Criteria Quality (0-2 points)
 
