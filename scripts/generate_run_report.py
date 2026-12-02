@@ -17,7 +17,10 @@ without rewriting it (exit 1 on any mismatch or a missing report).
 
 import argparse
 import os
+import re
+import stat
 import sys
+import tempfile
 from collections import Counter
 from datetime import datetime, timezone
 
@@ -28,33 +31,65 @@ from artifact_utils import read_frontmatter
 
 MAX_WRITE_ATTEMPTS = 3
 ROW_FIELDS = ("status", "epic_count", "score", "error")
+STRAT_ID_RE = re.compile(r"^RHAISTRAT-\d+$")
+
+
+class ArtifactError(Exception):
+    """An artifact is missing required structure; no row can be derived."""
+
+
+def _is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _frontmatter(path):
+    """Read frontmatter of an existing artifact, or raise ArtifactError."""
+    try:
+        data, _ = read_frontmatter(path)
+    except (yaml.YAMLError, OSError, UnicodeDecodeError) as exc:
+        raise ArtifactError(
+            f"{path}: unreadable frontmatter ({type(exc).__name__})") from exc
+    if not data:
+        raise ArtifactError(f"{path}: missing or malformed frontmatter")
+    return data
 
 
 def build_row(strat_id):
-    """Build one result row from the strategy's summary and review files."""
+    """Build one result row from the strategy's summary and review files.
+
+    A file that is absent leaves the row at ``missing``/``decomposed``; a
+    file that is present but has no usable frontmatter, or a non-integer
+    ``epic_count``/``score``, raises ArtifactError instead of being turned
+    into a plausible-looking row.
+    """
     entry = {"strat_id": strat_id, "status": "missing"}
     decomp = f"artifacts/epic-tasks/{strat_id}-decomposition.md"
     review = f"artifacts/epic-reviews/{strat_id}-decomp-review.md"
 
     if os.path.exists(decomp):
-        data, _ = read_frontmatter(decomp)
-        # Copy the summary's value verbatim; never invent a default that
-        # the summary does not declare.
+        data = _frontmatter(decomp)
+        # Copy the summary's value; never invent a default that the summary
+        # does not declare.
         if "epic_count" in data:
+            if not _is_int(data["epic_count"]):
+                raise ArtifactError(
+                    f"{decomp}: epic_count must be an integer, got"
+                    f" {data['epic_count']!r}")
             entry["epic_count"] = data["epic_count"]
         entry["status"] = "decomposed"
 
     if os.path.exists(review):
-        data, _ = read_frontmatter(review)
+        data = _frontmatter(review)
         if data.get("error"):
             entry["status"] = "error"
-            entry["error"] = data["error"]
-        elif data.get("pass") is True:
-            entry["status"] = "passed"
-            entry["score"] = data.get("score")
+            entry["error"] = str(data["error"])
         else:
-            entry["status"] = "failed"
-            entry["score"] = data.get("score")
+            if not _is_int(data.get("score")):
+                raise ArtifactError(
+                    f"{review}: score must be an integer, got"
+                    f" {data.get('score')!r}")
+            entry["status"] = "passed" if data.get("pass") is True else "failed"
+            entry["score"] = data["score"]
 
     return entry
 
@@ -63,35 +98,59 @@ def build_results(ids):
     return [build_row(strat_id) for strat_id in ids]
 
 
+def validate_ids(ids):
+    """Return problems with the input ID list (empty when usable)."""
+    problems = []
+    for strat_id in ids:
+        if not isinstance(strat_id, str) or not STRAT_ID_RE.match(strat_id):
+            problems.append(f"invalid strategy ID {strat_id!r}")
+    dupes = sorted(i for i, n in Counter(ids).items() if n > 1)
+    for strat_id in dupes:
+        problems.append(f"duplicate strategy ID {strat_id!r}")
+    return problems
+
+
 def find_mismatches(results, ids):
     """Compare report rows with rows rebuilt from the current artifacts.
 
-    Returns a list of human-readable problems (empty when consistent).
+    Returns a list of human-readable problems (empty when consistent).  Every
+    strategy must have exactly one row; ``strat_id`` values must be strings.
     """
-    problems = []
+    problems = validate_ids(ids)
+    if problems:
+        return problems
     if not isinstance(results, list):
         return ["report 'results' is not a list"]
+    by_id = {}
     for i, r in enumerate(results):
         if not isinstance(r, dict):
             problems.append(f"results[{i}] is not a mapping: {r!r}")
-    seen = Counter(r.get("strat_id") for r in results if isinstance(r, dict))
-    expected = Counter(ids)
-    for strat_id, count in seen.items():
+            continue
+        strat_id = r.get("strat_id")
+        if not isinstance(strat_id, str):
+            problems.append(f"results[{i}] has invalid strat_id {strat_id!r}")
+            continue
+        by_id.setdefault(strat_id, []).append(r)
+    expected = set(ids)
+    for strat_id, rows in by_id.items():
         if strat_id not in expected:
             problems.append(f"{strat_id!r}: unexpected results row in report")
-        elif count != expected[strat_id]:
+        elif len(rows) != 1:
             problems.append(
-                f"{strat_id}: {count} results rows in report, expected"
-                f" {expected[strat_id]}")
-    rows = {r.get("strat_id"): r for r in results if isinstance(r, dict)}
+                f"{strat_id}: {len(rows)} results rows in report, expected 1")
     for strat_id in ids:
-        row = rows.get(strat_id)
-        if row is None:
+        rows = by_id.get(strat_id, [])
+        if not rows:
             problems.append(f"{strat_id}: no results row in report")
             continue
-        if seen[strat_id] != expected[strat_id]:
+        if len(rows) != 1:
             continue  # duplicate rows already reported; no unique row to compare
-        current = build_row(strat_id)
+        row = rows[0]
+        try:
+            current = build_row(strat_id)
+        except ArtifactError as exc:
+            problems.append(f"{strat_id}: {exc}")
+            continue
         for field in ROW_FIELDS:
             if row.get(field) != current.get(field):
                 problems.append(
@@ -106,12 +165,41 @@ def report_path_for(start_time):
 
 
 def _write_report(path, report):
-    """Write the report atomically so readers never see a partial file."""
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp_path = path + ".tmp"
-    with open(tmp_path, "w") as f:
-        yaml.dump(report, f, default_flow_style=False, sort_keys=False)
-    os.replace(tmp_path, path)
+    """Write the report atomically so readers never see a partial file.
+
+    The data goes to a unique, exclusively created temp file in the target
+    directory (concurrent writers never share it, and ``O_EXCL`` means it can
+    never be a pre-planted symlink).  Before the replace, the destination and
+    its directory are verified not to be symlinks.
+    """
+    directory = os.path.dirname(path)
+    os.makedirs(directory, exist_ok=True)
+    if os.path.islink(directory):
+        raise ArtifactError(f"{directory} is a symlink; refusing to write")
+    fd, tmp_path = tempfile.mkstemp(
+        dir=directory, prefix=os.path.basename(path) + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            yaml.dump(report, f, default_flow_style=False, sort_keys=False)
+        try:
+            mode = os.lstat(path).st_mode
+        except FileNotFoundError:
+            mode = None
+        if mode is not None and not stat.S_ISREG(mode):
+            raise ArtifactError(
+                f"{path} exists and is not a regular file; refusing to"
+                " replace it")
+        os.replace(tmp_path, path)
+    except BaseException:
+        if os.path.lexists(tmp_path):
+            os.remove(tmp_path)
+        raise
+
+
+def _remove_report(path):
+    """Remove a (possibly stale) report so none is left unverified."""
+    if os.path.lexists(path):
+        os.remove(path)
 
 
 def _load_ids(ids):
@@ -126,8 +214,10 @@ def _load_ids(ids):
 
 def check_report(path, ids):
     """Return problems for the report at *path* vs the current artifacts."""
-    if not os.path.exists(path):
+    if not os.path.lexists(path):
         return [f"report {path} does not exist"]
+    if os.path.islink(path) or not os.path.isfile(path):
+        return [f"report {path} is not a regular file"]
     try:
         with open(path) as f:
             report = yaml.safe_load(f)
@@ -157,6 +247,13 @@ def main():
         print("No IDs to report on", file=sys.stderr)
         sys.exit(1)
 
+    id_problems = validate_ids(ids)
+    if id_problems:
+        print("Invalid strategy ID list:", file=sys.stderr)
+        for p in id_problems:
+            print(f"  - {p}", file=sys.stderr)
+        sys.exit(1)
+
     report_path = report_path_for(opts.start_time)
 
     if opts.check:
@@ -172,7 +269,12 @@ def main():
 
     problems = []
     for _ in range(MAX_WRITE_ATTEMPTS):
-        results = build_results(ids)
+        try:
+            results = build_results(ids)
+        except ArtifactError as exc:
+            _remove_report(report_path)
+            print(f"Cannot build run report: {exc}", file=sys.stderr)
+            sys.exit(1)
         report = {
             "started": opts.start_time,
             "completed": datetime.now(timezone.utc).strftime(
@@ -181,7 +283,11 @@ def main():
             "total": len(ids),
             "results": results,
         }
-        _write_report(report_path, report)
+        try:
+            _write_report(report_path, report)
+        except ArtifactError as exc:
+            print(f"Cannot write run report: {exc}", file=sys.stderr)
+            sys.exit(1)
         # Re-read the artifacts after publishing: a summary or review that
         # changed mid-build would otherwise leave a contradicting report.
         problems = check_report(report_path, ids)
@@ -190,7 +296,7 @@ def main():
             return
 
     # Do not leave a report on disk that contradicts the artifacts.
-    os.remove(report_path)
+    _remove_report(report_path)
     print(f"Run report {report_path} still disagrees with the artifacts"
           f" after {MAX_WRITE_ATTEMPTS} attempts (artifacts are still"
           " changing); report removed:", file=sys.stderr)
