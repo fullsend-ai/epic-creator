@@ -22,7 +22,7 @@ The caller gives you:
   ```json
   {
     "description": "<the issue text: requirements, acceptance criteria>",
-    "components": ["<Jira component>", "..."],
+    "components": ["<optional: Jira components>"],
     "hints": "<optional: advisory context, e.g. the parent issue's text>"
   }
   ```
