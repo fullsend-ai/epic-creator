@@ -13,9 +13,10 @@ published artifacts, including when the dispatcher reached DONE with
 
 Trust model: this runs on the host with the runner environment in scope, and
 the checkout is agent-writable.  It therefore only READS files from the
-checkout as data (yaml.safe_load).  It never imports, executes or cd's into
-anything from it, and it refuses symlinks anywhere on the paths it reads or
-writes.  The row logic intentionally duplicates scripts/generate_run_report.py
+checkout as data (safe_load below: no aliases or merge keys, so a hostile
+document cannot expand while parsing).  It never imports, executes or cd's
+into anything from it, and it refuses symlinks anywhere on the paths it reads
+or writes.  The row logic intentionally duplicates scripts/generate_run_report.py
 build_row(); tests/test_run_report.py pins the two to the same output.
 
 Usage: publish-run-report.py <checkout-dir>
@@ -38,6 +39,41 @@ FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?\n)---\s*\n", re.DOTALL)
 
 class ReportError(Exception):
     pass
+
+
+class _NoAliasLoader(yaml.SafeLoader):
+    """SafeLoader that refuses aliases and merge keys while composing.
+
+    PyYAML expands aliases and ``<<`` merges during construction, so a
+    nested-alias payload (a "billion laughs" document) costs exponential time
+    and memory before any later check can run.  Without aliases the
+    constructed graph is a tree no larger than the input, and merge keys are
+    rejected too because they only exist to splice aliased mappings.  The
+    check happens at the parser, so nothing is ever expanded.
+    """
+
+    def compose_node(self, parent, index):
+        if self.check_event(yaml.AliasEvent):
+            raise yaml.YAMLError("YAML aliases are not allowed")
+        return super().compose_node(parent, index)
+
+    def flatten_mapping(self, node):
+        for key_node, _ in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                raise yaml.YAMLError("YAML merge keys are not allowed")
+        super().flatten_mapping(node)
+
+
+def safe_load(text):
+    """yaml.safe_load for agent-writable input: no aliases, no merge keys.
+
+    Raises yaml.YAMLError for malformed or rejected input (deep nesting that
+    overflows the parser's recursion included).
+    """
+    try:
+        return yaml.load(text, Loader=_NoAliasLoader)
+    except RecursionError as exc:
+        raise yaml.YAMLError("YAML nesting is too deep") from exc
 
 
 def _lstat_path(root, rel):
@@ -76,7 +112,7 @@ def _frontmatter(root, rel):
         return None
     match = FRONTMATTER_RE.match(text)
     try:
-        data = yaml.safe_load(match.group(1)) if match else None
+        data = safe_load(match.group(1)) if match else None
     except yaml.YAMLError as exc:
         raise ReportError(f"{rel}: unparseable frontmatter") from exc
     if not isinstance(data, dict) or not data:
@@ -91,9 +127,8 @@ def _is_int(value):
 def _type_name(value):
     """Name a rejected value's type; never repr it.
 
-    yaml.safe_load keeps aliases as shared references, so repr()/str() of a
-    nested-alias payload expands the graph as a tree (exponential time and
-    memory).  Diagnostics about agent-written values name only the type.
+    Aliases are rejected at parse time, so values are trees bounded by the
+    input; naming only the type still keeps diagnostics short and bounded.
     """
     return type(value).__name__
 
@@ -143,7 +178,7 @@ def load_inputs(root):
     if text is None:
         raise ReportError("no pipeline state to publish a report for")
     try:
-        state = yaml.safe_load(text)
+        state = safe_load(text)
     except yaml.YAMLError as exc:
         raise ReportError("pipeline state is not parseable YAML") from exc
     if not isinstance(state, dict):
@@ -222,7 +257,7 @@ def publish(root):
     write_report(root, rel, report)
     # Verify what was actually written against the artifacts, re-read.
     text = _read_text(root, rel)
-    written = yaml.safe_load(text)
+    written = safe_load(text)
     current = [build_row(root, strat_id) for strat_id in ids]
     if (not isinstance(written, dict) or written.get("results") != current
             or written.get("total") != len(ids)):
@@ -243,7 +278,7 @@ def main(argv):
         # Never leave a report that was not verified against the artifacts.
         try:
             stale = _lstat_path(root, "tmp/pipeline-state.yaml")
-            state = yaml.safe_load(_read_text(root, "tmp/pipeline-state.yaml"))
+            state = safe_load(_read_text(root, "tmp/pipeline-state.yaml"))
             start = state.get("start_time") if stale and state else None
             if isinstance(start, str) and re.fullmatch(
                     r"[0-9TZ:-]+", start):

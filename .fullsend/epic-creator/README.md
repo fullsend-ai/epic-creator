@@ -57,13 +57,18 @@ The Fullsend run directory contains metrics, transcripts, and logs. Running
 `fullsend run` with `--keep-sandbox` does not delete the OpenShell sandbox, which
 is useful for debugging.
 
-After the artifacts are copied, the post-script runs `publish-run-report.py`,
-which regenerates `artifacts/decompose-runs/<start>.yaml` from the settled
-artifacts and verifies it. The sandbox has exited by then, so a background agent
-that rewrote a summary or review after the pipeline reached `DONE` cannot leave a
-published report that contradicts them. The publisher reads the checkout as data
-only and is never run from it; a run whose artifacts cannot yield a consistent
-report fails the post-script.
+Before anything is copied, the post-script runs `publish-run-report.py` against
+the extracted checkout. It regenerates `artifacts/decompose-runs/<start>.yaml`
+from the settled artifacts and verifies it. The sandbox has exited by then, so a
+background agent that rewrote a summary or review after the pipeline reached
+`DONE` cannot leave a published report that contradicts them. The publisher reads
+the checkout as data only and is never run from it. It rejects YAML aliases and
+merge keys before constructing anything, so a hostile document cannot expand
+while parsing. A run whose artifacts cannot yield a consistent report fails the
+post-script, and the target's existing `tmp/` and `artifacts/` are left untouched.
+Only after the publisher succeeds are the complete `tmp/` and `artifacts/` trees
+staged beside the target and swapped in by rename, so a copy that fails midway
+cannot leave a report next to a missing or partial summary or review.
 
 Jira access from the sandbox is read-only; local runs produce artifacts for
 review. Submission currently uses the standalone `scripts/submit.py` script

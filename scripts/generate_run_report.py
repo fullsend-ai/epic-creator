@@ -47,6 +47,18 @@ def _type_name(value):
     return type(value).__name__
 
 
+def _show(value, limit=60):
+    """Bounded diagnostic text for an untrusted value; never repr containers.
+
+    Scalars are shown (truncated); lists, mappings and other containers are
+    named by type only, since repr() walks an alias graph as a tree.
+    """
+    if value is None or isinstance(value, (bool, int, float, str)):
+        text = repr(value)
+        return text if len(text) <= limit else text[:limit] + "..."
+    return f"<{type(value).__name__}>"
+
+
 def _frontmatter(path):
     """Read frontmatter of an existing artifact, or raise ArtifactError."""
     try:
@@ -115,10 +127,10 @@ def validate_ids(ids):
     problems = []
     for strat_id in ids:
         if not isinstance(strat_id, str) or not STRAT_ID_RE.match(strat_id):
-            problems.append(f"invalid strategy ID {strat_id!r}")
+            problems.append(f"invalid strategy ID {_show(strat_id)}")
     dupes = sorted(i for i, n in Counter(ids).items() if n > 1)
     for strat_id in dupes:
-        problems.append(f"duplicate strategy ID {strat_id!r}")
+        problems.append(f"duplicate strategy ID {_show(strat_id)}")
     return problems
 
 
@@ -136,17 +148,19 @@ def find_mismatches(results, ids):
     by_id = {}
     for i, r in enumerate(results):
         if not isinstance(r, dict):
-            problems.append(f"results[{i}] is not a mapping: {r!r}")
+            problems.append(f"results[{i}] is not a mapping: {_show(r)}")
             continue
         strat_id = r.get("strat_id")
         if not isinstance(strat_id, str):
-            problems.append(f"results[{i}] has invalid strat_id {strat_id!r}")
+            problems.append(
+                f"results[{i}] has invalid strat_id {_show(strat_id)}")
             continue
         by_id.setdefault(strat_id, []).append(r)
     expected = set(ids)
     for strat_id, rows in by_id.items():
         if strat_id not in expected:
-            problems.append(f"{strat_id!r}: unexpected results row in report")
+            problems.append(
+                f"{_show(strat_id)}: unexpected results row in report")
         elif len(rows) != 1:
             problems.append(
                 f"{strat_id}: {len(rows)} results rows in report, expected 1")
@@ -166,8 +180,8 @@ def find_mismatches(results, ids):
         for field in ROW_FIELDS:
             if row.get(field) != current.get(field):
                 problems.append(
-                    f"{strat_id}: report {field}={row.get(field)!r} but"
-                    f" artifacts give {current.get(field)!r}")
+                    f"{strat_id}: report {field}={_show(row.get(field))} but"
+                    f" artifacts give {_show(current.get(field))}")
     return problems
 
 
@@ -252,7 +266,7 @@ def check_report(path, ids):
     problems = find_mismatches(report.get("results"), ids)
     if report.get("total") != len(ids):
         problems.append(
-            f"report total={report.get('total')!r} but {len(ids)} IDs")
+            f"report total={_show(report.get('total'))} but {len(ids)} IDs")
     return problems
 
 

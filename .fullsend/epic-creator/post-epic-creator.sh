@@ -38,15 +38,40 @@ if [[ "${ACTION}" == "completed" ]]; then
   python3 -I "${PUBLISHER}" "${REPO_DIR}"
 fi
 
-if [[ -d "${REPO_DIR}/tmp" ]]; then
-  rm -rf "${TARGET_REPO_DIR}/tmp"
-  cp -R -p "${REPO_DIR}/tmp" "${TARGET_REPO_DIR}/"
-fi
+# Stage the complete tree next to the target (same filesystem), then swap each
+# directory in with a rename. A copy that fails midway aborts here with the
+# live tmp/ and artifacts/ untouched, so a report is never visible beside a
+# missing or partial summary or review. If a rename fails, the swaps already
+# made are rolled back.
+STAGE="$(mktemp -d "${TARGET_REPO_DIR%/}/.epic-creator-stage.XXXXXX")"
+trap 'rm -rf -- "${STAGE}"' EXIT
+mkdir "${STAGE}/new" "${STAGE}/old"
 
-if [[ -d "${REPO_DIR}/artifacts" ]]; then
-  rm -rf "${TARGET_REPO_DIR}/artifacts"
-  cp -R -p "${REPO_DIR}/artifacts" "${TARGET_REPO_DIR}/"
-fi
+NAMES=()
+for name in tmp artifacts; do
+  if [[ -d "${REPO_DIR}/${name}" ]]; then
+    cp -R -p "${REPO_DIR}/${name}" "${STAGE}/new/${name}"
+    NAMES+=("${name}")
+  fi
+done
+
+SWAPPED=()
+rollback() {
+  local n
+  for n in ${SWAPPED[@]+"${SWAPPED[@]}"}; do
+    rm -rf -- "${TARGET_REPO_DIR}/${n}"
+    if [[ -e "${STAGE}/old/${n}" ]]; then
+      mv -- "${STAGE}/old/${n}" "${TARGET_REPO_DIR}/${n}"
+    fi
+  done
+}
+for name in ${NAMES[@]+"${NAMES[@]}"}; do
+  if [[ -e "${TARGET_REPO_DIR}/${name}" || -L "${TARGET_REPO_DIR}/${name}" ]]; then
+    mv -- "${TARGET_REPO_DIR}/${name}" "${STAGE}/old/${name}" || { rollback; exit 1; }
+  fi
+  SWAPPED+=("${name}")
+  mv -- "${STAGE}/new/${name}" "${TARGET_REPO_DIR}/${name}" || { rollback; exit 1; }
+done
 
 case "${ACTION}" in
   completed|skipped) exit 0 ;;

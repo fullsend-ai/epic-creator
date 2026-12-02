@@ -357,12 +357,12 @@ def test_post_copy_failure_propagates_without_claiming_rollback(tmp_path):
     assert (repo / RUN_REPORT).is_file()
 
 
-def test_post_removal_failure_stops_copyback(tmp_path):
+def test_post_swap_failure_stops_copyback(tmp_path):
     iteration = tmp_path / "iteration-1"
     output, repo = _fixture(iteration)
     target = _disposable_target(tmp_path / "target")
     result = subprocess.run(
-        ["bash", "-c", 'rm() { return 1; }; source "$1"', "_", str(POST)],
+        ["bash", "-c", 'mv() { return 1; }; source "$1"', "_", str(POST)],
         cwd=iteration,
         env=_environment(
             tmp_path, FULLSEND_VALIDATED_ITERATION_DIR=output,
