@@ -6,7 +6,6 @@ import os
 import shutil
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -696,6 +695,42 @@ class TestLateWriterAfterDone:
         assert (stages[0] / "old/tmp/marker").read_text() == "previous tmp"
         assert "manual recovery" in result.stderr
 
+    def test_failed_rollback_removal_keeps_backup_untouched(
+            self, pipeline_dir, tmp_path):
+        """If the installed tree cannot be removed, the backup is not moved.
+
+        TERM arrives after the new tmp/ is installed.  Rollback's removal of
+        it fails but leaves the directory in place; a restoring mv would then
+        nest the backup inside it (tmp/tmp) and take it out of the stage.
+        """
+        self._reach_done(pipeline_dir)
+        target = self._previous_target(tmp_path)
+        bin_dir = tmp_path / "failing-rm-bin"
+        bin_dir.mkdir()
+        fake_mv = bin_dir / "mv"
+        fake_mv.write_text(
+            "#!/bin/sh\n"
+            f"{shutil.which('mv')} \"$@\" || exit $?\n"
+            "case \"$2\" in */new/tmp) kill -TERM $PPID ;; esac\n")
+        fake_mv.chmod(0o755)
+        fake_rm = bin_dir / "rm"
+        fake_rm.write_text(
+            "#!/bin/sh\n"
+            "for a in \"$@\"; do\n"
+            "  case \"$a\" in */target/tmp) exit 1 ;; esac\n"
+            "done\n"
+            f"exec {shutil.which('rm')} \"$@\"\n")
+        fake_rm.chmod(0o755)
+        _, result = _publish_with_post_script(
+            tmp_path, pipeline_dir, path_prefix=str(bin_dir))
+        assert result.returncode != 0
+        stages = list(target.glob(".epic-creator-stage.*"))
+        assert len(stages) == 1
+        assert (stages[0] / "old/tmp/marker").read_text() == "previous tmp"
+        assert not (target / "tmp/tmp").exists()
+        assert not (target / "tmp/marker").exists()
+        assert "manual recovery" in result.stderr
+
     def test_successful_publish_replaces_tree_and_cleans_stage(
             self, pipeline_dir, tmp_path):
         self._reach_done(pipeline_dir)
@@ -789,26 +824,72 @@ def _merge_bomb(depth=40):
     return lines
 
 
+def _bounded_publisher_call(workdir, call, prelude="", limit=10,
+                            memory=1 << 30):
+    """Run a publisher call in a subprocess with a deadline and a memory cap.
+
+    A parser that expands a bomb or backtracks catastrophically would hang or
+    exhaust memory; in a subprocess that is a killed or timed-out child
+    instead of a wedged test run, and either fails the test.  `prelude` runs
+    after the modules are imported (``pub``, ``grr``) and before the call.
+    Returns what the call produced: {"result": value} or {"error": exception
+    name, "message": text}, plus the child's "stderr".
+    """
+    script = (
+        "import importlib.util, json, sys\n"
+        f"sys.path.insert(0, {str(ROOT / 'scripts')!r})\n"
+        "import generate_run_report as grr\n"
+        f"spec = importlib.util.spec_from_file_location("
+        f"'publish_run_report', {str(PUBLISHER)!r})\n"
+        "pub = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(pub)\n"
+        f"{prelude}\n"
+        "try:\n"
+        f"    out = {{'result': {call}}}\n"
+        "except Exception as exc:\n"
+        "    out = {'error': type(exc).__name__, 'message': str(exc)}\n"
+        "print(json.dumps(out))\n")
+
+    def limit_memory():
+        import resource
+        resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
+
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-I", "-c", script, str(workdir)],
+            cwd=workdir, capture_output=True, text=True,
+            timeout=limit, preexec_fn=limit_memory)
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"parsing did not finish within {limit}s")
+    assert proc.returncode == 0, proc.stderr[-500:]
+    return {**json.loads(proc.stdout), "stderr": proc.stderr}
+
+
 class TestFrontmatterBacktracking:
-    """An unterminated frontmatter block with many blank lines is bounded."""
+    """An unterminated frontmatter block with many blank lines is bounded.
+
+    Each case runs in a subprocess with a deadline, so a regression to
+    quadratic or worse matching fails the test instead of hanging the suite.
+    """
 
     LIMIT = 5.0
 
-    def test_unterminated_blank_line_payload_is_linear(self):
-        text = "---\n" + "\n" * 200000
-        begin = time.monotonic()
-        assert publisher.FRONTMATTER_RE.match(text) is None
-        assert time.monotonic() - begin < self.LIMIT
+    def test_unterminated_blank_line_payload_is_linear(self, workdir):
+        out = _bounded_publisher_call(
+            workdir,
+            "pub.FRONTMATTER_RE.match('---\\n' + '\\n' * 200000) is None",
+            limit=self.LIMIT)
+        assert out == {"result": True, "stderr": out["stderr"]}
 
     def test_unterminated_payload_in_artifact_is_a_controlled_failure(
             self, workdir):
         _review(workdir, score=12, **{"pass": False})
         (workdir / f"artifacts/epic-tasks/{SID}-decomposition.md").write_text(
             "---\n" + "\n" * 200000)
-        begin = time.monotonic()
-        with pytest.raises(publisher.ReportError):
-            publisher.build_row(str(workdir), SID)
-        assert time.monotonic() - begin < self.LIMIT
+        out = _bounded_publisher_call(
+            workdir, "pub.build_row(sys.argv[1], %r)" % SID,
+            limit=self.LIMIT)
+        assert out["error"] == "ReportError"
 
 
 class TestAliasBombs:
@@ -827,43 +908,8 @@ class TestAliasBombs:
         path.write_text(f"---\n{body}\n---\nbody\n")
 
     def _bounded(self, workdir, call, prelude=""):
-        """Run a publisher call in a subprocess with a deadline and a memory cap.
-
-        A parser that expands the bomb would hang or exhaust memory; in a
-        subprocess that is a killed or timed-out child instead of a wedged
-        test run, and either fails the test.  `prelude` runs after the
-        modules are imported (``pub``, ``grr``) and before the call.  Returns
-        what the call produced: {"result": value} or {"error": exception
-        name, "message": text}, plus the child's "stderr".
-        """
-        script = (
-            "import importlib.util, json, sys\n"
-            f"sys.path.insert(0, {str(ROOT / 'scripts')!r})\n"
-            "import generate_run_report as grr\n"
-            f"spec = importlib.util.spec_from_file_location("
-            f"'publish_run_report', {str(PUBLISHER)!r})\n"
-            "pub = importlib.util.module_from_spec(spec)\n"
-            "spec.loader.exec_module(pub)\n"
-            f"{prelude}\n"
-            "try:\n"
-            f"    out = {{'result': {call}}}\n"
-            "except Exception as exc:\n"
-            "    out = {'error': type(exc).__name__, 'message': str(exc)}\n"
-            "print(json.dumps(out))\n")
-
-        def limit_memory():
-            import resource
-            resource.setrlimit(resource.RLIMIT_AS, (self.MEMORY, self.MEMORY))
-
-        try:
-            proc = subprocess.run(
-                [sys.executable, "-I", "-c", script, str(workdir)],
-                cwd=workdir, capture_output=True, text=True,
-                timeout=self.LIMIT, preexec_fn=limit_memory)
-        except subprocess.TimeoutExpired:
-            pytest.fail(f"parsing did not finish within {self.LIMIT}s")
-        assert proc.returncode == 0, proc.stderr[-500:]
-        return {**json.loads(proc.stdout), "stderr": proc.stderr}
+        return _bounded_publisher_call(
+            workdir, call, prelude, self.LIMIT, self.MEMORY)
 
     @pytest.mark.parametrize("field", ["error", "score"])
     def test_review_values_are_reported_by_type_only(self, workdir, field):

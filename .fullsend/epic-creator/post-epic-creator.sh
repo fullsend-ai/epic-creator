@@ -79,8 +79,14 @@ rollback() {
   local n ok=1
   for n in ${SWAPPED[@]+"${SWAPPED[@]}"}; do
     if [[ -e "${STAGE}/old/${n}" || -L "${STAGE}/old/${n}" ]]; then
-      rm -rf -- "${TARGET_REPO_DIR}/${n}" || ok=0
-      mv -- "${STAGE}/old/${n}" "${TARGET_REPO_DIR}/${n}" || ok=0
+      # If the installed tree cannot be removed, mv would move the backup
+      # inside it (n/n), mixing both trees and taking the backup out of
+      # STAGE/old. Leave the backup there for manual recovery instead.
+      if rm -rf -- "${TARGET_REPO_DIR}/${n}"; then
+        mv -- "${STAGE}/old/${n}" "${TARGET_REPO_DIR}/${n}" || ok=0
+      else
+        ok=0
+      fi
     elif [[ ! -e "${STAGE}/new/${n}" && ! -L "${STAGE}/new/${n}" ]]; then
       rm -rf -- "${TARGET_REPO_DIR}/${n}" || ok=0
     fi
