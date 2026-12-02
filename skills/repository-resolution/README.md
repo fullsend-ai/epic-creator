@@ -115,6 +115,14 @@ source, at the named path — that is what `verify.py` checks. A narrow
 item resolves to one repository; a broad one to every repository its
 implementation touches.
 
+The result does not name the commit the quote was verified against —
+read it **together with the manifest**, which records the resolved
+commit of every source (`sources[].sha`). The quote is anchored to that
+commit, not to the source's current state: a source tracking a moving
+branch (for example `ref: main`) may have changed since, so verifying a
+quote means checking the snapshot or the source at the recorded SHA —
+never the source as it is now.
+
 **Unresolved** — a `reason` and candidate keys, plus any evidence found
 (a top-level `evidence` array in the same per-item shape). This is a
 resolution outcome, not an error: the architecture context did not
