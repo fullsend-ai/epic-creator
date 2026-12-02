@@ -386,22 +386,31 @@ class TestHarnessWiring:
     ROOT = os.path.join(os.path.dirname(__file__), "..")
 
     def test_architecture_version_matches_resolver_pin(self):
-        """fetch-architecture-context.sh and the resolver must pin the same
-        architecture version, so decomposition and repository resolution
-        never see different architecture views (issue #70)."""
+        """In repository mode, fetch-architecture-context.sh and the
+        resolver must pin the same architecture version, so decomposition
+        and repository resolution never see different architecture views
+        (issue #70). With the flag off, the script keeps main's
+        behavior: detect the newest rhoai-* folder."""
         import re
         with open(os.path.join(self.ROOT,
                                "scripts/fetch-architecture-context.sh")) as f:
             script = f.read()
-        match = re.search(r'^ARCHITECTURE_VERSION="(\S+)"', script, re.M)
-        assert match, "fetch-architecture-context.sh must pin " \
-                      "ARCHITECTURE_VERSION"
+        # the pin exists only inside the repository-mode branch
+        pin_branch = re.search(
+            r'EPIC_CREATOR_REPOSITORY_MODE.*= "true" \]; then.*?'
+            r'ARCHITECTURE_VERSION="(\S+)"', script, re.S)
+        assert pin_branch, "fetch-architecture-context.sh must pin " \
+                           "ARCHITECTURE_VERSION in repository mode"
         with open(os.path.join(self.ROOT, "config/resolver.yaml")) as f:
             config = yaml.safe_load(f)
         source = next(s for s in config["sources"] if s["id"] == "architecture")
-        assert f"architecture/{match.group(1)}/" in source["paths"], \
+        assert f"architecture/{pin_branch.group(1)}/" in source["paths"], \
             "fetch-architecture-context.sh and config/resolver.yaml pin " \
             "different architecture versions"
+        # legacy behavior: the else branch detects the latest dynamically
+        assert "Could not detect latest architecture version" in script, \
+            "fetch-architecture-context.sh must keep main's dynamic " \
+            "version detection when the flag is off"
 
     def test_sandbox_receives_flag_through_env_file(self):
         with open(os.path.join(self.ROOT, ".fullsend/epic-creator/epic-creator.yaml")) as f:
