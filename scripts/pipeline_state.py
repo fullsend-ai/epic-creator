@@ -66,7 +66,7 @@ REPOSITORY_VARS = {
     "REPOSITORY_MODE": "true",
     "SKILL_DIR": "skills/repository-resolution",
     "MANIFEST": "tmp/repo-resolution/sources/manifest.json",
-    "RESOLUTION": "artifacts/repo-resolution/{ID}-result.json",
+    "RESULT": "artifacts/repo-resolution/{ID}-result.json",
 }
 
 PHASE_CONFIG = {

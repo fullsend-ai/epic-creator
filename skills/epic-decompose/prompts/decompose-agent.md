@@ -15,14 +15,14 @@ Apply this section **only** when the variables above this prompt include
 below unchanged.
 
 In repository mode the strategy's repositories were already resolved and
-verified before you started. `RESOLUTION` is the result file. Read it first:
+verified before you started. `RESULT` is the result file. Read it first:
 
 - `"status": "resolved"` — `repositories` is the resolved set, each with a
   `key` and cited evidence.
 - `"status": "unresolved"` — no repository could be supported with
   evidence for the strategy as a whole.
 
-Never edit `RESOLUTION`, never invent a repository key, and never pick a
+Never edit `RESULT`, never invent a repository key, and never pick a
 repository yourself. Repository keys come only from verified result files.
 
 ### What changes
@@ -68,7 +68,7 @@ Add these two fields to every epic (Step 8b) and every branch epic:
 
 - Resolved epic: `repository_key=<key from the result>`
   `repository_resolution=<the result file that resolved it>` — the
-  strategy's `RESOLUTION` file, or the epic's own
+  strategy's `RESULT` file, or the epic's own
   `artifacts/repo-resolution/{ID}-ENNN-result.json` for a slice.
 - Unresolved epic: `repository_key=null`
   `repository_resolution=artifacts/repo-resolution/{ID}-ENNN-result.json`

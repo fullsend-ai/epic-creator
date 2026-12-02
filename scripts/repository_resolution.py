@@ -14,9 +14,12 @@ Usage:
     python3 scripts/repository_resolution.py check-epics <ID>
 """
 
+import glob
+import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -98,7 +101,6 @@ def ensure_sources(config=CONFIG_PATH, out=SOURCES_DIR):
     tracks this repository's HEAD, which can advance between runs in the
     same workspace).
     """
-    import hashlib
     from sources import read_manifest
     manifest_path = f"{out}/manifest.json"
     if os.path.exists(manifest_path):
@@ -116,7 +118,6 @@ def ensure_sources(config=CONFIG_PATH, out=SOURCES_DIR):
 
 def _repo_head():
     """This repository's current HEAD, or None outside a git checkout."""
-    import subprocess
     try:
         result = subprocess.run(["git", "rev-parse", "--verify", "HEAD"],
                                 cwd=ROOT, capture_output=True, check=True)
@@ -193,7 +194,6 @@ def verify_strategy(strat_id, manifest_path=None):
 
 def epic_files(strat_id, epic_dir="artifacts/epic-tasks"):
     """Main-plan and branch epic files of a strategy (no summary/signal files)."""
-    import glob
     paths = glob.glob(f"{epic_dir}/{strat_id}-E[0-9][0-9][0-9].md") + \
         glob.glob(f"{epic_dir}/{strat_id}-BRANCH-*-E[0-9][0-9][0-9].md")
     return sorted(paths)
@@ -366,37 +366,54 @@ def main(argv=None):
         print(__doc__, file=sys.stderr)
         return 1
     command, args = argv[0], argv[1:]
-    from lookup import ResolutionError
-    try:
-        if command == "flag":
-            print("on" if repository_mode() else "off")
-        elif command == "load":
-            print(load_sources())
-        elif command == "prepare" and len(args) == 1:
-            print(prepare_request(args[0]))
-        elif command == "verify" and args:
-            failed = 0
-            for strat_id in args:
-                record = verify_strategy(strat_id)
-                state = "verified" if record["verified"] else "INVALID"
-                print(f"{strat_id}: {state} ({record['result_status']})")
-                for error in record["errors"]:
-                    print(f"  - {error}", file=sys.stderr)
-                failed += not record["verified"]
-            return 1 if failed else 0
-        elif command == "check-epics" and len(args) == 1:
-            errors = check_epics(args[0])
-            for error in errors:
-                print(f"  - {error}")
-            print(f"{args[0]}: {'OK' if not errors else f'{len(errors)} problem(s)'}")
-            return 1 if errors else 0
-        else:
+
+    def _flag():
+        print("on" if repository_mode() else "off")
+
+    def _load():
+        print(load_sources())
+
+    def _prepare():
+        if len(args) != 1:
             print(__doc__, file=sys.stderr)
             return 1
+        print(prepare_request(args[0]))
+
+    def _verify():
+        if not args:
+            print(__doc__, file=sys.stderr)
+            return 1
+        failed = 0
+        for strat_id in args:
+            record = verify_strategy(strat_id)
+            state = "verified" if record["verified"] else "INVALID"
+            print(f"{strat_id}: {state} ({record['result_status']})")
+            for error in record["errors"]:
+                print(f"  - {error}", file=sys.stderr)
+            failed += not record["verified"]
+        return 1 if failed else 0
+
+    def _check_epics():
+        if len(args) != 1:
+            print(__doc__, file=sys.stderr)
+            return 1
+        errors = check_epics(args[0])
+        for error in errors:
+            print(f"  - {error}")
+        print(f"{args[0]}: {'OK' if not errors else f'{len(errors)} problem(s)'}")
+        return 1 if errors else 0
+
+    commands = {"flag": _flag, "load": _load, "prepare": _prepare,
+                "verify": _verify, "check-epics": _check_epics}
+    handler = commands.get(command)
+    if handler is None:
+        print(__doc__, file=sys.stderr)
+        return 1
+    try:
+        return handler() or 0
     except (FlagError, SourceError, ResolutionError, ValueError, OSError) as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 2
-    return 0
 
 
 if __name__ == "__main__":

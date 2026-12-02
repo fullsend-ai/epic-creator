@@ -187,7 +187,7 @@ class TestDecomposeVars:
     def test_flag_on_passes_repository_vars(self, workdir, capsys):
         variables = self._next_action(workdir, True, capsys)
         assert "REPOSITORY_MODE=true" in variables
-        assert "RESOLUTION=artifacts/repo-resolution/RHAISTRAT-9001-result.json" \
+        assert "RESULT=artifacts/repo-resolution/RHAISTRAT-9001-result.json" \
             in variables
 
     def test_flag_off_passes_legacy_vars_only(self, workdir, capsys):
