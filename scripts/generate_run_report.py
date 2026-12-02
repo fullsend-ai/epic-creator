@@ -18,6 +18,7 @@ without rewriting it (exit 1 on any mismatch or a missing report).
 import argparse
 import os
 import sys
+from collections import Counter
 from datetime import datetime, timezone
 
 import yaml
@@ -70,12 +71,26 @@ def find_mismatches(results, ids):
     problems = []
     if not isinstance(results, list):
         return ["report 'results' is not a list"]
+    for i, r in enumerate(results):
+        if not isinstance(r, dict):
+            problems.append(f"results[{i}] is not a mapping: {r!r}")
+    seen = Counter(r.get("strat_id") for r in results if isinstance(r, dict))
+    expected = Counter(ids)
+    for strat_id, count in seen.items():
+        if strat_id not in expected:
+            problems.append(f"{strat_id!r}: unexpected results row in report")
+        elif count != expected[strat_id]:
+            problems.append(
+                f"{strat_id}: {count} results rows in report, expected"
+                f" {expected[strat_id]}")
     rows = {r.get("strat_id"): r for r in results if isinstance(r, dict)}
     for strat_id in ids:
         row = rows.get(strat_id)
         if row is None:
             problems.append(f"{strat_id}: no results row in report")
             continue
+        if seen[strat_id] != expected[strat_id]:
+            continue  # duplicate rows already reported; no unique row to compare
         current = build_row(strat_id)
         for field in ROW_FIELDS:
             if row.get(field) != current.get(field):
