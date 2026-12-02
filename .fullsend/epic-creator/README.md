@@ -78,6 +78,16 @@ Only after the publisher succeeds are the complete `tmp/` and `artifacts/` trees
 staged beside the target and swapped in by rename, so a copy that fails midway
 cannot leave a report next to a missing or partial summary or review.
 
+This guarantee is scoped to Fullsend runs (the production and eval variants both
+use this post-script). Outside Fullsend, such as the default eval or Claude Code
+path or a skill run directly, there is no settled-artifact publication step. The
+`REPORT` → `DONE` transition in `scripts/pipeline_state.py` re-checks the report
+and regenerates it if stale, but that narrows the window rather than closing it.
+A background agent that writes a summary or review after `DONE` can still leave a
+stale report there. Once all writers have finished, run
+`scripts/generate_run_report.py --start-time <start> <IDs...>` to regenerate the
+report, or add `--check` to validate the existing one without rewriting it.
+
 Jira access from the sandbox is read-only; local runs produce artifacts for
 review. Submission currently uses the standalone `scripts/submit.py` script
 rather than a skill and can be run separately.
