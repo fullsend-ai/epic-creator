@@ -27,6 +27,7 @@ VALIDATOR = FULLSEND / HARNESS["validation_loop"]["script"]
 PRE = FULLSEND / HARNESS["pre_script"]
 POST = FULLSEND / HARNESS["post_script"]
 RUN_START = "2026-10-20T00:00:00Z"
+STRAT_ID = "RHAISTRAT-9002"
 RUN_REPORT = Path(f"artifacts/decompose-runs/{RUN_START.replace(':', '-')}.yaml")
 
 
@@ -58,8 +59,18 @@ def _fixture(iteration, *, phase="DONE", report=True):
     (repo / "tmp" / "pipeline-state.yaml").write_text(
         yaml.safe_dump({"phase": phase, "start_time": RUN_START}), encoding="utf-8"
     )
+    (repo / "tmp" / "pipeline-all-ids.txt").write_text(
+        f"{STRAT_ID}\n", encoding="utf-8")
     runs = repo / "artifacts" / "decompose-runs"
     runs.mkdir(parents=True)
+    for directory, name, data in (
+        ("epic-tasks", f"{STRAT_ID}-decomposition.md", {"epic_count": 7}),
+        ("epic-reviews", f"{STRAT_ID}-decomp-review.md",
+         {"score": 12, "pass": False}),
+    ):
+        (repo / "artifacts" / directory).mkdir()
+        (repo / "artifacts" / directory / name).write_text(
+            "---\n" + yaml.safe_dump(data) + "---\nbody\n", encoding="utf-8")
     if report:
         (repo / RUN_REPORT).write_text(
             "review:\n  pass: false\n", encoding="utf-8"
@@ -299,8 +310,12 @@ def test_post_copies_validated_repository_trees_to_disposable_target(tmp_path):
     assert result.returncode == 0, result.stderr + result.stdout
     report = RUN_REPORT
     state = Path("tmp/pipeline-state.yaml")
-    for relative in (report, state):
-        assert (target / relative).read_bytes() == (repo / relative).read_bytes()
+    assert (target / state).read_bytes() == (repo / state).read_bytes()
+    # The post-script regenerates the report from the copied artifacts.
+    published = yaml.safe_load((target / report).read_text(encoding="utf-8"))
+    assert published["results"] == [
+        {"strat_id": STRAT_ID, "status": "failed", "epic_count": 7, "score": 12}
+    ]
     assert not (target / "artifacts" / "old.txt").exists()
     assert not (target / "tmp" / "old.txt").exists()
     assert (target / "keep.txt").read_text(encoding="utf-8") == "preserve\n"

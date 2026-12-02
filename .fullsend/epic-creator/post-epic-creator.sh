@@ -30,6 +30,20 @@ if [[ -d "${REPO_DIR}/artifacts" ]]; then
   cp -R -p "${REPO_DIR}/artifacts" "${TARGET_REPO_DIR}/"
 fi
 
+# Publication boundary for the run report. The sandbox has exited, so no
+# background agent can still write artifacts. Regenerate the report from the
+# artifacts just published and verify it, so a late write after the pipeline
+# reached DONE cannot leave a report that contradicts them. The publisher only
+# reads the agent-writable checkout as data; it is never run from it.
+if [[ "${ACTION}" == "completed" ]]; then
+  PUBLISHER="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/publish-run-report.py"
+  if [[ ! -f "${PUBLISHER}" ]]; then
+    echo "ERROR: run report publisher not found at ${PUBLISHER}" >&2
+    exit 1
+  fi
+  python3 -I "${PUBLISHER}" "${TARGET_REPO_DIR}"
+fi
+
 case "${ACTION}" in
   completed|skipped) exit 0 ;;
   failed) echo "agent reported failure" >&2; exit 1 ;;
