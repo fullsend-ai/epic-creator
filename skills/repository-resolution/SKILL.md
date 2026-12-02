@@ -26,7 +26,10 @@ The caller gives you:
     "hints": "<optional: advisory context, e.g. the parent issue's text>"
   }
   ```
-  `components` may be empty. Many issues have none.
+  `components` may be empty. Many issues have none. When the group
+  declares a mapping source, these names are its keys: Phase 1 looks
+  each one up in the mapping and returns the repository keys listed for
+  it, as hints.
 
   `description` alone defines **what is being resolved** — its scope is
   the scope of the answer. `hints`, when present, is advisory context
