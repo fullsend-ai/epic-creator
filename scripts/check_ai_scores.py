@@ -82,13 +82,22 @@ def check_strategy(artifacts_dir, strat_id):
     results = []
     for path in find_epic_files(strat_id, artifacts_dir):
         epic_id = os.path.basename(path)[:-3]
+        problem = None
         try:
             data, _ = read_frontmatter(path)
         except Exception as e:
+            problem = f"{type(e).__name__}: {e}"
+        else:
+            # read_frontmatter returns {} (without raising) when the closing
+            # delimiter is missing or the YAML root is not a mapping.
+            if not isinstance(data, dict) or not data:
+                problem = ("no frontmatter mapping found (missing closing "
+                           "--- delimiter or YAML root is not a mapping)")
+        if problem:
             results.append({
                 "path": path, "epic_id": epic_id,
                 "status": STATUS_UNREADABLE, "null_fields": [],
-                "blocks": [], "problem": f"{type(e).__name__}: {e}",
+                "blocks": [], "problem": problem,
             })
             continue
         status, null_fields, problem = check_epic(data)

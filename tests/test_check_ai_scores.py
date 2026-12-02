@@ -129,6 +129,21 @@ class TestCheckStrategy:
         assert result["status"] == STATUS_UNREADABLE
         assert "UNREADABLE" in format_result(result, STRAT)
 
+    @pytest.mark.parametrize("content", [
+        "---\nepic_id: x\nai_signals:\n  change_specificity: 1\nBody\n",
+        "---\n- a\n- b\n---\nBody\n",
+    ], ids=["missing-closing-delimiter", "non-mapping-root"])
+    def test_malformed_frontmatter_is_unreadable(self, tmp_dir, content):
+        os.makedirs("artifacts/epic-tasks")
+        with open(f"artifacts/epic-tasks/{STRAT}-E001.md", "w") as f:
+            f.write(content)
+        [result] = check_strategy("artifacts", STRAT)
+        assert result["status"] == STATUS_UNREADABLE
+        assert "UNREADABLE" in format_result(result, STRAT)
+        completed = _run(STRAT)
+        assert completed.returncode == 1
+        assert f"UNREADABLE {STRAT}-E001" in completed.stdout
+
     def test_message_names_fields_and_fix(self, tmp_dir):
         _write_epic(f"{STRAT}-E001", ai_signals=AI)
         [result] = check_strategy("artifacts", STRAT)
