@@ -59,12 +59,23 @@ content hashes, the source's root files). The loader contract: source URLs are
 credential-free HTTPS or `self`; paths stay inside the source root; snapshots
 are read from git objects at the SHA, never a working tree.
 
-**3. Point your agent at the skill.** Give it three paths and have it read
-`SKILL.md` and follow it:
+**3. Point your agent at the skill.** The three names below are not files or
+an API — they are the paths you pass to your agent, in its instructions,
+however your harness conveys context (prompt text, env vars). The agent
+reads `SKILL.md`, which uses the same three names for them:
 
 - `REQUEST` — path to a JSON file you write (below)
 - `MANIFEST` — `<snapshot-dir>/manifest.json`
 - `RESULT` — path where the agent writes its output
+
+For example, in your agent's prompt:
+
+```
+Follow skills/repository-resolution/SKILL.md for this task.
+REQUEST=/path/to/request.json
+MANIFEST=/path/to/snapshot-dir/manifest.json
+RESULT=/path/to/result.json
+```
 
 The `REQUEST` is your issue, in two parts:
 
