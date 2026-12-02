@@ -34,8 +34,9 @@ sources:
     paths: [docs/]
     role: architecture
 repository_data:
-  source: architecture          # which declared source holds the repository data
-  path: docs/component-map.json # repository key -> details, inside that source
+  source: architecture          # the declared source that holds the repository
+                                # details (key -> namespace, name, lineage)
+  path: docs/component-map.json # the file with those details, inside it
   host: github.com              # any git host; nested groups work
   preferred_org: my-org         # optional: when the repository data records a
                                 # fork lineage, publish the lineage entry from
