@@ -17,9 +17,19 @@ MAPPING_PATH = "config/rhai/component-repositories.yaml"
 
 COMPONENTS = {
     "odh-dashboard": {"key": "odh-dashboard", "repo_org": "red-hat-data-services",
-                      "repo_name": "odh-dashboard"},
+                      "repo_name": "odh-dashboard",
+                      "lineage": ["opendatahub-io/odh-dashboard",
+                                  "red-hat-data-services/odh-dashboard"]},
     "kserve": {"key": "kserve", "repo_org": "red-hat-data-services",
-               "repo_name": "kserve"},
+               "repo_name": "kserve",
+               "lineage": ["kserve/kserve", "opendatahub-io/kserve",
+                           "red-hat-data-services/kserve"]},
+    "feast": {"key": "feast", "repo_org": "red-hat-data-services",
+              "repo_name": "feast",
+              "lineage": ["feast-dev/feast", "opendatahub-io/feast",
+                          "red-hat-data-services/feast"]},
+    "llm-d-async": {"key": "llm-d-async", "repo_org": "red-hat-data-services",
+                    "repo_name": "llm-d-async", "lineage": ["llm-d/llm-d-async"]},
     "praxis-policy": {"key": "praxis-policy", "repo_org": "praxis-proxy",
                       "repo_name": "policy"},
     "ai4rag": {"key": "ai4rag", "repo_org": "IBM", "repo_name": "ai4rag"},
@@ -47,7 +57,8 @@ def _snapshot(tmp_path, mapping=None, components=None):
                         "snapshot": "mapping", "files": 1, "content_hash": "y"})
     manifest = {"version": 1, "group": "test", "config_digest": "z",
                 "repository_data": {"source": "architecture", "path": MAP_PATH,
-                                    "host": "github.com"},
+                                    "host": "github.com",
+                                    "preferred_org": "opendatahub-io"},
                 "jira": {"repository_url_field": "customfield_10933"},
                 "sources": sources}
     (root / "manifest.json").write_text(json.dumps(manifest))
@@ -100,9 +111,9 @@ class TestDetails:
         details = lookup.resolve_details(manifest, root,
                                          ["odh-dashboard", "praxis-policy", "ai4rag"])
         assert details == [
-            {"key": "odh-dashboard", "namespace": "red-hat-data-services",
+            {"key": "odh-dashboard", "namespace": "opendatahub-io",
              "name": "odh-dashboard",
-             "url": "https://github.com/red-hat-data-services/odh-dashboard"},
+             "url": "https://github.com/opendatahub-io/odh-dashboard"},
             {"key": "praxis-policy", "namespace": "praxis-proxy", "name": "policy",
              "url": "https://github.com/praxis-proxy/policy"},
             {"key": "ai4rag", "namespace": "ibm", "name": "ai4rag",
@@ -129,6 +140,34 @@ class TestDetails:
         (root / "architecture" / MAP_PATH).unlink()
         with pytest.raises(ResolutionError, match="cannot read repository data"):
             lookup.resolve_details(manifest, root, ["odh-dashboard"])
+
+
+class TestContributionRepository:
+    """The published repository is the contribution repo, never the product
+    fork (AISDLC-90 kickoff, 2026-11-04): the preferred-org lineage entry
+    when one exists, otherwise the lineage origin."""
+
+    def test_preferred_org_level_wins_over_product_fork(self, tmp_path):
+        manifest, root = _snapshot(tmp_path)
+        [detail] = lookup.resolve_details(manifest, root, ["feast"])
+        assert detail["namespace"] == "opendatahub-io"
+        assert detail["url"] == "https://github.com/opendatahub-io/feast"
+
+    def test_lineage_origin_when_no_preferred_match(self, tmp_path):
+        manifest, root = _snapshot(tmp_path)
+        [detail] = lookup.resolve_details(manifest, root, ["llm-d-async"])
+        assert detail["url"] == "https://github.com/llm-d/llm-d-async"
+
+    def test_without_preferred_org_the_origin_wins(self, tmp_path):
+        manifest, root = _snapshot(tmp_path)
+        manifest["repository_data"].pop("preferred_org")
+        [detail] = lookup.resolve_details(manifest, root, ["feast"])
+        assert detail["url"] == "https://github.com/feast-dev/feast"
+
+    def test_no_lineage_keeps_repo_org(self, tmp_path):
+        manifest, root = _snapshot(tmp_path)
+        [detail] = lookup.resolve_details(manifest, root, ["ai4rag"])
+        assert detail["url"] == "https://github.com/ibm/ai4rag"
 
 
 class TestPhase1:
@@ -184,7 +223,7 @@ class TestCli:
         assert lookup.main(["details", "--manifest", str(root / "manifest.json"),
                             "--keys", "kserve"]) == 0
         assert json.loads(capsys.readouterr().out)[0]["url"] == \
-            "https://github.com/red-hat-data-services/kserve"
+            "https://github.com/opendatahub-io/kserve"
 
     def test_unknown_key_exits_nonzero(self, tmp_path, capsys):
         _, root = _snapshot(tmp_path)

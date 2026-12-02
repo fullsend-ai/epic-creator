@@ -40,9 +40,9 @@ def _resolved(hint, overridden=()):
     return {"status": "resolved",
             "phase1": None,
             "repositories": [{
-                "key": "odh-dashboard", "namespace": "red-hat-data-services",
+                "key": "odh-dashboard", "namespace": "opendatahub-io",
                 "name": "odh-dashboard",
-                "url": "https://github.com/red-hat-data-services/odh-dashboard",
+                "url": "https://github.com/opendatahub-io/odh-dashboard",
                 "hint": hint,
                 "evidence": [{"source": "architecture", "path": DASHBOARD_DOC,
                               "quote": QUOTE}]}],

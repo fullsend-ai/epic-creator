@@ -237,9 +237,9 @@ class TestCheckEpics:
         self._write_pair(res, "RHAISTRAT-9001", {
             "status": "resolved", "phase1": {"skipped": "no-components"},
             "repositories": [{"key": "odh-dashboard",
-                              "namespace": "red-hat-data-services",
+                              "namespace": "opendatahub-io",
                               "name": "odh-dashboard",
-                              "url": "https://github.com/red-hat-data-services/odh-dashboard",
+                              "url": "https://github.com/opendatahub-io/odh-dashboard",
                               "hint": "none", "evidence": [quote]}],
             "overridden_hints": []})
         self._write_pair(res, "RHAISTRAT-9001-E002", {

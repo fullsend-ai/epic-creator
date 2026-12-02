@@ -113,18 +113,48 @@ def load_component_map(manifest, root):
     return components
 
 
+def _select_repository(entry, preferred_org):
+    """The (namespace, name) a repository key publishes.
+
+    The repository data may record a component's fork lineage — origin,
+    community fork(s), product fork — as full `org/name` strings, upstream
+    first. When it does, the published repository is selected from the
+    lineage rather than the product-level `repo_org`/`repo_name` (which
+    receives code by automated sync, not by contribution):
+
+    - the lineage entry from the group's configured `preferred_org`, when
+      the lineage has one (the community-fork level for this group);
+    - otherwise the lineage origin (the first entry);
+    - a component without a usable lineage keeps its own
+      `repo_org`/`repo_name` (shared upstreams consumed directly have no
+      fork chain).
+    """
+    lineage = entry.get("lineage")
+    candidates = [s for s in (lineage if isinstance(lineage, list) else [])
+                  if isinstance(s, str) and s.count("/") >= 1]
+    if candidates:
+        chosen = next((s for s in candidates
+                       if preferred_org and s.split("/")[0] == preferred_org),
+                      candidates[0])
+        namespace, _, name = chosen.rpartition("/")
+        return namespace, name
+    return entry.get("repo_org"), entry.get("repo_name")
+
+
 def resolve_details(manifest, root, keys, components=None):
     """Resolve repository keys to {key, namespace, name, url}. Unknown key = error."""
     components = components if components is not None else \
         load_component_map(manifest, root)
-    host = manifest["repository_data"]["host"]
+    data = manifest["repository_data"]
+    host = data["host"]
+    preferred_org = data.get("preferred_org") or ""
     details = []
     for key in keys:
         entry = components.get(key)
         if not isinstance(entry, dict):
             raise ResolutionError(
                 f"repository key {key!r} is not in the repository data")
-        namespace, name = entry.get("repo_org"), entry.get("repo_name")
+        namespace, name = _select_repository(entry, preferred_org)
         if not namespace or not name:
             raise ResolutionError(
                 f"repository key {key!r} has no namespace path or name")

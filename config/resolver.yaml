@@ -45,6 +45,14 @@ repository_data:
   # The component map records namespace path and name but no host. The
   # canonical URL is https://<host>/<namespace path>/<name>, all lowercase.
   host: github.com
+  # The epic's URL field carries the repository where contributions land,
+  # never the product fork that receives code by automated sync (decided
+  # in the AISDLC-90 kickoff, 2026-11-04: "populate the upstream repository
+  # URL rather than the midstream or the downstream" — yes). The component
+  # map records each component's fork lineage, origin first; the published
+  # repository is the lineage entry from this organization when one
+  # exists, otherwise the lineage origin.
+  preferred_org: opendatahub-io
 
 # Consumer settings for epic-creator.
 jira:

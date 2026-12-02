@@ -26,6 +26,11 @@
         "host": {
           "type": "string",
           "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$"
+        },
+        "preferred_org": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "description": "When the repository data records a fork lineage, publish the lineage entry from this organization when one exists, otherwise the lineage origin. The product-fork level is never published."
         }
       }
     },

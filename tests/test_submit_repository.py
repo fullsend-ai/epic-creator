@@ -39,9 +39,9 @@ def env(tmp_path, monkeypatch):
         "RHAISTRAT-9001": {
             "status": "resolved", "phase1": {"skipped": "no-components"},
             "repositories": [{"key": "odh-dashboard",
-                              "namespace": "red-hat-data-services",
+                              "namespace": "opendatahub-io",
                               "name": "odh-dashboard",
-                              "url": "https://github.com/red-hat-data-services/odh-dashboard",
+                              "url": "https://github.com/opendatahub-io/odh-dashboard",
                               "hint": "none", "evidence": [evidence]}],
             "overridden_hints": []},
         "RHAISTRAT-9001-E002": {
@@ -77,7 +77,7 @@ class TestPublication:
     def test_resolved_epic_gets_url_and_evidence(self, env):
         resolved = _plan(env)[0]["repository"]
         assert resolved["status"] == "resolved"
-        assert resolved["url"] == "https://github.com/red-hat-data-services/odh-dashboard"
+        assert resolved["url"] == "https://github.com/opendatahub-io/odh-dashboard"
         assert resolved["field_id"] == FIELD
         assert QUOTE in resolved["evidence_md"]
         assert "a" * 40 in resolved["evidence_md"]  # the pinned source SHA
@@ -233,7 +233,7 @@ class TestJiraWrites:
             submit._create_epics("s", "u", "t", plan, "RHAISTRAT-9001")
         first, second = create.call_args_list
         assert first.kwargs["extra_fields"] == {
-            FIELD: "https://github.com/red-hat-data-services/odh-dashboard"}
+            FIELD: "https://github.com/opendatahub-io/odh-dashboard"}
         assert second.kwargs["extra_fields"] is None
 
     def test_publish_attaches_evidence_and_warns(self, env):
