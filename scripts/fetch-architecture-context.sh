@@ -26,7 +26,11 @@ for path in source.get('paths', []):
     if len(parts) >= 2 and parts[1].startswith('rhoai-'):
         print(parts[1].rstrip('/'))
         sys.exit(0)
-sys.exit('architecture source declares no rhoai-* version path')")
+sys.exit('architecture source declares no rhoai-* version path')") || exit 1
+  if [ -z "$ARCHITECTURE_VERSION" ]; then
+    echo "Could not determine architecture version from config/resolver.yaml"
+    exit 1
+  fi
 else
   # Legacy behavior, unchanged: detect the newest rhoai-* folder.
   LATEST=$(curl -sL https://api.github.com/repos/opendatahub-io/architecture-context/contents/architecture | python3 -c "import sys,json; entries=json.load(sys.stdin); names=sorted(e['name'] for e in entries if e['name'].startswith('rhoai-')); print(names[-1] if names else '')")

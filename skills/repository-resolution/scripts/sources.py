@@ -128,6 +128,19 @@ def validate_config(config, schema_path):
     if data_source not in ids:
         raise SourceConfigError(
             f"repository_data.source '{data_source}' is not a declared source")
+    # repository_data.path must live inside its source's declared paths —
+    # the snapshot only contains the declared paths, so anything else
+    # passes validation but fails later in load_component_map.
+    data_path = canonical_path(config["repository_data"]["path"])
+    source_decl = next(s for s in config["sources"] if s["id"] == data_source)
+    if not any(
+            data_path == canonical_path(p).rstrip("/") or
+            data_path.startswith(canonical_path(p).rstrip("/") + "/")
+            for p in source_decl["paths"]):
+        raise SourceConfigError(
+            f"repository_data.path "
+            f"'{config['repository_data']['path']}' is not inside any "
+            f"declared path of source '{data_source}'")
 
     for source in config["sources"]:
         check_url(source["url"])

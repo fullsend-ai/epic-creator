@@ -130,9 +130,10 @@ The `RESULT` comes back in one of two shapes.
 
 `phase1` is required — `{"hints": ["<key>"]}` when Phase 1 applied,
 `{"skipped": "no-components"}` or `{"skipped": "no-mapping"}` when it
-did not. With hints, it may also carry `unmapped_components` (Jira
-components the mapping does not list); `verify.py` tolerates that key,
-but do not invent others.
+did not. If the Jira components include names the mapping does not
+list, still record only the mapped `hints`: the result schema does not
+accept an `unmapped_components` key (the verifier ignores that
+diagnostic on the lookup side, so a partial hint list is not an error).
 
 Every quote must exist verbatim in the pinned snapshot of the named
 source, at the named path — that is what `verify.py` checks. A narrow

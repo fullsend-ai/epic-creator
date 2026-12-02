@@ -269,6 +269,17 @@ def _verify_resolutions(dry_run):
     if invalid:
         _write_ids("tmp/pipeline-active-ids.txt",
                    [i for i in ids if i not in invalid])
+        # Remove stale decomposition/review artifacts for dropped strategies:
+        # BATCH_DONE treats a missing decomposition as an error and routes
+        # the strategy to the retry cycle. Without this, artifacts left by
+        # a previous run would make a rejected resolution report as a pass.
+        for strat_id in invalid:
+            for stale in (f"artifacts/epic-tasks/{strat_id}-decomposition.md",
+                          f"artifacts/epic-reviews/{strat_id}-decomp-review.md"):
+                if os.path.exists(stale):
+                    os.remove(stale)
+                    print(f"  removed stale {stale} (resolution rejected)",
+                          file=sys.stderr)
     return f"verified={len(ids) - len(invalid)} invalid={len(invalid)}"
 
 
@@ -501,6 +512,11 @@ def cmd_init(args):
         os.remove(f)
     if os.path.exists(DISPATCH_MARKER):
         os.remove(DISPATCH_MARKER)
+    # Clear stale resolve-completion markers: preparation only runs for
+    # strategies whose marker is absent, so a leftover marker would make
+    # a changed strategy reuse the previous run's request and result.
+    for f in glob.glob("artifacts/repo-resolution/*-resolve-complete"):
+        os.remove(f)
     state = {
         "phase": "INIT",
         "batch": 0,
