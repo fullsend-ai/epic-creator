@@ -42,6 +42,11 @@ def _is_int(value):
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _type_name(value):
+    """Name a rejected value's type; never repr it (alias-graph expansion)."""
+    return type(value).__name__
+
+
 def _frontmatter(path):
     """Read frontmatter of an existing artifact, or raise ArtifactError."""
     try:
@@ -74,20 +79,27 @@ def build_row(strat_id):
             if not _is_int(data["epic_count"]):
                 raise ArtifactError(
                     f"{decomp}: epic_count must be an integer, got"
-                    f" {data['epic_count']!r}")
+                    f" {_type_name(data['epic_count'])}")
             entry["epic_count"] = data["epic_count"]
         entry["status"] = "decomposed"
 
     if os.path.exists(review):
         data = _frontmatter(review)
         if data.get("error"):
+            if not isinstance(data["error"], str):
+                raise ArtifactError(
+                    f"{review}: error must be a string, got"
+                    f" {_type_name(data['error'])}")
             entry["status"] = "error"
-            entry["error"] = str(data["error"])
+            entry["error"] = data["error"]
         else:
+            if entry["status"] == "missing":
+                raise ArtifactError(
+                    f"{review}: review has no decomposition summary")
             if not _is_int(data.get("score")):
                 raise ArtifactError(
                     f"{review}: score must be an integer, got"
-                    f" {data.get('score')!r}")
+                    f" {_type_name(data.get('score'))}")
             entry["status"] = "passed" if data.get("pass") is True else "failed"
             entry["score"] = data["score"]
 
@@ -197,7 +209,17 @@ def _write_report(path, report):
 
 
 def _remove_report(path):
-    """Remove a (possibly stale) report so none is left unverified."""
+    """Remove a (possibly stale) report so none is left unverified.
+
+    Like writing, never follow a symlinked directory on the way to the report:
+    deleting through one could remove a file outside the checkout.
+    """
+    parts = path.split("/")
+    for i in range(1, len(parts)):
+        if os.path.islink("/".join(parts[:i])):
+            print(f"Refusing to remove {path}: {'/'.join(parts[:i])} is a"
+                  " symlink", file=sys.stderr)
+            return
     if os.path.lexists(path):
         os.remove(path)
 
@@ -223,6 +245,8 @@ def check_report(path, ids):
             report = yaml.safe_load(f)
     except yaml.YAMLError as exc:
         return [f"report {path} is not parseable YAML: {exc}"]
+    except (OSError, UnicodeDecodeError) as exc:
+        return [f"report {path} is unreadable ({type(exc).__name__})"]
     if not isinstance(report, dict):
         return [f"report {path} does not contain a mapping"]
     problems = find_mismatches(report.get("results"), ids)

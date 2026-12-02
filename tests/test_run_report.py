@@ -18,6 +18,8 @@ import pipeline_state
 
 ROOT = Path(__file__).resolve().parents[1]
 POST_SCRIPT = ROOT / ".fullsend/epic-creator/post-epic-creator.sh"
+VALIDATOR = ROOT / ".fullsend/epic-creator/validate-output-schema.sh"
+SCHEMA = ROOT / ".fullsend/epic-creator/result.schema.json"
 _spec = importlib.util.spec_from_file_location(
     "publish_run_report", ROOT / ".fullsend/epic-creator/publish-run-report.py")
 publisher = importlib.util.module_from_spec(_spec)
@@ -422,22 +424,37 @@ def _pipeline(workdir, *args):
         capture_output=True, text=True, timeout=60)
 
 
-def _publish_with_post_script(tmp_path, sandbox_repo):
-    """Run the real post-script: sandbox exit -> artifacts copied -> publish."""
+def _iteration_dir(tmp_path):
     iteration = tmp_path / "iteration"
     output = iteration / "output"
-    output.mkdir(parents=True)
+    output.mkdir(parents=True, exist_ok=True)
     (output / "agent-result.json").write_text(json.dumps({
         "action": "completed", "pipeline": "epic-decompose",
         "summary": "s", "errors": []}))
+    return iteration, output
+
+
+def _publish_with_post_script(tmp_path, sandbox_repo, post_script=POST_SCRIPT):
+    """Run the real post-script: publish from the extracted repo, then copy."""
+    iteration, output = _iteration_dir(tmp_path)
     target = tmp_path / "target"
-    target.mkdir()
+    target.mkdir(exist_ok=True)
     env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path),
            "FULLSEND_VALIDATED_ITERATION_DIR": str(output),
            "REPO_DIR": str(sandbox_repo), "TARGET_REPO_DIR": str(target)}
-    result = subprocess.run(["bash", str(POST_SCRIPT)], cwd=iteration, env=env,
+    result = subprocess.run(["bash", str(post_script)], cwd=iteration, env=env,
                             capture_output=True, text=True, timeout=60)
     return target, result
+
+
+def _validate(tmp_path, downloaded_repo):
+    """Run the real validation_loop script against the downloaded repo."""
+    iteration, _ = _iteration_dir(tmp_path)
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path),
+           "FULLSEND_OUTPUT_SCHEMA": str(SCHEMA),
+           "TARGET_REPO_DIR": str(downloaded_repo)}
+    return subprocess.run(["bash", str(VALIDATOR)], cwd=iteration, env=env,
+                          capture_output=True, text=True, timeout=60)
 
 
 @pytest.fixture
@@ -490,13 +507,42 @@ class TestLateWriterAfterDone:
         monkeypatch.chdir(target)
         assert grr.check_report(REPORT, [SID]) == []
 
-    def test_direct_set_phase_done_bypass_is_also_covered(
+    def test_publisher_writes_report_when_none_exists(
             self, pipeline_dir, tmp_path):
+        """The publisher alone does not need REPORT to have run.
+
+        A direct ``set-phase DONE`` skips REPORT, but that state never reaches
+        publication in Fullsend: see the validator-gate test below.
+        """
         _summary(pipeline_dir, 12)
         _review(pipeline_dir, score=13, **{"pass": True})
         assert _pipeline(pipeline_dir, "set-phase", "DONE").returncode == 0
         assert not (pipeline_dir / REPORT).exists()
         self._late_writes(pipeline_dir)
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode == 0, result.stderr + result.stdout
+        row = yaml.safe_load((target / REPORT).read_text())["results"][0]
+        assert (row["epic_count"], row["status"], row["score"]) == (
+            7, "failed", 12)
+
+    def test_validator_gate_blocks_direct_set_phase_done(
+            self, pipeline_dir, tmp_path):
+        """The real gate: a DONE state with no report fails validation."""
+        _summary(pipeline_dir, 12)
+        _review(pipeline_dir, score=13, **{"pass": True})
+        assert _pipeline(pipeline_dir, "set-phase", "DONE").returncode == 0
+        result = _validate(tmp_path, pipeline_dir)
+        assert result.returncode != 0
+        assert "run report is missing" in result.stdout
+
+    def test_validator_gate_passes_stale_report_and_publisher_repairs_it(
+            self, pipeline_dir, tmp_path):
+        self._reach_done(pipeline_dir)
+        self._late_writes(pipeline_dir)
+        # A report exists, so the validator cannot see that it is stale ...
+        result = _validate(tmp_path, pipeline_dir)
+        assert result.returncode == 0, result.stdout
+        # ... which is why publication regenerates it.
         target, result = _publish_with_post_script(tmp_path, pipeline_dir)
         assert result.returncode == 0, result.stderr + result.stdout
         row = yaml.safe_load((target / REPORT).read_text())["results"][0]
@@ -510,6 +556,42 @@ class TestLateWriterAfterDone:
         target, result = _publish_with_post_script(tmp_path, pipeline_dir)
         assert result.returncode != 0
         assert not (target / REPORT).exists()
+
+    def test_publisher_failure_leaves_previous_target_untouched(
+            self, pipeline_dir, tmp_path):
+        """Verify-then-copy: a failed publisher must not replace the target."""
+        self._reach_done(pipeline_dir)
+        _review(pipeline_dir, score="x", **{"pass": True})
+        target = tmp_path / "target"
+        (target / "tmp").mkdir(parents=True)
+        (target / "artifacts/decompose-runs").mkdir(parents=True)
+        (target / "tmp/marker").write_text("previous tmp")
+        (target / REPORT).write_text("previous report\n")
+        _, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode != 0
+        assert (target / "tmp/marker").read_text() == "previous tmp"
+        assert (target / REPORT).read_text() == "previous report\n"
+        assert not (target / "tmp/pipeline-state.yaml").exists()
+        assert not (target / "artifacts/epic-tasks").exists()
+
+    def test_publisher_crash_leaves_previous_target_untouched(
+            self, pipeline_dir, tmp_path):
+        """Even a publisher that dies outside its own cleanup handler."""
+        self._reach_done(pipeline_dir)
+        target = tmp_path / "target"
+        (target / "tmp").mkdir(parents=True)
+        (target / "tmp/marker").write_text("previous tmp")
+        (target / REPORT).parent.mkdir(parents=True)
+        (target / REPORT).write_text("previous report\n")
+        broken = tmp_path / "hook"
+        shutil.copytree(POST_SCRIPT.parent, broken)
+        (broken / "publish-run-report.py").write_text(
+            "raise SystemExit(70)\n")
+        _, result = _publish_with_post_script(
+            tmp_path, pipeline_dir, broken / POST_SCRIPT.name)
+        assert result.returncode != 0
+        assert (target / "tmp/marker").read_text() == "previous tmp"
+        assert (target / REPORT).read_text() == "previous report\n"
 
     def test_symlinked_artifact_is_refused(self, pipeline_dir, tmp_path):
         self._reach_done(pipeline_dir)
@@ -540,7 +622,8 @@ class TestPublisherMatchesGenerator:
         ({"epic_count": 7}, {"score": 0, "pass": False, "error": "timeout"}),
         ({"epic_count": 7}, None),
         ({"parent_strat": SID}, None),
-        (None, {"score": 5, "pass": "yes"}),
+        ({"epic_count": 7}, {"score": 5, "pass": "yes"}),
+        (None, {"score": 0, "pass": False, "error": "no summary"}),
         (None, None),
     ]
 
@@ -556,8 +639,116 @@ class TestPublisherMatchesGenerator:
     @pytest.mark.parametrize("review", [{"score": "x", "pass": True},
                                         {"pass": True}])
     def test_same_rejections(self, workdir, review):
+        _summary(workdir, 7)
         _review(workdir, **review)
         with pytest.raises(grr.ArtifactError):
             grr.build_row(SID)
         with pytest.raises(publisher.ReportError):
             publisher.build_row(str(workdir), SID)
+
+    @pytest.mark.parametrize("review", [{"score": 12, "pass": False},
+                                        {"score": 13, "pass": True}])
+    def test_orphan_normal_review_is_rejected(self, workdir, review):
+        """A passed/failed row with no summary is one the judge rejects."""
+        _review(workdir, **review)
+        with pytest.raises(grr.ArtifactError, match="no decomposition summary"):
+            grr.build_row(SID)
+        with pytest.raises(publisher.ReportError,
+                           match="no decomposition summary"):
+            publisher.build_row(str(workdir), SID)
+
+
+def _alias_bomb(depth=40):
+    """Compact YAML whose aliased value expands exponentially as a tree."""
+    lines = ["l0: &l0 [x, x]"]
+    for i in range(1, depth):
+        lines.append(f"l{i}: &l{i} [*l{i - 1}, *l{i - 1}]")
+    return lines
+
+
+class TestAliasBombs:
+    """Diagnostics must not walk an alias graph as a tree (DoS in post-script)."""
+
+    def _bomb_md(self, path, field, depth=40):
+        body = "\n".join(_alias_bomb(depth) + [f"{field}: *l{depth - 1}"])
+        path.write_text(f"---\n{body}\n---\nbody\n")
+
+    @pytest.mark.parametrize("field", ["error", "score"])
+    def test_review_values_are_reported_by_type_only(self, workdir, field):
+        _summary(workdir, 7)
+        self._bomb_md(workdir / f"artifacts/epic-reviews/{SID}-decomp-review.md",
+                      field)
+        with pytest.raises(publisher.ReportError) as pub:
+            publisher.build_row(str(workdir), SID)
+        with pytest.raises(grr.ArtifactError) as gen:
+            grr.build_row(SID)
+        for exc in (pub.value, gen.value):
+            assert "list" in str(exc)
+            assert len(str(exc)) < 300
+
+    def test_epic_count_is_reported_by_type_only(self, workdir):
+        self._bomb_md(workdir / f"artifacts/epic-tasks/{SID}-decomposition.md",
+                      "epic_count")
+        with pytest.raises(publisher.ReportError) as pub:
+            publisher.build_row(str(workdir), SID)
+        with pytest.raises(grr.ArtifactError) as gen:
+            grr.build_row(SID)
+        for exc in (pub.value, gen.value):
+            assert "list" in str(exc)
+            assert len(str(exc)) < 300
+
+    def test_pipeline_phase_is_reported_by_type_only(self, workdir):
+        body = "\n".join(_alias_bomb() + ["phase: *l39", "start_time: x"])
+        (workdir / "tmp/pipeline-state.yaml").write_text(body + "\n")
+        with pytest.raises(publisher.ReportError) as exc:
+            publisher.load_inputs(str(workdir))
+        assert len(str(exc.value)) < 300
+
+    def test_long_string_error_is_still_copied(self, workdir):
+        _summary(workdir, 7)
+        _review(workdir, error="timeout " * 50, score=0, **{"pass": False})
+        row = publisher.build_row(str(workdir), SID)
+        assert row == grr.build_row(SID)
+        assert row["error"] == "timeout " * 50
+
+
+class TestGeneratorHardening:
+    def test_remove_report_refuses_symlinked_parent(self, workdir, capsys):
+        outside = workdir / "outside"
+        outside.mkdir()
+        shutil.rmtree(workdir / "artifacts")
+        (workdir / "artifacts").symlink_to(outside)
+        (outside / "decompose-runs").mkdir()
+        victim = outside / "decompose-runs" / Path(REPORT).name
+        victim.write_text("keep me\n")
+        grr._remove_report(REPORT)
+        assert victim.read_text() == "keep me\n"
+        assert "symlink" in capsys.readouterr().err
+
+    def test_remove_report_still_removes_regular_report(self, workdir):
+        path = workdir / REPORT
+        path.parent.mkdir(parents=True)
+        path.write_text("stale\n")
+        grr._remove_report(REPORT)
+        assert not path.exists()
+
+    @pytest.mark.parametrize("content", [b"\xff\xfe\x00bad", b"{{: ["])
+    def test_check_reports_undecodable_report_as_problem(self, workdir,
+                                                         content):
+        path = workdir / REPORT
+        path.parent.mkdir(parents=True)
+        path.write_bytes(content)
+        problems = grr.check_report(REPORT, [SID])
+        assert len(problems) == 1
+
+    def test_check_reports_unreadable_report_as_problem(self, workdir,
+                                                        monkeypatch):
+        path = workdir / REPORT
+        path.parent.mkdir(parents=True)
+        path.write_text("results: []\n")
+
+        def boom(*args, **kwargs):
+            raise PermissionError("denied")
+        monkeypatch.setattr("builtins.open", boom)
+        problems = grr.check_report(REPORT, [SID])
+        assert problems == [f"report {REPORT} is unreadable (PermissionError)"]
