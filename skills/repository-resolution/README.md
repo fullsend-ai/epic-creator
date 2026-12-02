@@ -35,8 +35,6 @@ repository_data:
   preferred_org: my-org       # optional, see below
 ```
 
-A `jira:` section is optional consumer settings — the skill never reads it.
-
 **2. Load sources** wherever you have network access (host, CI). This is the
 only step that touches the network, and it is deterministic — no model:
 
