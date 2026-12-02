@@ -376,6 +376,53 @@ def test_post_swap_failure_stops_copyback(tmp_path):
     assert not (target / RUN_REPORT).exists()
 
 
+def _run_post_with_mv(tmp_path, mv_function):
+    iteration = tmp_path / "iteration-1"
+    output, repo = _fixture(iteration)
+    target = _disposable_target(tmp_path / "target")
+    result = subprocess.run(
+        ["bash", "-c", f'{mv_function}; source "$1"', "_", str(POST)],
+        cwd=iteration,
+        env=_environment(
+            tmp_path, FULLSEND_VALIDATED_ITERATION_DIR=output,
+            REPO_DIR=repo, TARGET_REPO_DIR=target,
+        ),
+        capture_output=True, text=True, timeout=10,
+    )
+    return target, result
+
+
+def test_post_failed_rollback_keeps_previous_trees_for_recovery(tmp_path):
+    # Allow the first rename (moving tmp/ aside), then fail installation and
+    # the restoring rename. The only copy of the old tmp/ must survive.
+    target, result = _run_post_with_mv(
+        tmp_path,
+        'MV_CALLS=0; mv() { MV_CALLS=$((MV_CALLS+1)); '
+        'if [ "$MV_CALLS" -le 1 ]; then command mv "$@"; '
+        'else return 1; fi; }',
+    )
+    assert result.returncode != 0
+    assert "rollback failed" in result.stderr
+    backups = list(target.glob(".epic-creator-stage.*/old/tmp/old.txt"))
+    assert len(backups) == 1
+    assert backups[0].read_text() == "replace\n"
+
+
+def test_post_successful_rollback_removes_staging_directory(tmp_path):
+    # Fail only the installation rename: rollback restores the old trees and
+    # the staging directory is then deleted.
+    target, result = _run_post_with_mv(
+        tmp_path,
+        'mv() { case "$1" in -- ) case "$2" in */new/*) return 1;; esac;; esac; '
+        'command mv "$@"; }',
+    )
+    assert result.returncode != 0
+    assert "rollback failed" not in result.stderr
+    assert (target / "tmp/old.txt").read_text() == "replace\n"
+    assert (target / "artifacts/old.txt").read_text() == "replace\n"
+    assert not list(target.glob(".epic-creator-stage.*"))
+
+
 @pytest.mark.parametrize("variable", [
     "TARGET_REPO_DIR", "FULLSEND_VALIDATED_ITERATION_DIR", "REPO_DIR",
 ])

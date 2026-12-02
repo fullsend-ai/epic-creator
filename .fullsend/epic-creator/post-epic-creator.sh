@@ -44,7 +44,19 @@ fi
 # missing or partial summary or review. If a rename fails, the swaps already
 # made are rolled back.
 STAGE="$(mktemp -d "${TARGET_REPO_DIR%/}/.epic-creator-stage.XXXXXX")"
-trap 'rm -rf -- "${STAGE}"' EXIT
+# The staging directory also holds the only surviving copy of the previous
+# tmp/ and artifacts/ once they are moved aside. Delete it only after a
+# successful publication or a fully successful rollback; if rollback fails,
+# keep it so the previous trees can be recovered by hand.
+KEEP_STAGE=0
+cleanup_stage() {
+  if [[ "${KEEP_STAGE}" == "1" ]]; then
+    echo "ERROR: rollback failed; previous tmp/artifacts may be in ${STAGE}/old. Staging directory kept for manual recovery." >&2
+    return 0
+  fi
+  rm -rf -- "${STAGE}"
+}
+trap cleanup_stage EXIT
 mkdir "${STAGE}/new" "${STAGE}/old"
 
 NAMES=()
@@ -59,9 +71,9 @@ SWAPPED=()
 rollback() {
   local n
   for n in ${SWAPPED[@]+"${SWAPPED[@]}"}; do
-    rm -rf -- "${TARGET_REPO_DIR}/${n}"
-    if [[ -e "${STAGE}/old/${n}" ]]; then
-      mv -- "${STAGE}/old/${n}" "${TARGET_REPO_DIR}/${n}"
+    rm -rf -- "${TARGET_REPO_DIR}/${n}" || KEEP_STAGE=1
+    if [[ -e "${STAGE}/old/${n}" || -L "${STAGE}/old/${n}" ]]; then
+      mv -- "${STAGE}/old/${n}" "${TARGET_REPO_DIR}/${n}" || KEEP_STAGE=1
     fi
   done
 }
