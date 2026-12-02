@@ -210,6 +210,17 @@ group's inventory.
   field). Fix the result and run it again.
 - Exit 2: the sources or configuration failed. Stop and report the error.
 
+After verify.py exits 0, if your caller gave you `$COMPLETE_MARKER`,
+create it as your final action:
+
+```bash
+touch "$COMPLETE_MARKER"
+```
+
+Never create the marker before verification passes — the pipeline uses it
+to know you are done and will advance past you the moment it exists. If
+your caller did not provide `$COMPLETE_MARKER`, skip this step.
+
 Do not weaken the result to make it pass.
 
 The caller runs the same verification on your result before using it.

@@ -26,6 +26,13 @@ Parse `$ARGUMENTS` for:
 python3 scripts/pipeline_state.py init [--batch-size N] [--headless] [--announce-complete]
 ```
 
+When `EPIC_CREATOR_REPOSITORY_MODE=true` (ADR-0176), init also loads the
+resolution sources declared in `config/resolver.yaml` (or reuses the ones the
+host pre-script already loaded) and the pipeline runs a `RESOLVE_REPOSITORIES`
+phase — one resolve agent per strategy, before decomposition — so every epic
+carries a verified repository assignment. When the flag is unset or `false`,
+none of this happens and the sequence is the legacy one.
+
 ### 2. IDs
 
 **JQL mode** (`--jql`):

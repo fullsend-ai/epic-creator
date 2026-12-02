@@ -19,9 +19,24 @@ artifacts/
   epic-reviews/               # Adversarial review of decomposition
     RHAISTRAT-1234-decomp-review.md
 
+  repo-resolution/            # Repository resolution (ADR-0176, repository mode only)
+    RHAISTRAT-1234-request.json     # Resolver input: description + components
+    RHAISTRAT-1234-result.json      # Verified result: repositories + evidence, or unresolved
+    RHAISTRAT-1234-resolve-complete # Completion marker (resolver's final action)
+
   decompose-runs/             # Pipeline run reports
     2026-05-04T12-00-00Z.yaml
 ```
+
+### Repository mode (ADR-0176)
+
+Off by default. `EPIC_CREATOR_REPOSITORY_MODE=true` enables it: `config/resolver.yaml`
+(declares the pinned architecture source and the component mapping in
+`config/rhai/component-repositories.yaml`) is loaded once per run into
+`tmp/repo-resolution/sources/`, and the pipeline runs a `RESOLVE_REPOSITORIES` phase
+between FETCH and DECOMPOSE. Epic frontmatter gains `repository_key` and
+`repository_resolution` (the result file that justifies the key). The flag accepts only
+unset/empty/`true`/`false`; anything else is a hard error.
 
 ### Frontmatter
 
@@ -65,6 +80,14 @@ Read operations use the Jira REST API via `scripts/fetch_strategy.py`.
 Write operations use `scripts/attach_decomposition.py` to:
 - Attach decomposition output as a file to the RHAISTRAT
 - Apply `decomp-ready` label
+
+In repository mode, `scripts/submit.py` additionally writes, per epic:
+- the canonical repository URL to the configured URL field (`jira.repository_url_field`
+  in `config/resolver.yaml`, currently `customfield_10933`) — resolved epics only
+- a `*-repository-evidence.md` attachment with the cited, pinned evidence
+- a warning comment on unresolved epics (no repository could be assigned with evidence)
+
+All repository checks run before any Jira write.
 
 Required environment variables:
 

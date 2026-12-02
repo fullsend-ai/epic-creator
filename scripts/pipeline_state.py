@@ -91,6 +91,7 @@ PHASE_CONFIG = {
             "MANIFEST": "tmp/repo-resolution/sources/manifest.json",
             "REQUEST": "artifacts/repo-resolution/{ID}-request.json",
             "RESULT": "artifacts/repo-resolution/{ID}-result.json",
+            "COMPLETE_MARKER": "artifacts/repo-resolution/{ID}-resolve-complete",
         },
     },
     "DECOMPOSE": {
@@ -472,15 +473,15 @@ def cmd_init(args):
     # declared sources are validated and loaded now (or reused when the
     # host pre-script already loaded them), so a broken config or an
     # unfetchable source stops the run before any work starts.
-    from repository_resolution import FlagError, ensure_sources, repository_mode
+    from repository_resolution import (  # noqa: F401 (SourceError re-export)
+        FlagError, SourceError, ensure_sources, repository_mode)
     try:
         repo_mode = repository_mode()
     except FlagError as e:
         print(f"ERROR: {e}", file=sys.stderr)
-        sys.exit(1)
+        sys.exit(2)  # configuration failure — same contract as verify.py
     manifest = None
     if repo_mode:
-        from sources import SourceError
         try:
             manifest = ensure_sources()
         except SourceError as e:
@@ -488,7 +489,7 @@ def cmd_init(args):
                   file=sys.stderr)
             print("Stop the run and report it. This is a configuration or "
                   "source failure.", file=sys.stderr)
-            sys.exit(1)
+            sys.exit(2)  # configuration/source failure — as verify.py
 
     os.makedirs("tmp", exist_ok=True)
     for f in glob.glob("tmp/pipeline-batch-*-ids.txt"):

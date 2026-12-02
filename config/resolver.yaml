@@ -17,9 +17,11 @@ group: rhai
 sources:
   - id: architecture
     url: https://github.com/opendatahub-io/architecture-context
-    ref: main
-    # Pinned product version. Moving to a new version is a deliberate
-    # change to this file by the group.
+    # Pinned to the commit the component mapping (config/rhai/
+    # component-repositories.yaml) was converted against. Moving forward is
+    # a deliberate change to this file, made together with any mapping
+    # updates — an upstream edit must never silently change what runs see.
+    ref: 9fba53d415b6399dba720aa76204eb3a00c42b09
     paths:
       - architecture/rhoai-3.6/
       - overlays/

@@ -151,6 +151,13 @@ class TestValidation:
         del config["jira"]["repository_url_field"]
         self._invalid(config, "repository_url_field")
 
+    def test_no_jira_section_is_valid(self):
+        """The jira section is consumer configuration; the skill is
+        consumer-agnostic, so a group without one must still load."""
+        config = _config()
+        del config["jira"]
+        sources.validate_config(config, SCHEMA)
+
     def test_unknown_keys_are_invalid(self):
         self._invalid(_config(extra=True), "invalid")
 
@@ -179,6 +186,14 @@ class TestLoad:
         assert not (out / "architecture/architecture/v2").exists()
         assert (out / "manifest.json").exists()
         assert fetcher.calls == [(ARCH_URL, "main", ["architecture/v1"])]
+
+    def test_manifest_jira_is_none_when_config_omits_it(self, tmp_path, arch_repo):
+        fetcher = _local_fetcher({ARCH_URL: arch_repo})
+        config = _config()
+        del config["jira"]
+        manifest = sources.load(_write_config(tmp_path, config), tmp_path / "out",
+                                fetcher=fetcher, schema_path=SCHEMA)
+        assert manifest["jira"] is None
 
     def test_agent_files_are_copied_and_recorded(self, tmp_path, arch_repo):
         (arch_repo / "AGENTS.md").write_text("# Agents\n")
@@ -282,7 +297,7 @@ class TestCli:
         path = _write_config(tmp_path, config)
         (tmp_path / "_schema").mkdir()
         (tmp_path / "_schema" / "resolver.schema.json").write_text(SCHEMA.read_text())
-        assert sources.main(["validate", "--config", str(path)]) == 1
+        assert sources.main(["validate", "--config", str(path)]) == 2
         err = capsys.readouterr().err
         assert "ERROR [config]" in err
         assert "not an unresolved result" in err

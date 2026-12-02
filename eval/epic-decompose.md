@@ -42,12 +42,14 @@ revise → re-review loop of background subagents to produce a validated impleme
 DAG under `artifacts/`. The top-level skill does no decomposition itself — it parses
 arguments, initializes `tmp/pipeline-state.yaml` (`scripts/pipeline_state.py init`),
 bootstraps `.context/`, then loops on `pipeline_state.py next-action`, launching one
-background Agent per strategy per phase. The real work lives in four prompt files under
-`skills/epic-decompose/prompts/`:
+background Agent per strategy per phase. The real work lives in five prompt files under
+`skills/epic-decompose/prompts/` (the resolve agent runs only in repository mode,
+`EPIC_CREATOR_REPOSITORY_MODE=true`, ADR-0176):
 
 | Phase agent | Produces |
 |---|---|
 | `fetch-agent.md` | `artifacts/strat-tasks/{ID}.md` (skipped if the file already exists) |
+| `resolve-agent.md` | `artifacts/repo-resolution/{ID}-result.json` + `{ID}-resolve-complete` (repository mode only) |
 | `decompose-agent.md` | `artifacts/epic-tasks/{ID}-decomposition.md`, `{ID}-E00N.md`, `{ID}-E00N-ai-signals.md` |
 | `review-agent.md` | `artifacts/epic-reviews/{ID}-decomp-review.md` (7 criteria × 0–2, pass ≥ 10/14 with no zero) |
 | `revise-agent.md` | in-place edits to epic files; sets the `revised` sentinel on the summary |

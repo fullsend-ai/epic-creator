@@ -75,7 +75,7 @@ class TestInit:
 
     def test_flag_on_with_unloadable_sources_stops_the_run(self, workdir, monkeypatch,
                                                            capsys):
-        from sources import SourceFetchError
+        from repository_resolution import SourceFetchError
 
         def fail():
             raise SourceFetchError("fetching https://example.com/arch failed")
@@ -158,11 +158,14 @@ class TestPrepareAndPoll:
         path = repository_resolution.prepare_request("RHAISTRAT-9001")
         assert json.loads((workdir / path).read_text())["components"] == []
 
-    def test_poll_completes_when_result_exists(self, workdir):
+    def test_poll_completes_when_marker_exists(self, workdir):
         assert check_id("resolve", "RHAISTRAT-9001") == "pending"
         result = workdir / "artifacts/repo-resolution/RHAISTRAT-9001-result.json"
         result.parent.mkdir(parents=True)
         result.write_text("{}")
+        assert check_id("resolve", "RHAISTRAT-9001") == "pending"  # result alone: agent may still be fixing
+        marker = workdir / "artifacts/repo-resolution/RHAISTRAT-9001-resolve-complete"
+        marker.write_text("")
         assert check_id("resolve", "RHAISTRAT-9001") == "completed"
 
 
@@ -332,6 +335,46 @@ class TestEnsureSources:
                             lambda c, o: calls.append(o) or f"{o}/manifest.json")
         repository_resolution.ensure_sources("resolver.yaml", "nowhere")
         assert calls == ["nowhere"]
+
+    def _self_manifest(self, workdir, sha):
+        import hashlib
+        config = workdir / "resolver.yaml"
+        config.write_text("version: 1\n")
+        out = workdir / "sources"
+        (out / "mapping").mkdir(parents=True)
+        (out / "manifest.json").write_text(json.dumps({
+            "config_digest": hashlib.sha256(b"version: 1\n").hexdigest(),
+            "sources": [{"id": "mapping", "url": "self", "sha": sha,
+                         "snapshot": "mapping"}]}))
+        return str(config), str(out)
+
+    def test_reloads_when_self_head_has_moved(self, workdir, monkeypatch):
+        config, out = self._self_manifest(workdir, "0" * 40)
+        calls = []
+        monkeypatch.setattr(repository_resolution, "load_sources",
+                            lambda c, o: calls.append(c) or f"{o}/manifest.json")
+        repository_resolution.ensure_sources(config, out)
+        assert calls == [config]  # recorded sha != current HEAD -> stale
+
+    def test_reuses_when_self_head_unchanged(self, workdir, monkeypatch):
+        head = repository_resolution._repo_head()
+        if head is None:
+            pytest.skip("not a git checkout")
+        config, out = self._self_manifest(workdir, head)
+        monkeypatch.setattr(repository_resolution, "load_sources",
+                            lambda *a: pytest.fail("must reuse"))
+        assert repository_resolution.ensure_sources(config, out) == \
+            f"{out}/manifest.json"
+
+    def test_reuse_ignores_self_sources_when_not_a_checkout(self, workdir,
+                                                            monkeypatch):
+        config, out = self._self_manifest(workdir, "0" * 40)
+        monkeypatch.setattr(repository_resolution, "_repo_head",
+                            lambda: None)
+        monkeypatch.setattr(repository_resolution, "load_sources",
+                            lambda *a: pytest.fail("must reuse"))
+        assert repository_resolution.ensure_sources(config, out) == \
+            f"{out}/manifest.json"
 
 
 class TestHarnessWiring:

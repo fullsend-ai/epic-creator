@@ -25,6 +25,14 @@ ROOT = Path(__file__).resolve().parent.parent
 SKILL_SCRIPTS = ROOT / "skills" / "repository-resolution" / "scripts"
 sys.path.insert(0, str(SKILL_SCRIPTS))
 
+# Re-exported so consumers catch loader failures without depending on the
+# sys.path insert above.
+from sources import (  # noqa: E402,F401
+    SourceConfigError,
+    SourceError,
+    SourceFetchError,
+)
+
 FLAG = "EPIC_CREATOR_REPOSITORY_MODE"
 CONFIG_PATH = "config/resolver.yaml"
 SOURCES_DIR = "tmp/repo-resolution/sources"
@@ -80,10 +88,13 @@ def ensure_sources(config=CONFIG_PATH, out=SOURCES_DIR):
 
     The fullsend pre-script loads sources on the host (the sandbox has no
     GitHub access). A manifest is reused only when it was produced from the
-    current configuration file and every snapshot directory is present.
+    current configuration file, every snapshot directory is present, and no
+    `self` source has been left behind by a later commit (a `self` source
+    tracks this repository's HEAD, which can advance between runs in the
+    same workspace).
     """
     import hashlib
-    from sources import SourceConfigError, read_manifest
+    from sources import read_manifest
     manifest_path = f"{out}/manifest.json"
     if os.path.exists(manifest_path):
         manifest, root = read_manifest(manifest_path)
@@ -92,9 +103,34 @@ def ensure_sources(config=CONFIG_PATH, out=SOURCES_DIR):
         except OSError as e:
             raise SourceConfigError(f"cannot read {config}: {e.strerror}") from e
         if manifest.get("config_digest") == digest and all(
-                (Path(root) / s["snapshot"]).is_dir() for s in manifest["sources"]):
+                (Path(root) / s["snapshot"]).is_dir() for s in manifest["sources"]) \
+                and _self_sources_are_current(manifest):
             return manifest_path
     return load_sources(config, out)
+
+
+def _repo_head():
+    """This repository's current HEAD, or None outside a git checkout."""
+    import subprocess
+    try:
+        result = subprocess.run(["git", "rev-parse", "--verify", "HEAD"],
+                                cwd=ROOT, capture_output=True, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return result.stdout.decode().strip()
+
+
+def _self_sources_are_current(manifest):
+    """Whether every `self` source still resolves to its recorded commit."""
+    head = None
+    for source in manifest.get("sources", []):
+        if source.get("url") != "self":
+            continue
+        if head is None:
+            head = _repo_head()
+        if head is not None and source.get("sha") != head:
+            return False
+    return True
 
 
 def prepare_request(strat_id):
@@ -157,7 +193,7 @@ def epic_files(strat_id, epic_dir="artifacts/epic-tasks"):
     return sorted(paths)
 
 
-def check_epics(strat_id, manifest_path=None):
+def check_epics(strat_id, manifest_path=None, epic_dir="artifacts/epic-tasks"):
     """Check every epic's repository assignment against verified results.
 
     Returns a list of errors (empty when every epic is consistent):
@@ -165,7 +201,9 @@ def check_epics(strat_id, manifest_path=None):
     - that result (with its request) passes the skill's verification;
     - a resolved epic's repository_key is one of that result's repositories;
     - an unresolved epic (repository_key null) points at an unresolved result.
-    Configuration/source failures raise.
+    Configuration/source failures raise. `epic_dir` is where the caller
+    loaded the epics from (submit.py's --artifacts-dir), so validation
+    always checks the files being submitted.
     """
     import verify as skill_verify
     from artifact_utils import read_frontmatter
@@ -175,7 +213,7 @@ def check_epics(strat_id, manifest_path=None):
     manifest, root = read_manifest(manifest_path or MANIFEST_PATH)
     checked = {}
     errors = []
-    files = epic_files(strat_id)
+    files = epic_files(strat_id, epic_dir)
     if not files:
         return [f"{strat_id}: no epic files found"]
     for path in files:
@@ -191,6 +229,12 @@ def check_epics(strat_id, manifest_path=None):
                 not res_path.endswith("-result.json"):
             errors.append(f"{name}: repository_resolution {res_path!r} is not a "
                           "result file")
+            continue
+        stem = res_path[len(RESOLUTION_DIR) + 1:-len("-result.json")]
+        if stem != strat_id and not stem.startswith(f"{strat_id}-E"):
+            errors.append(f"{name}: repository_resolution {res_path!r} belongs to "
+                          f"another work item (expected {strat_id!r} or a slice "
+                          "of it)")
             continue
         if res_path not in checked:
             req_path = res_path[:-len("-result.json")] + "-request.json"
@@ -257,7 +301,13 @@ def publication(frontmatter, manifest_path=None):
     if not res_path:
         raise ValueError(f"{frontmatter.get('epic_id')}: no repository_resolution")
     result = json.loads(Path(res_path).read_text())
-    field_id = manifest["jira"]["repository_url_field"]
+    # The jira section is consumer configuration (epic-creator's), optional in
+    # the schema so the skill stays standalone. Publishing needs it.
+    field_id = (manifest.get("jira") or {}).get("repository_url_field")
+    if not field_id:
+        raise ValueError(
+            "resolver configuration declares no jira.repository_url_field; "
+            "epic-creator cannot publish a repository URL without it")
     epic_id = frontmatter.get("epic_id")
 
     if result["status"] == "resolved":
@@ -310,7 +360,6 @@ def main(argv=None):
         print(__doc__, file=sys.stderr)
         return 1
     command, args = argv[0], argv[1:]
-    from sources import SourceError
     from lookup import ResolutionError
     try:
         if command == "flag":

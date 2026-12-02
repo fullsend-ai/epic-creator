@@ -98,6 +98,17 @@ class TestPublication:
         problem = submit._attach_repositories("RHAISTRAT-9001", epics, plan)
         assert "'kserve' is not in" in problem
 
+    def test_manifest_without_jira_field_blocks_publication(self, env):
+        """A group that declares no jira section cannot publish a URL."""
+        from pathlib import Path
+        manifest_path = Path(repository_resolution.MANIFEST_PATH)
+        manifest = json.loads(manifest_path.read_text())
+        manifest["jira"] = None
+        manifest_path.write_text(json.dumps(manifest))
+        _, data, _ = submit._scan_epics("artifacts", "RHAISTRAT-9001")[0]
+        with pytest.raises(ValueError, match="repository_url_field"):
+            repository_resolution.publication(data)
+
     def test_missing_manifest_blocks_the_strategy(self, env, monkeypatch):
         monkeypatch.setattr(repository_resolution, "MANIFEST_PATH", "nope.json")
         epics = submit._scan_epics("artifacts", "RHAISTRAT-9001")
@@ -105,12 +116,46 @@ class TestPublication:
         assert "repository check failed" in \
             submit._attach_repositories("RHAISTRAT-9001", epics, plan)
 
+    def test_custom_artifacts_dir_checks_the_submitted_epics(self, env):
+        """A --artifacts-dir run validates the epics it submits, not the
+        ones sitting in the default artifacts/ directory."""
+        import shutil
+        custom = env / "run-artifacts"
+        (custom / "epic-tasks").mkdir(parents=True)
+        for num in (1, 2):
+            shutil.copy(env / f"artifacts/epic-tasks/RHAISTRAT-9001-E{num:03d}.md",
+                        custom / "epic-tasks")
+        # A broken epic in the default dir must not block the custom run...
+        bad = env / "artifacts/epic-tasks/RHAISTRAT-9001-E003.md"
+        bad.write_text("---\n" + yaml.safe_dump({
+            "epic_id": "RHAISTRAT-9001-E003", "title": "Bad",
+            "parent_strat": "RHAISTRAT-9001", "component": "X", "team": "X",
+            "type": "Implementation", "priority": "P1",
+            "repository_key": "kserve",
+            "repository_resolution": RESOLVED}) + "---\n## Bad\n")
+        epics = submit._scan_epics("run-artifacts", "RHAISTRAT-9001")
+        plan = submit._build_plan(epics, None)
+        assert submit._attach_repositories(
+            "RHAISTRAT-9001", epics, plan, "run-artifacts") is None
+        # ...and a broken epic in the custom dir must block it.
+        shutil.copy(bad, custom / "epic-tasks/RHAISTRAT-9001-E003.md")
+        epics = submit._scan_epics("run-artifacts", "RHAISTRAT-9001")
+        plan = submit._build_plan(epics, None)
+        problem = submit._attach_repositories(
+            "RHAISTRAT-9001", epics, plan, "run-artifacts")
+        assert "'kserve' is not in" in problem
+
 
 class TestFieldCheck:
-    def _api(self, fields_pages):
+    def _api(self, fields_pages, type_pages=None):
         def api_call(server, path, user, token, body=None, method=None):
-            if path.endswith("/issuetypes"):
-                return {"issueTypes": [{"id": "10000", "name": "Epic"}]}
+            base = path.split("?")[0]
+            if type_pages is None:
+                if base.endswith("/issuetypes"):
+                    return {"issueTypes": [{"id": "10000", "name": "Epic"}],
+                            "total": 1, "isLast": True}
+            elif base.endswith("/issuetypes"):
+                return type_pages.pop(0)
             return fields_pages.pop(0)
         return api_call
 
@@ -140,6 +185,43 @@ class TestFieldCheck:
         pages = [{"fields": [], "total": 0}]
         with patch.object(submit, "api_call", self._api(pages)):
             with pytest.raises(submit.JiraReadError, match="create screen"):
+                submit._check_repository_field("s", "u", "t", FIELD)
+
+    def test_epic_type_found_on_second_page(self):
+        url = {"fieldId": FIELD, "schema": {"custom": "x:url"}}
+        type_pages = [
+            {"issueTypes": [{"id": "90000", "name": "Task"}], "total": 2},
+            {"issueTypes": [{"id": "10000", "name": "Epic"}], "total": 2,
+             "isLast": True},
+        ]
+        pages = [{"fields": [url], "total": 1}]
+        with patch.object(submit, "api_call",
+                          self._api(pages, type_pages)):
+            submit._check_repository_field("s", "u", "t", FIELD)
+
+    def test_epic_type_only_on_first_page_is_not_missed(self):
+        """A truncated first page must not end the search early."""
+        type_pages = [
+            {"issueTypes": [{"id": "10000", "name": "Epic"}], "total": 3},
+            {"issueTypes": [{"id": "90000", "name": "Task"}], "total": 3,
+             "isLast": True},
+        ]
+        url = {"fieldId": FIELD, "schema": {"custom": "x:url"}}
+        pages = [{"fields": [url], "total": 1}]
+        with patch.object(submit, "api_call",
+                          self._api(pages, type_pages)):
+            submit._check_repository_field("s", "u", "t", FIELD)
+
+    def test_non_object_metadata_is_a_jira_error(self):
+        pages = [None]
+        with patch.object(submit, "api_call", self._api(pages)):
+            with pytest.raises(submit.JiraReadError, match="instead of an object"):
+                submit._check_repository_field("s", "u", "t", FIELD)
+
+    def test_malformed_collection_is_a_jira_error(self):
+        pages = [{"fields": "not-a-list"}]
+        with patch.object(submit, "api_call", self._api(pages)):
+            with pytest.raises(submit.JiraReadError, match="malformed collection"):
                 submit._check_repository_field("s", "u", "t", FIELD)
 
 

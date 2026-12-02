@@ -580,42 +580,60 @@ def _attach_frontmatter(server, user, token, plan, id_to_jira_key):
 def _check_repository_field(server, user, token, field_id):
     """Fail before any write unless field_id is a URL field on the Epic
     create screen of the target project. Raises JiraReadError."""
-    types = api_call(server, f"/issue/createmeta/{TARGET_PROJECT}/issuetypes",
-                     user, token)
-    entries = types.get("issueTypes") or types.get("values") or []
-    epic = next((t for t in entries if t.get("name") == TARGET_ISSUE_TYPE), None)
+    def _createmeta_entries(path):
+        """Yield collection entries from a paginated createmeta endpoint."""
+        start = 0
+        while True:
+            page = api_call(server, f"{path}?startAt={start}&maxResults=100",
+                            user, token)
+            if not isinstance(page, dict):
+                raise JiraReadError(
+                    f"Jira metadata for {path} returned "
+                    f"{type(page).__name__} instead of an object.")
+            entries = page.get("issueTypes") or page.get("fields") or \
+                page.get("values") or []
+            if not isinstance(entries, list):
+                raise JiraReadError(
+                    f"Jira metadata for {path} returned a malformed collection.")
+            yield from entries
+            total = page.get("total")
+            start += len(entries)
+            if not entries or page.get("isLast") or \
+                    (total is not None and start >= total):
+                return
+
+    epic = None
+    for entry in _createmeta_entries(
+            f"/issue/createmeta/{TARGET_PROJECT}/issuetypes"):
+        if entry.get("name") == TARGET_ISSUE_TYPE:
+            epic = entry
+            break
     if not epic:
         raise JiraReadError(f"{TARGET_ISSUE_TYPE} is not creatable in "
                             f"{TARGET_PROJECT}.")
-    start = 0
-    while True:
-        page = api_call(
-            server, f"/issue/createmeta/{TARGET_PROJECT}/issuetypes/"
-                    f"{epic['id']}?startAt={start}&maxResults=100", user, token)
-        fields = page.get("fields") or page.get("values") or []
-        for field in fields:
-            if field.get("fieldId") == field_id:
-                custom = (field.get("schema") or {}).get("custom", "")
-                if not custom.endswith(":url"):
-                    raise JiraReadError(
-                        f"Repository field {field_id} is not a URL field.")
-                return
-        total = page.get("total")
-        start += len(fields)
-        if not fields or page.get("isLast") or (total is not None and start >= total):
-            break
+    for field in _createmeta_entries(
+            f"/issue/createmeta/{TARGET_PROJECT}/issuetypes/{epic['id']}"):
+        if field.get("fieldId") == field_id:
+            custom = (field.get("schema") or {}).get("custom", "")
+            if not custom.endswith(":url"):
+                raise JiraReadError(
+                    f"Repository field {field_id} is not a URL field.")
+            return
     raise JiraReadError(f"Repository field {field_id} is not on the "
                         f"{TARGET_PROJECT} {TARGET_ISSUE_TYPE} create screen.")
 
 
-def _attach_repositories(strat_id, epics, plan):
+def _attach_repositories(strat_id, epics, plan, artifacts_dir="artifacts"):
     """Check every epic's repository and attach what to publish to the plan.
 
-    Returns an error string (nothing may be written) or None.
+    Returns an error string (nothing may be written) or None. Epics are
+    validated from the directory they were scanned from, so a custom
+    --artifacts-dir is checked consistently with what is submitted.
     """
     from repository_resolution import check_epics, publication
     try:
-        problems = check_epics(strat_id)
+        problems = check_epics(
+            strat_id, epic_dir=os.path.join(artifacts_dir, "epic-tasks"))
         if problems:
             return "; ".join(problems)
         by_path = {path: data for path, data, _ in epics}
@@ -853,7 +871,8 @@ def main():
         # Build submission plan
         plan = _build_plan(epics, valid_components)
         if repo_mode:
-            problem = _attach_repositories(strat_id, epics, plan)
+            problem = _attach_repositories(strat_id, epics, plan,
+                                           args.artifacts_dir)
             if problem:
                 print(f"  ERROR: Submission blocked for {strat_id}: {problem}",
                       file=sys.stderr)

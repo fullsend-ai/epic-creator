@@ -334,7 +334,9 @@ def load(config_path, out_dir, repo_root=".", fetcher=fetch_remote, schema_path=
         "group": config["group"],
         "config_digest": hashlib.sha256(raw).hexdigest(),
         "repository_data": {**data, "path": canonical_path(data["path"])},
-        "jira": config["jira"],
+        # Consumer (epic-creator) settings; absent when the consumer declares
+        # none — the skill itself does not read this section.
+        "jira": config.get("jira"),
         "sources": sources,
     }
     (out_dir / MANIFEST_NAME).write_text(json.dumps(manifest, indent=2) + "\n")
@@ -385,7 +387,10 @@ def main(argv=None):
         print(f"ERROR [{e.kind}]: {e}", file=sys.stderr)
         print("This is a configuration or source failure, not an unresolved "
               "result. Stop the run and report it.", file=sys.stderr)
-        return 1
+        # Exit 2 = configuration/source failure, the same contract verify.py
+        # documents (exit 1 is an invalid result, which this script never
+        # produces).
+        return 2
     return 0
 
 

@@ -4,7 +4,7 @@
   "title": "Repository resolution configuration",
   "type": "object",
   "additionalProperties": false,
-  "required": ["version", "group", "sources", "repository_data", "jira"],
+  "required": ["version", "group", "sources", "repository_data"],
   "properties": {
     "version": {"const": 1},
     "group": {
@@ -30,6 +30,7 @@
       }
     },
     "jira": {
+      "description": "Consumer (epic-creator) settings. Optional: the skill itself is consumer-agnostic; a consumer that publishes to Jira declares its field here.",
       "type": "object",
       "additionalProperties": false,
       "required": ["repository_url_field"],
