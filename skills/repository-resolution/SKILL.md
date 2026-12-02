@@ -40,6 +40,16 @@ The caller gives you:
 - `MANIFEST` — path to the source manifest written by
   `scripts/sources.py load`. It lists each declared source (`id`, `role`,
   resolved commit `sha`, content hash, and the local snapshot directory).
+
+  The group's data sits in two files, both pinned in the snapshot:
+
+  ```
+  the mapping (when the group declares one)     Jira component → repository keys
+  the repository data (from the architecture)   repository key → namespace, name, URL
+  ```
+
+  Phase 1 reads the first; `lookup.py details` reads the second. You
+  never read either file directly — always through the scripts.
 - `RESULT` — path where you write your result.
 
 If the caller has not loaded sources yet, load them first:
