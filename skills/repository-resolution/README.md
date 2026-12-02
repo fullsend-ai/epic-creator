@@ -11,7 +11,7 @@ scripts/sources.py              load & validate a config, fetch & pin sources
 scripts/lookup.py               deterministic lookups (hints, repo details)
 scripts/verify.py               validate a result
 schema/resolver.schema.json     the config contract (ships with the skill)
-schemas/result.schema.json      the result contract (what verify.py enforces)
+schema/result.schema.json      the result contract (what verify.py enforces)
 ```
 
 ## Using the skill — the consumer contract

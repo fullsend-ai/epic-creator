@@ -489,7 +489,7 @@ def cmd_init(args):
     # declared sources are validated and loaded now (or reused when the
     # host pre-script already loaded them), so a broken config or an
     # unfetchable source stops the run before any work starts.
-    from repository_resolution import (  # noqa: F401 (SourceError re-export)
+    from repository_resolution import (
         FlagError, SourceError, ensure_sources, repository_mode)
     try:
         repo_mode = repository_mode()

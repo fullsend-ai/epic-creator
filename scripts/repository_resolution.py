@@ -27,6 +27,7 @@ sys.path.insert(0, str(SKILL_SCRIPTS))
 
 # Re-exported so consumers catch loader failures without depending on the
 # sys.path insert above.
+from lookup import ResolutionError  # noqa: E402,F401 (re-export)
 from sources import (  # noqa: E402,F401
     SourceConfigError,
     SourceError,

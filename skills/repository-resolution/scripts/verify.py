@@ -33,7 +33,7 @@ from lookup import (ResolutionError, load_component_map, phase1_hints,  # noqa: 
 from sources import (SourceConfigError, SourceError, canonical_path,  # noqa: E402
                      read_manifest)
 
-RESULT_SCHEMA = Path(__file__).resolve().parent.parent / "schemas" / "result.schema.json"
+RESULT_SCHEMA = Path(__file__).resolve().parent.parent / "schema" / "result.schema.json"
 
 
 def _schema_errors(result):
