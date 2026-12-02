@@ -28,10 +28,13 @@ python3 scripts/frontmatter.py set artifacts/epic-tasks/{ID}-decomposition.md \
     parent_strat="{ID}" epic_count=1 critical_path_length=1 \
     triage=below-threshold triage_rationale="<reason>"
 
+python3 scripts/compute_ai_scores.py {ID}
+python3 scripts/check_ai_scores.py {ID}
+
 python3 scripts/frontmatter.py set artifacts/epic-tasks/{ID}-decomposition.md decompose_complete=true
 ```
 
-Use `triage=docs-only` for Check 2. The `decompose_complete=true` line must be your **final action** — the pipeline will not launch the review agent until it is set.
+Use `triage=docs-only` for Check 2. Score the single epic as in Step 8c: if `check_ai_scores.py` exits non-zero, fix the epic's frontmatter or signal block and re-run until it exits 0. The `decompose_complete=true` line must be your **final action** — the pipeline will not launch the review agent until it is set.
 
 If neither check fires, proceed to Step 1.
 
