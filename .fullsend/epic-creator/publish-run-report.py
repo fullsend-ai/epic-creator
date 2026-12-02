@@ -88,6 +88,16 @@ def _is_int(value):
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _type_name(value):
+    """Name a rejected value's type; never repr it.
+
+    yaml.safe_load keeps aliases as shared references, so repr()/str() of a
+    nested-alias payload expands the graph as a tree (exponential time and
+    memory).  Diagnostics about agent-written values name only the type.
+    """
+    return type(value).__name__
+
+
 def build_row(root, strat_id):
     entry = {"strat_id": strat_id, "status": "missing"}
     decomp = f"artifacts/epic-tasks/{strat_id}-decomposition.md"
@@ -99,20 +109,28 @@ def build_row(root, strat_id):
             if not _is_int(data["epic_count"]):
                 raise ReportError(
                     f"{decomp}: epic_count must be an integer, got"
-                    f" {data['epic_count']!r}")
+                    f" {_type_name(data['epic_count'])}")
             entry["epic_count"] = data["epic_count"]
         entry["status"] = "decomposed"
 
     data = _frontmatter(root, review)
     if data is not None:
         if data.get("error"):
+            # A str is a leaf, so copying it cannot expand an alias graph.
+            if not isinstance(data["error"], str):
+                raise ReportError(
+                    f"{review}: error must be a string, got"
+                    f" {_type_name(data['error'])}")
             entry["status"] = "error"
-            entry["error"] = str(data["error"])
+            entry["error"] = data["error"]
         else:
+            if entry["status"] == "missing":
+                raise ReportError(
+                    f"{review}: review has no decomposition summary")
             if not _is_int(data.get("score")):
                 raise ReportError(
                     f"{review}: score must be an integer, got"
-                    f" {data.get('score')!r}")
+                    f" {_type_name(data.get('score'))}")
             entry["status"] = ("passed" if data.get("pass") is True
                                else "failed")
             entry["score"] = data["score"]
@@ -131,7 +149,9 @@ def load_inputs(root):
     if not isinstance(state, dict):
         raise ReportError("pipeline state is not a mapping")
     if state.get("phase") != "DONE":
-        raise ReportError(f"pipeline phase is {state.get('phase')!r}, not DONE")
+        phase = state.get("phase")
+        shown = phase[:40] if isinstance(phase, str) else _type_name(phase)
+        raise ReportError(f"pipeline phase is not DONE (got {shown!r})")
     start = state.get("start_time")
     try:
         valid = (isinstance(start, str)

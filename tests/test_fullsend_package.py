@@ -133,6 +133,20 @@ def test_package_configuration():
     assert "JIRA_TOKEN" in jira_provider["credentials"]
 
 
+def test_preflight_checks_yaml_with_the_isolated_publisher_interpreter(tmp_path):
+    """The post-script publisher runs `python3 -I`; preflight must match it."""
+    command = HARNESS["validation_loop"]["preflight_check"]
+    assert "'-I'" in command or " -I " in command
+    # A PYTHONPATH-only yaml is invisible to `python3 -I`, so it must not
+    # satisfy (or break) the preflight either: the real PyYAML is what counts.
+    (tmp_path / "yaml.py").write_text("raise ImportError('poisoned')\n")
+    env = _environment(tmp_path, PYTHONPATH=str(tmp_path))
+    env["PATH"] = f"{Path(sys.executable).parent}:{env['PATH']}"
+    result = subprocess.run(command, shell=True, env=env, cwd=tmp_path,
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+
+
 def test_validator_accepts_completed_run_with_failed_business_review(tmp_path):
     iteration = tmp_path / "iteration-1"
     output, repo = _fixture(iteration)
