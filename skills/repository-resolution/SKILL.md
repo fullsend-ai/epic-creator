@@ -45,11 +45,15 @@ The caller gives you:
 
   ```
   the mapping (when the group declares one)     Jira component → repository keys
-  the repository data (from the architecture)   repository key → namespace, name, URL
+  the repository data (from the architecture)   repository key → component doc, repo details
   ```
 
-  Phase 1 reads the first; `lookup.py details` reads the second. You
-  never read either file directly — always through the scripts.
+  The repository key is the architecture context's vocabulary: the
+  component docs, the survey, and your result all speak in keys. The
+  namespace, name, and URL are resolved from a key only at the end, by
+  `lookup.py details`. Phase 1 reads the mapping; `details` reads the
+  repository data. You never read either file directly — always through
+  the scripts.
 - `RESULT` — path where you write your result.
 
 If the caller has not loaded sources yet, load them first:
