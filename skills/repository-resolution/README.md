@@ -66,7 +66,7 @@ The `REQUEST` is your issue, in two parts:
 ```json
 {
   "description": "<the issue text: requirements, acceptance criteria>",
-  "components": ["<component name from your tracker>", "..."],
+  "components": ["<optional: component names from your tracker>"],
   "hints": "<optional: advisory context, e.g. the parent issue's text>"
 }
 ```
