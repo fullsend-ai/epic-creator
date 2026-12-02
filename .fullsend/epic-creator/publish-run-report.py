@@ -34,7 +34,10 @@ import yaml
 
 STRAT_ID_RE = re.compile(r"^RHAISTRAT-\d+$")
 START_FMT = "%Y-%m-%dT%H:%M:%SZ"
-FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?\n)---\s*\n", re.DOTALL)
+# Delimiter whitespace is horizontal only: `\s*` also matches newlines, which
+# lets a long blank-line run backtrack quadratically when no closing
+# delimiter exists.
+FRONTMATTER_RE = re.compile(r"^---[ \t\r]*\n(.*?\n)---[ \t\r]*\n", re.DOTALL)
 
 
 class ReportError(Exception):

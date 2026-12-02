@@ -727,6 +727,28 @@ def _merge_bomb(depth=40):
     return lines
 
 
+class TestFrontmatterBacktracking:
+    """An unterminated frontmatter block with many blank lines is bounded."""
+
+    LIMIT = 5.0
+
+    def test_unterminated_blank_line_payload_is_linear(self):
+        text = "---\n" + "\n" * 200000
+        begin = time.monotonic()
+        assert publisher.FRONTMATTER_RE.match(text) is None
+        assert time.monotonic() - begin < self.LIMIT
+
+    def test_unterminated_payload_in_artifact_is_a_controlled_failure(
+            self, workdir):
+        _review(workdir, score=12, **{"pass": False})
+        (workdir / f"artifacts/epic-tasks/{SID}-decomposition.md").write_text(
+            "---\n" + "\n" * 200000)
+        begin = time.monotonic()
+        with pytest.raises(publisher.ReportError):
+            publisher.build_row(str(workdir), SID)
+        assert time.monotonic() - begin < self.LIMIT
+
+
 class TestAliasBombs:
     """Host-side parsing must never expand aliases or merge keys.
 
