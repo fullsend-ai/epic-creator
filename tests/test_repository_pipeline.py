@@ -147,11 +147,16 @@ class TestPrepareAndPoll:
         stale = workdir / "artifacts/repo-resolution/RHAISTRAT-9001-result.json"
         stale.parent.mkdir(parents=True)
         stale.write_text("{}")
+        marker = workdir / "artifacts/repo-resolution/RHAISTRAT-9001-resolve-complete"
+        marker.write_text("")
         path = repository_resolution.prepare_request("RHAISTRAT-9001")
         assert json.loads((workdir / path).read_text()) == {
             "description": "Add a dashboard page.",
             "components": ["AI Core Dashboard"]}
         assert not stale.exists()
+        # a leftover marker would make the poll treat the fresh request as
+        # already complete (qodo: "Stale marker", 2026-12-02)
+        assert not marker.exists()
 
     def test_prepare_without_components(self, workdir):
         self._strategy(workdir, [])

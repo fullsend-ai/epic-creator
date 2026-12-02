@@ -71,6 +71,10 @@ def verified_path(strat_id):
     return f"{RESOLUTION_DIR}/{strat_id}-verified.json"
 
 
+def marker_path(strat_id):
+    return f"{RESOLUTION_DIR}/{strat_id}-resolve-complete"
+
+
 def load_sources(config=CONFIG_PATH, out=SOURCES_DIR):
     """Validate the resolver config and snapshot every declared source.
 
@@ -142,7 +146,8 @@ def prepare_request(strat_id):
     request = {"description": body.strip(),
                "components": list(data.get("components") or [])}
     os.makedirs(RESOLUTION_DIR, exist_ok=True)
-    for stale in (result_path(strat_id), verified_path(strat_id)):
+    for stale in (result_path(strat_id), verified_path(strat_id),
+                  marker_path(strat_id)):
         if os.path.exists(stale):
             os.remove(stale)
     with open(request_path(strat_id), "w") as f:
