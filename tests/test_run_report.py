@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -434,12 +435,16 @@ def _iteration_dir(tmp_path):
     return iteration, output
 
 
-def _publish_with_post_script(tmp_path, sandbox_repo, post_script=POST_SCRIPT):
+def _publish_with_post_script(tmp_path, sandbox_repo, post_script=POST_SCRIPT,
+                              path_prefix=None):
     """Run the real post-script: publish from the extracted repo, then copy."""
     iteration, output = _iteration_dir(tmp_path)
     target = tmp_path / "target"
     target.mkdir(exist_ok=True)
-    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path),
+    path = os.environ["PATH"]
+    if path_prefix is not None:
+        path = f"{path_prefix}{os.pathsep}{path}"
+    env = {"PATH": path, "HOME": str(tmp_path),
            "FULLSEND_VALIDATED_ITERATION_DIR": str(output),
            "REPO_DIR": str(sandbox_repo), "TARGET_REPO_DIR": str(target)}
     result = subprocess.run(["bash", str(post_script)], cwd=iteration, env=env,
@@ -593,6 +598,54 @@ class TestLateWriterAfterDone:
         assert (target / "tmp/marker").read_text() == "previous tmp"
         assert (target / REPORT).read_text() == "previous report\n"
 
+    def test_copy_failure_after_report_staged_leaves_target_untouched(
+            self, pipeline_dir, tmp_path):
+        """The report is published, then copying artifacts/ fails midway.
+
+        The artifacts/ copy completes its files and then exits nonzero, as a
+        full disk or a vanished file would.  The live tmp/ and artifacts/
+        must stay exactly as they were: no new report beside old summaries.
+        """
+        self._reach_done(pipeline_dir)
+        target = tmp_path / "target"
+        (target / "tmp").mkdir(parents=True)
+        (target / "tmp/marker").write_text("previous tmp")
+        (target / REPORT).parent.mkdir(parents=True)
+        (target / REPORT).write_text("previous report\n")
+        (target / "artifacts/epic-tasks").mkdir(parents=True)
+        (target / "artifacts/epic-tasks/old.md").write_text("old summary")
+        bin_dir = tmp_path / "failing-bin"
+        bin_dir.mkdir()
+        fake_cp = bin_dir / "cp"
+        fake_cp.write_text(
+            "#!/bin/sh\n"
+            f"{shutil.which('cp')} \"$@\" || exit $?\n"
+            "for a in \"$@\"; do\n"
+            "  case \"$a\" in */artifacts) exit 1 ;; esac\n"
+            "done\n")
+        fake_cp.chmod(0o755)
+        _, result = _publish_with_post_script(
+            tmp_path, pipeline_dir, path_prefix=str(bin_dir))
+        assert result.returncode != 0
+        assert (target / "tmp/marker").read_text() == "previous tmp"
+        assert (target / REPORT).read_text() == "previous report\n"
+        assert (target / "artifacts/epic-tasks/old.md").read_text() == (
+            "old summary")
+        assert not (target / "tmp/pipeline-state.yaml").exists()
+        assert not list(target.glob(".epic-creator-stage.*"))
+
+    def test_successful_publish_replaces_tree_and_cleans_stage(
+            self, pipeline_dir, tmp_path):
+        self._reach_done(pipeline_dir)
+        target = tmp_path / "target"
+        (target / "artifacts").mkdir(parents=True)
+        (target / "artifacts/stale.md").write_text("stale")
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode == 0, result.stderr
+        assert (target / REPORT).exists()
+        assert not (target / "artifacts/stale.md").exists()
+        assert not list(target.glob(".epic-creator-stage.*"))
+
     def test_symlinked_artifact_is_refused(self, pipeline_dir, tmp_path):
         self._reach_done(pipeline_dir)
         review = pipeline_dir / f"artifacts/epic-reviews/{SID}-decomp-review.md"
@@ -666,12 +719,34 @@ def _alias_bomb(depth=40):
     return lines
 
 
+def _merge_bomb(depth=40):
+    """Compact YAML whose merge aliases expand exponentially when parsed."""
+    lines = ["m0: &m0 {a: 1, b: 2}"]
+    for i in range(1, depth):
+        lines.append(f"m{i}: &m{i} {{<<: [*m{i - 1}, *m{i - 1}], k{i}: 1}}")
+    return lines
+
+
 class TestAliasBombs:
-    """Diagnostics must not walk an alias graph as a tree (DoS in post-script)."""
+    """Host-side parsing must never expand aliases or merge keys.
+
+    The publisher rejects them before construction, so a bomb is refused in
+    bounded time on every input path instead of being expanded while parsing.
+    The generator's diagnostics (in-sandbox) still name types only.
+    """
+
+    LIMIT = 5.0  # seconds; an expanded depth-40 bomb would not finish
 
     def _bomb_md(self, path, field, depth=40):
         body = "\n".join(_alias_bomb(depth) + [f"{field}: *l{depth - 1}"])
         path.write_text(f"---\n{body}\n---\nbody\n")
+
+    def _bounded(self, fn):
+        begin = time.monotonic()
+        try:
+            return fn()
+        finally:
+            assert time.monotonic() - begin < self.LIMIT
 
     @pytest.mark.parametrize("field", ["error", "score"])
     def test_review_values_are_reported_by_type_only(self, workdir, field):
@@ -679,30 +754,84 @@ class TestAliasBombs:
         self._bomb_md(workdir / f"artifacts/epic-reviews/{SID}-decomp-review.md",
                       field)
         with pytest.raises(publisher.ReportError) as pub:
-            publisher.build_row(str(workdir), SID)
+            self._bounded(lambda: publisher.build_row(str(workdir), SID))
         with pytest.raises(grr.ArtifactError) as gen:
             grr.build_row(SID)
-        for exc in (pub.value, gen.value):
-            assert "list" in str(exc)
-            assert len(str(exc)) < 300
+        assert "unparseable" in str(pub.value)
+        assert len(str(pub.value)) < 300
+        assert "list" in str(gen.value)
+        assert len(str(gen.value)) < 300
 
-    def test_epic_count_is_reported_by_type_only(self, workdir):
+    def test_epic_count_alias_is_rejected_at_parse_time(self, workdir):
         self._bomb_md(workdir / f"artifacts/epic-tasks/{SID}-decomposition.md",
                       "epic_count")
         with pytest.raises(publisher.ReportError) as pub:
-            publisher.build_row(str(workdir), SID)
+            self._bounded(lambda: publisher.build_row(str(workdir), SID))
         with pytest.raises(grr.ArtifactError) as gen:
             grr.build_row(SID)
-        for exc in (pub.value, gen.value):
-            assert "list" in str(exc)
-            assert len(str(exc)) < 300
+        assert "unparseable" in str(pub.value)
+        assert len(str(pub.value)) < 300
+        assert "list" in str(gen.value)
+        assert len(str(gen.value)) < 300
 
-    def test_pipeline_phase_is_reported_by_type_only(self, workdir):
+    def test_pipeline_state_alias_is_rejected_at_parse_time(self, workdir):
         body = "\n".join(_alias_bomb() + ["phase: *l39", "start_time: x"])
         (workdir / "tmp/pipeline-state.yaml").write_text(body + "\n")
         with pytest.raises(publisher.ReportError) as exc:
-            publisher.load_inputs(str(workdir))
-        assert len(str(exc.value)) < 300
+            self._bounded(lambda: publisher.load_inputs(str(workdir)))
+        assert "not parseable" in str(exc.value)
+
+    def test_merge_bomb_in_frontmatter_is_rejected(self, workdir):
+        _summary(workdir, 7)
+        body = "\n".join(_merge_bomb() + ["<<: *m39"])
+        (workdir / f"artifacts/epic-reviews/{SID}-decomp-review.md").write_text(
+            f"---\n{body}\n---\nbody\n")
+        with pytest.raises(publisher.ReportError, match="unparseable"):
+            self._bounded(lambda: publisher.build_row(str(workdir), SID))
+
+    def test_merge_bomb_in_pipeline_state_is_rejected(self, workdir):
+        body = "\n".join(_merge_bomb() + ["<<: *m39", "phase: DONE"])
+        (workdir / "tmp/pipeline-state.yaml").write_text(body + "\n")
+        with pytest.raises(publisher.ReportError, match="not parseable"):
+            self._bounded(lambda: publisher.load_inputs(str(workdir)))
+
+    @pytest.mark.parametrize("text", [
+        "a: &x [1]\nb: *x\n",
+        "<<: {a: 1}\nb: 2\n",
+    ])
+    def test_aliases_and_merge_keys_are_refused_even_when_small(self, text):
+        with pytest.raises(yaml.YAMLError):
+            publisher.safe_load(text)
+
+    def test_plain_yaml_still_loads(self):
+        assert publisher.safe_load("a: 1\nb: [x, y]\n") == {
+            "a": 1, "b": ["x", "y"]}
+
+    def test_deeply_nested_yaml_is_a_yaml_error(self):
+        with pytest.raises(yaml.YAMLError):
+            publisher.safe_load("[" * 100000)
+
+    def test_cleanup_path_does_not_expand_a_state_bomb(self, workdir, capsys):
+        """main()'s failure cleanup re-parses the state; it must stay bounded."""
+        body = "\n".join(_alias_bomb() + ["start_time: *l39", "phase: DONE"])
+        (workdir / "tmp/pipeline-state.yaml").write_text(body + "\n")
+        assert self._bounded(
+            lambda: publisher.main(["publish", str(workdir)])) == 1
+        assert "FAIL" in capsys.readouterr().err
+
+    def test_check_report_diagnostics_do_not_repr_containers(self, workdir):
+        """The standalone checker names container values by type only."""
+        _summary(workdir, 7)
+        bomb = _alias_bomb()
+        text = ("results:\n- strat_id: " + SID + "\n  epic_count: *l39\n"
+                "  status: decomposed\ntotal: *l39\n")
+        report = workdir / REPORT
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text("\n".join(bomb) + "\n" + text)
+        problems = self._bounded(lambda: grr.check_report(REPORT, [SID]))
+        assert problems
+        assert all(len(p) < 300 for p in problems)
+        assert any("<list>" in p for p in problems)
 
     def test_long_string_error_is_still_copied(self, workdir):
         _summary(workdir, 7)
