@@ -31,6 +31,14 @@ The caller gives you:
   each one up in the mapping and returns the repository keys listed for
   it, as hints.
 
+  **Terminology.** A *component* in this skill means an entry of the
+  architecture context — one repository in the product, with its
+  document and its key; the component list *is* the repository list.
+  The request's `components` are **Jira components** — tracker labels,
+  a different namespace. The group's mapping bridges the two
+  (Jira component name → repository keys). Only the architecture
+  context's components can justify an assignment.
+
   `description` alone defines **what is being resolved** — its scope is
   the scope of the answer. `hints`, when present, is advisory context
   and only that: read it to understand where this work came from and to
