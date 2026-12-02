@@ -14,7 +14,8 @@ sys.path.insert(0, str(ROOT / "skills" / "repository-resolution" / "scripts"))
 import sources  # noqa: E402
 from sources import SourceConfigError, SourceError  # noqa: E402
 
-SCHEMA = ROOT / "config" / "_schema" / "resolver.schema.json"
+SCHEMA = ROOT / "skills" / "repository-resolution" / "schema" / \
+    "resolver.schema.json"
 ARCH_URL = "https://github.com/example/architecture-context"
 
 
