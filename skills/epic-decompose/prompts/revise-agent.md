@@ -94,8 +94,6 @@ If corrections were applied:
 4. If you set `needs_component=true` on any epic, add a one-line justification for it to the summary (epic ID, the descriptive component name, and why no canonical component — not even a parent-level one — fits)
 5. Note the new `epic_count` and `critical_path_length` values. Do **not** write the summary's frontmatter yet — setting any summary field re-inserts the schema default `revised: false`, which the pipeline reads as "revision complete". Step 5 writes the counts and `revised` together in a single final command.
 
-The pipeline recomputes `epic_count` and `critical_path_length` from the epic files after this step (`scripts/compute_dag_metrics.py`), so the values set here are provisional and need not be counted by hand.
-
 ## Step 4: Verify Consistency
 
 Before marking the revision complete, verify:
@@ -112,6 +110,8 @@ As your **final action** — only after Step 4 passes — run the single `frontm
 ```bash
 python3 scripts/frontmatter.py set artifacts/epic-tasks/{ID}-decomposition.md epic_count=<N> critical_path_length=<N> revised=<true|false>
 ```
+
+Pass your current `epic_count` and `critical_path_length` here; they are provisional. Once `revised` is set, the pipeline recomputes both from the epic files (`scripts/compute_dag_metrics.py`) and overwrites them. Do not run that script yourself during revision: it rewrites the summary frontmatter and re-inserts `revised: false`, which the pipeline reads as revision complete.
 
 Use `revised=true` if any file changed in Step 2 **or Step 4** (a revision that needed no Step 2 corrections but fixed an `INVALID` or other inconsistency during Step 4 must not be marked unchanged). Use `revised=false` only if no file changed at all.
 

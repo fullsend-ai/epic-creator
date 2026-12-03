@@ -282,8 +282,9 @@ def _compute_dag_metrics(ids_file):
     numbers are derived from the epic files rather than counted by an agent.
 
     A non-zero exit means some strategy's values could not be computed (no
-    epic files or summary, an unreadable file, or a dependency cycle); the
-    script names each one and leaves its summary unchanged. The transition
+    epic files or summary, an unreadable file, an epic with no frontmatter, a
+    summary that cannot be written, or a dependency cycle); the script names
+    each one and leaves its summary unchanged. The transition
     still proceeds, as it does when compute_ai_scores.py fails: those cases
     are decomposition defects, and the review phase that runs next is where
     the pipeline catches them (and revise where it fixes them). Holding the
@@ -293,8 +294,9 @@ def _compute_dag_metrics(ids_file):
     ids = _read_ids(ids_file)
     if not ids:
         return
-    cmd = f"python3 scripts/compute_dag_metrics.py {' '.join(ids)}"
-    result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+    script = os.path.join(os.path.dirname(__file__), "compute_dag_metrics.py")
+    result = subprocess.run([sys.executable, script, *ids],
+                            capture_output=True, text=True)
     if result.stderr:
         print(result.stderr, file=sys.stderr)
     if result.returncode != 0:

@@ -432,8 +432,10 @@ judges:
               if len(epics) != 1:
                   probs.append("summary: triage=%s but %d epic files"
                                % (tri, len(epics)))
-          # a conditional decomposition may count main-plan epics only or all of
-          # them; both readings are permitted because the skill states neither
+          # compute_dag_metrics.py now writes epic_count as every epic file,
+          # branch files included (the convention decompose-agent.md states).
+          # Both readings stay accepted for artifacts produced before the
+          # script, or left unchanged by its NOT-computed path.
           allowed_counts = sorted({len(main), len(main) + len(branch)})
           if isint(s.get("epic_count")) and s["epic_count"] not in allowed_counts:
               # A3: report the counts the check actually allows
@@ -891,13 +893,14 @@ judges:
                   fm_edges.add((short(t), short(eid)))
 
       if acyclic and isinstance(s.get("critical_path_length"), int) and not isinstance(s.get("critical_path_length"), bool):
-          # critical_path_length has NO stated definition upstream
-          # (decompose-agent.md gap, reported to skill owners), and the
-          # 2026-08-19 run showed the pipeline counts BRANCH chains while the
-          # original B4 fix excluded them — failing a correct conditional
-          # decomposition (case-007: pipeline 4, main-plan-only 1). Accept a
-          # summary value matching EITHER convention; only flag when it
-          # matches neither.
+          # compute_dag_metrics.py now writes critical_path_length as the
+          # number of epics on the longest chain among main-plan epics only,
+          # branch chains not counted (the convention decompose-agent.md
+          # states; case-007 becomes 1, where the 2026-08-19 run wrote 4 by
+          # counting branch chains). Both readings stay accepted for
+          # artifacts produced before the script, or left unchanged by its
+          # NOT-computed path: accept a summary value matching EITHER
+          # convention; only flag when it matches neither.
           def longest_chain(nodes):
               memo = {}
               def depth(e):
