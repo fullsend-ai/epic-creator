@@ -95,5 +95,5 @@ If validation fails, fix the JSON and re-run the check. After 3 failed attempts,
 keep the best JSON and exit.
 
 Do not post Jira comments, apply labels, or mutate external systems from this
-prompt. Never run `submit.py`, `attach_decomposition.py`, or `cleanup_epics.py`
-from the sandbox; submission is host-side.
+prompt. Never run `submit.py` or `cleanup_epics.py` from the sandbox;
+submission is host-side.
