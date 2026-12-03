@@ -251,8 +251,8 @@ def _verify_resolutions(dry_run):
     ids = _read_ids("tmp/pipeline-active-ids.txt")
     if dry_run:
         return f"verify {len(ids)} resolutions"
-    from repository_resolution import SourceError, verify_strategy
-    from lookup import ResolutionError
+    from repository_resolution import (ResolutionError, SourceError,
+                                       verify_strategy)
     try:
         records = [verify_strategy(strat_id) for strat_id in ids]
     except (SourceError, ResolutionError, OSError, ValueError) as e:

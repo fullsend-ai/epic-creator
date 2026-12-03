@@ -22,7 +22,10 @@ artifacts/
   repo-resolution/            # Repository resolution (ADR-0176, repository mode only)
     RHAISTRAT-1234-request.json     # Resolver input: description + components
     RHAISTRAT-1234-result.json      # Verified result: repositories + evidence, or unresolved
+    RHAISTRAT-1234-verified.json    # Verification record (per-strategy)
+    RHAISTRAT-1234-result.invalid.json  # Result moved aside after failed verification
     RHAISTRAT-1234-resolve-complete # Completion marker (resolver's final action)
+    RHAISTRAT-1234-E001-result.json # Per-epic slice result (epic needs its own repo)
 
   decompose-runs/             # Pipeline run reports
     2026-05-04T12-00-00Z.yaml
@@ -174,7 +177,7 @@ strategies:
 
 ## Architecture Context
 
-The pipeline fetches architecture context from [opendatahub-io/architecture-context](https://github.com/opendatahub-io/architecture-context) into `.context/architecture-context/` at bootstrap. A component is "in the platform" if it has an architecture context file.
+The pipeline fetches architecture context from [opendatahub-io/architecture-context](https://github.com/opendatahub-io/architecture-context) into `.context/architecture-context/` at bootstrap. In repository mode, the fetched version comes from the resolver's declared paths (one source of truth); with the flag off, it auto-detects the newest `rhoai-*` folder — main's behavior. A component is "in the platform" if it has an architecture context file.
 
 Architecture context is used during decomposition to:
 - Validate component existence and dependencies

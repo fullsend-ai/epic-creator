@@ -339,7 +339,7 @@ def publication(frontmatter, manifest_path=None):
     try:
         details = resolve_details(manifest, root, candidates) if candidates else []
         candidate_lines = [f"- {d['url']} (key `{d['key']}`)" for d in details]
-    except Exception:
+    except (ValueError, OSError, KeyError):
         candidate_lines = [f"- `{c}`" for c in candidates]
     md = "\n".join([
         f"**{COMMENT_MARKER}**",
@@ -399,7 +399,7 @@ def main(argv=None):
             return 1
         errors = check_epics(args[0])
         for error in errors:
-            print(f"  - {error}")
+            print(f"  - {error}", file=sys.stderr)
         print(f"{args[0]}: {'OK' if not errors else f'{len(errors)} problem(s)'}")
         return 1 if errors else 0
 

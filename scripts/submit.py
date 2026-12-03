@@ -590,8 +590,8 @@ def _check_repository_field(server, user, token, field_id):
                 raise JiraReadError(
                     f"Jira metadata for {path} returned "
                     f"{type(page).__name__} instead of an object.")
-            entries = page.get("issueTypes") or page.get("fields") or \
-                page.get("values") or []
+            entries = next((page[k] for k in ("issueTypes", "fields", "values")
+                            if k in page), [])
             if not isinstance(entries, list):
                 raise JiraReadError(
                     f"Jira metadata for {path} returned a malformed collection.")

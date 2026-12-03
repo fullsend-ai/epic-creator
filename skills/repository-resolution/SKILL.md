@@ -104,7 +104,9 @@ python3 "$SKILL_DIR/scripts/lookup.py" hints --manifest "$MANIFEST" --request "$
 The script prints JSON with either:
 
 - `"hints"`: the union of repository keys the mapping lists for the issue's
-  components, or
+  components (possibly with `"unmapped_components"` — a diagnostic, not
+  data: record only the mapped `hints` in your result, never the unmapped
+  names), or
 - `"skipped"`: `"no-components"` or `"no-mapping"` — Phase 1 does not apply.
 
 Hints are a strong signal, never a final answer: both the component on the

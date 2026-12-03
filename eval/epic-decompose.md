@@ -37,7 +37,7 @@ suggested_judges:
 ## Skill Analysis
 
 `/epic-decompose` is a **non-interactive batch pipeline dispatcher**. It fetches RHAISTRAT
-strategy issues from Jira and, per strategy, runs a decompose → adversarial-review →
+strategy issues from Jira and, per strategy, resolves each strategy's repositories → decompose → adversarial-review →
 revise → re-review loop of background subagents to produce a validated implementation-epic
 DAG under `artifacts/`. The top-level skill does no decomposition itself — it parses
 arguments, initializes `tmp/pipeline-state.yaml` (`scripts/pipeline_state.py init`),
