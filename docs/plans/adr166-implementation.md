@@ -1,0 +1,70 @@
+# ADR 166 Implementation Plan — Descriptor-Driven Planning Workloads
+
+- **ADR:** fullsend#9965 — `docs/ADRs/0166-descriptor-driven-planning-workloads.md` (`0bf7497bf`)
+- **Issue:** AISDLC-61 — Epic Creator
+- **Status:** Draft 2026-12-03
+- **PR:** fullsend-ai/epic-creator#84 — `jira/AISDLC-61-pluggable-workloads` from `main@1ae6c8b`
+- **Handoff:** `HANDOFF.md` in this ticket folder
+
+## Goal
+
+Make Epic Creator's workload rules **data, not code**: one descriptor per workload, validated at startup, chosen once at entry. RHAI Initiatives are the immediate benefit (today only Features work); any future Jira project / issue type becomes one more descriptor, not a pipeline change. Feature path stays identical — flow guarantee, proven by tests.
+
+## Non-goals
+
+- No change to discovery being caller-supplied (Discovery is *decided* to move per-workload, not built here).
+- No `fullsend/config.yaml` wiring (AISDLC-53, separate).
+- No repository-mapping logic — AISDLC-90 / ADR 0176 travels independently.
+
+## Shared vocabulary (post-review fix)
+
+Keys where the concept already exists in `rfe-creator` / `strat-creator` (`types/<name>/type.yaml`, `types/_schema/type.schema.json`) adopt their names:
+
+- `source.{project, issue_type, id_pattern}` → `inputs[].jira.{project, issue_type, key_prefixes}`
+- `handoff_type` → `from_type`
+- `ready_labels` → `gate.labels_all`
+- `attachment_template` / `description_fallback` → `body_source.{attachment, fallback}`
+- `skip_policy: processed-label` + `processed_label` → `skip_if.labels_any` / `label_on_input`
+- `submission.parent` + `dependency_link_type` → `relation`
+- `submission.labels.*` → `conventions.labels.*`
+
+`skip_policy: child-epics` and the `planning` block stay Epic-Creator-specific.
+
+## Deliverables
+
+1. **Registry** — `workloads/` folder on disk, loaded whole at run start. Rejects missing fields, duplicate IDs, duplicate `(project, issue_type)` bindings.
+2. **Two descriptors** — `rhai-initiative` (new) + `rhaistrat-strategy` (today's production workload, behavior-identical). They differ only in `id` + `source`.
+3. **Policies** — `workloads/policies/rhai/v1/{decompose,review,revise,artifacts}.md` + `scoring.yaml` (code-enforced thresholds). Prompts become shells that read `POLICY_FILE`.
+4. **Stage wiring** — every stage resolves behavior from the selected descriptor; digests bound into state; changed descriptor/policy/source rejects resume.
+5. **Handoff record** — `source` = record from Strategy Creator (fixture-tested, copied vocab, `inputs:` stays lint-only upstream).
+6. **Discovery** — no code change now; doc the decision that each workload will own its query.
+
+## Milestones
+
+### 1. Scaffold (done in #84)
+- [x] `workloads/README.md`
+
+### 2. Registry + validation
+- JSON Schema `workloads/_schema/workload.schema.json` (shared-key names + Epic-Creator-only keys).
+- Loader in `scripts/workload.py` or new `scripts/descriptor.py`: `load_registry(workloads_dir)` → validated dict.
+
+### 3. Descriptors
+- `workloads/rhai-initiative.yaml` (attachment-only, `processed-label`, initiative handoff).
+- `workloads/rhaistrat-strategy.yaml` (mirror today's main — derivable defaults become optional later).
+
+### 4. Policy extraction
+- Split `skills/epic-decompose/prompts/*.md` → `workloads/policies/rhai/v1/*.md` + thin `POLICY_FILE` shell.
+- Wire `scoring.yaml` thresholds into code that previously held literals.
+
+### 5. Stage integration
+- Entry: `--workload ID` (omission = legacy single-workload — same flow, `rhaistrat-strategy` values).
+- State: workload id/version/descriptor digest + policy digests + source revision; boundary re-checks.
+- Cross-stage handoff + selection/binding wired as above.
+
+### 6. Verification
+- Existing suite green; new negative tests (duplicate binding, missing attachment w/ fallback off, wrong issue type → reject before Jira write).
+- Fixture parity: RFE Creator `types/epic/type.yaml` + Strategy Creator `epic-decomposer-contract.yaml` gain Initiative rows.
+
+## Open after this PR
+- Derivable defaults (`id_pattern` ← `project`, etc.) — recorded, not implemented.
+- Discovery per-workload — tracked for follow-up.
