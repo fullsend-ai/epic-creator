@@ -180,6 +180,16 @@ def prepare_request(strat_id):
     return request_path(strat_id)
 
 
+def _read_result(path):
+    """Read a result file, raising ValueError with a clean message —
+    the same contract as the skill's verify.py, so an unreadable result
+    is an invalid result (exit 1), never a crash or a config failure."""
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError) as e:
+        raise ValueError(f"cannot read {path}: {e}") from e
+
+
 def verify_strategy(strat_id, manifest_path=None):
     """Run the skill's verification on one strategy's result.
 
@@ -190,10 +200,10 @@ def verify_strategy(strat_id, manifest_path=None):
     manifest, root = read_manifest(manifest_path or MANIFEST_PATH)
     request = read_request(request_path(strat_id))
     try:
-        result = json.loads(Path(result_path(strat_id)).read_text())
+        result = _read_result(result_path(strat_id))
         errors = skill_verify.verify(manifest, root, request, result)
-    except (OSError, ValueError) as e:
-        result, errors = None, [f"result: cannot read {result_path(strat_id)}: {e}"]
+    except ValueError as e:
+        result, errors = None, [f"result: {e}"]
 
     record = {
         "strat_id": strat_id,
@@ -287,11 +297,11 @@ def check_epics(strat_id, manifest_path=None, epic_dir="artifacts/epic-tasks"):
         if res_path not in checked:
             req_path = res_path[:-len("-result.json")] + "-request.json"
             try:
-                result = json.loads(Path(res_path).read_text())
+                result = _read_result(res_path)
                 request = read_request(req_path)
                 result_errors = skill_verify.verify(manifest, root, request, result)
-            except (OSError, ValueError) as e:
-                result, result_errors = None, [f"cannot read {res_path}: {e}"]
+            except ValueError as e:
+                result, result_errors = None, [str(e)]
             checked[res_path] = (result, result_errors)
         result, result_errors = checked[res_path]
         if result_errors:
@@ -466,7 +476,10 @@ def main(argv=None):
     try:
         return handler() or 0
     except (FlagError, SourceError, ResolutionError, ValueError, OSError) as e:
-        print(f"ERROR: {e}", file=sys.stderr)
+        # Same shape as the skill CLIs: ERROR [<kind>] for classified
+        # failures, plain ERROR for the rest.
+        kind = getattr(e, "kind", None)
+        print(f"ERROR [{kind}]: {e}" if kind else f"ERROR: {e}", file=sys.stderr)
         return 2
 
 
