@@ -48,6 +48,9 @@ from sources import (  # noqa: E402,F401
 
 FLAG = "EPIC_CREATOR_REPOSITORY_MODE"
 CONFIG_PATH = "config/resolver.yaml"
+# Marker string inside the warning comment submit.py leaves on unresolved
+# epics; its presence is how a re-run recognizes its own earlier warning.
+COMMENT_MARKER = "Repository resolution (epic-creator): unresolved"
 
 
 class FlagError(ValueError):
@@ -303,9 +306,6 @@ def check_epics(strat_id, manifest_path=None, epic_dir="artifacts/epic-tasks"):
             errors.append(f"{name}: repository_key {key!r} set, but {res_path} is "
                           "unresolved")
     return errors
-
-
-COMMENT_MARKER = "Repository resolution (epic-creator): unresolved"
 
 
 def _source_line(manifest, evidence):

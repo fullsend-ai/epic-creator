@@ -547,7 +547,7 @@ class TestHarnessWiring:
         assert entry["expand"] is True
         assert entry["dest"].startswith("/sandbox/workspace/.env.d/")
         with open(os.path.join(self.ROOT, ".fullsend/epic-creator/repository-mode.env")) as f:
-            assert "EPIC_CREATOR_REPOSITORY_MODE=${EPIC_CREATOR_REPOSITORY_MODE}" in f.read()
+            assert 'EPIC_CREATOR_REPOSITORY_MODE="${EPIC_CREATOR_REPOSITORY_MODE}"' in f.read()
 
     def _pre_script(self, workdir, flag):
         import shutil

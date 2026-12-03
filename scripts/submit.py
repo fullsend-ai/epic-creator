@@ -729,6 +729,17 @@ def _publish_repository_info(server, user, token, plan, id_to_jira_key):
                                              existing)
                 print(f"  {action.title()} {filename} on {jira_key}")
             else:
+                if entry["jira_key"]:
+                    # Symmetric cleanup: an epic that was resolved last run
+                    # may still carry its evidence attachment; next to a
+                    # no-repository warning it is contradictory, so it goes.
+                    filename = f"{jira_key}-repository-evidence.md"
+                    existing = _get_existing_attachments(server, user, token,
+                                                         jira_key)
+                    if filename in existing:
+                        api_call(server, f"/attachment/{existing[filename]}",
+                                 user, token, method="DELETE")
+                        print(f"  Removed stale {filename} on {jira_key}")
                 comments = get_comments(server, user, token, jira_key)
                 if any(COMMENT_MARKER in adf_to_markdown(c.get("body") or {})
                        for c in comments):

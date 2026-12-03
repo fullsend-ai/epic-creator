@@ -321,6 +321,27 @@ class TestJiraWrites:
                 "s", "u", "t", [plan[0]], {"RHAISTRAT-9001-E001": "RHAI-1"})
         delete.assert_called_once_with("s", "u", "t", "RHAI-1", "1001")
 
+    def test_stale_evidence_removed_when_epic_becomes_unresolved(self, env):
+        """The mirror transition: an epic resolved last run (evidence
+        attachment) and unresolved now gets the stale evidence deleted
+        next to its warning — no contradictory artifacts left behind."""
+        epic = env / "artifacts/epic-tasks/RHAISTRAT-9001-E002.md"
+        epic.write_text(epic.read_text().replace(
+            "parent_strat:", "jira_key: RHAI-2\nparent_strat:"))
+        plan = _plan(env)
+        existing = {"RHAI-2-repository-evidence.md": "att-9"}
+        with patch.object(submit, "_get_existing_attachments",
+                          return_value=existing) as attachments, \
+                patch.object(submit, "api_call_with_retry"), \
+                patch.object(submit, "api_call") as delete, \
+                patch.object(submit, "get_comments", return_value=[]), \
+                patch.object(submit, "add_comment"):
+            submit._publish_repository_info(
+                "s", "u", "t", [plan[1]], {"RHAISTRAT-9001-E002": "RHAI-2"})
+        delete.assert_called_once_with(
+            "s", "/attachment/att-9", "u", "t", method="DELETE")
+        assert attachments.call_count == 1
+
     def test_delete_comment_treats_404_as_already_removed(self):
         import urllib.error
 
