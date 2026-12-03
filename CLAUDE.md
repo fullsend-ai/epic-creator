@@ -97,7 +97,8 @@ Write operations use `scripts/attach_decomposition.py` to:
 
 In repository mode, `scripts/submit.py` additionally writes, per epic — only when
 `EPIC_CREATOR_REPOSITORY_MODE=true` is set in the submit process's own environment;
-with the flag unset, submit silently skips all repository handling:
+with the flag unset, submit skips repository publishing and prints a loud warning
+when the epics carry repository assignments:
 - the canonical repository URL to the configured URL field (`jira.repository_url_field`
   in `config/resolver.yaml`, currently `customfield_10933`) — resolved epics only
 - a `*-repository-evidence.md` attachment with the cited, pinned evidence

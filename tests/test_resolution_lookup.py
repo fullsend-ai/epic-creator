@@ -21,36 +21,6 @@ from resolution_fixtures import (  # noqa: E402
 
 
 class TestCanonicalUrl:
-    @pytest.mark.parametrize("url,expected", [
-        ("https://github.com/red-hat-data-services/odh-dashboard",
-         "https://github.com/red-hat-data-services/odh-dashboard"),
-        ("https://GitHub.com/IBM/AI4RAG.git", "https://github.com/ibm/ai4rag"),
-        ("https://github.com/org/name/", "https://github.com/org/name"),
-        ("git@github.com:Org/Name.git", "https://github.com/org/name"),
-        ("https://gitlab.cee.redhat.com/group/subgroup/project",
-         "https://gitlab.cee.redhat.com/group/subgroup/project"),
-    ])
-    def test_normalizes_variations(self, url, expected):
-        assert lookup.normalize_repo_url(url) == expected
-
-    @pytest.mark.parametrize("url", [
-        "https://github.com/org/name?x=1",
-        "https://github.com/org/name#frag",
-        "https://github.com/org/../../other",
-        "https://github.com/org/./name",
-        "https://github.com//name",
-        "https://user:pass@github.com/org/name",
-        "https://token@github.com/org/name",
-        "https://github.com:8443/org/name",
-        "http://github.com/org/name",
-        "file:///etc/passwd",
-        "https://github.com/name",
-        "",
-    ])
-    def test_rejects_unnormalizable(self, url):
-        with pytest.raises(ResolutionError):
-            lookup.normalize_repo_url(url)
-
     def test_canonical_is_lowercase_and_supports_nested_namespace(self):
         assert lookup.canonical_repo_url("GitLab.com", "Group/SubGroup", "Proj") == \
             "https://gitlab.com/group/subgroup/proj"

@@ -29,7 +29,7 @@ import yaml
 
 # Resolver paths come from the module that owns them, so a change to the
 # manifest or artifact location is one edit, not three.
-from repository_paths import MANIFEST_PATH, RESOLUTION_DIR
+from repository_paths import MANIFEST_PATH, marker_path, request_path, result_path
 
 STATE_FILE = "tmp/pipeline-state.yaml"
 WAVE_IDS_FILE = "tmp/pipeline-wave-ids.txt"
@@ -71,7 +71,7 @@ REPOSITORY_VARS = {
     "REPOSITORY_MODE": "true",
     "SKILL_DIR": RESOLVER_SKILL_DIR,
     "MANIFEST": MANIFEST_PATH,
-    "RESULT": f"{RESOLUTION_DIR}/{{ID}}-result.json",
+    "RESULT": result_path("{ID}"),
 }
 
 PHASE_CONFIG = {
@@ -94,9 +94,9 @@ PHASE_CONFIG = {
             "ID": "{ID}",
             "SKILL_DIR": RESOLVER_SKILL_DIR,
             "MANIFEST": MANIFEST_PATH,
-            "REQUEST": f"{RESOLUTION_DIR}/{{ID}}-request.json",
-            "RESULT": f"{RESOLUTION_DIR}/{{ID}}-result.json",
-            "COMPLETE_MARKER": f"{RESOLUTION_DIR}/{{ID}}-resolve-complete",
+            "REQUEST": request_path("{ID}"),
+            "RESULT": result_path("{ID}"),
+            "COMPLETE_MARKER": marker_path("{ID}"),
         },
     },
     "DECOMPOSE": {
@@ -527,7 +527,7 @@ def cmd_init(args):
     # Clear stale resolve-completion markers: preparation only runs for
     # strategies whose marker is absent, so a leftover marker would make
     # a changed strategy reuse the previous run's request and result.
-    for f in glob.glob(f"{RESOLUTION_DIR}/*-resolve-complete"):
+    for f in glob.glob(marker_path("*")):
         os.remove(f)
     state = {
         "phase": "INIT",

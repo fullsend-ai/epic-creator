@@ -22,7 +22,6 @@ import argparse
 import json
 import re
 import sys
-import urllib.parse
 from pathlib import Path
 
 import yaml
@@ -32,7 +31,6 @@ from sources import SourceError, read_manifest, source_dir  # noqa: E402
 
 _SEGMENT = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 _HOST = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
-_SSH = re.compile(r"^git@(?P<host>[^:/]+):(?P<path>[^:]+)$")
 
 
 class ResolutionError(Exception):
@@ -59,41 +57,6 @@ def canonical_repo_url(host, namespace, name):
                 f"{namespace!r}/{name!r}")
     return f"https://{host}/{'/'.join(segments)}/{name}"
 
-
-def normalize_repo_url(url):
-    """Normalize an HTTPS or SSH repository URL to the canonical form.
-
-    Raises ResolutionError for anything that cannot be normalized safely:
-    other schemes, userinfo, ports, query strings, fragments, `.`/`..` or
-    empty path segments, or a path without both a namespace and a name.
-    """
-    if not isinstance(url, str) or not url:
-        raise ResolutionError("repository URL is empty")
-    ssh = _SSH.match(url)
-    if ssh:
-        host, path = ssh.group("host"), ssh.group("path")
-    else:
-        parts = urllib.parse.urlsplit(url)
-        if parts.scheme.lower() != "https":
-            raise ResolutionError(f"repository URL must be HTTPS or SSH: {url!r}")
-        if "@" in parts.netloc:
-            raise ResolutionError("repository URL must not carry userinfo")
-        if parts.port is not None:
-            raise ResolutionError(f"repository URL must not carry a port: {url!r}")
-        if parts.query or parts.fragment or url.endswith(("?", "#")):
-            raise ResolutionError(
-                f"repository URL must not have a query or fragment: {url!r}")
-        host, path = parts.hostname or "", parts.path
-    path = path.lstrip("/")
-    if path.endswith("/"):
-        path = path[:-1]  # one trailing slash is tolerated
-    segments = path.split("/")
-    if len(segments) < 2 or any(s in ("", ".", "..") for s in segments):
-        raise ResolutionError(f"repository URL path cannot be normalized: {url!r}")
-    return canonical_repo_url(host, "/".join(segments[:-1]), segments[-1])
-
-
-# --- data loading ------------------------------------------------------------
 
 def _load_json(path, what):
     try:

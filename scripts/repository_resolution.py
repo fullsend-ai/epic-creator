@@ -39,7 +39,15 @@ import verify as skill_verify  # noqa: E402
 from artifact_utils import read_frontmatter  # noqa: E402
 from lookup import ResolutionError, read_request, resolve_details  # noqa: E402
 from verify import load_result as _read_result  # noqa: E402
-from repository_paths import MANIFEST_PATH, RESOLUTION_DIR, SOURCES_DIR  # noqa: E402,F401
+from repository_paths import (  # noqa: E402,F401
+    MANIFEST_PATH,
+    RESOLUTION_DIR,
+    SOURCES_DIR,
+    marker_path,
+    request_path,
+    result_path,
+    verified_path,
+)
 from sources import (  # noqa: E402,F401
     SourceConfigError,
     SourceError,
@@ -71,22 +79,6 @@ def repository_mode(env=None):
     if value in ("true", "false"):
         return value == "true"
     raise FlagError(f"{FLAG} must be 'true' or 'false' (or unset), got {value!r}")
-
-
-def request_path(strat_id):
-    return f"{RESOLUTION_DIR}/{strat_id}-request.json"
-
-
-def result_path(strat_id):
-    return f"{RESOLUTION_DIR}/{strat_id}-result.json"
-
-
-def verified_path(strat_id):
-    return f"{RESOLUTION_DIR}/{strat_id}-verified.json"
-
-
-def marker_path(strat_id):
-    return f"{RESOLUTION_DIR}/{strat_id}-resolve-complete"
 
 
 def load_sources(config=None, out=None):
@@ -381,7 +373,7 @@ def _jira_field_id(config_path=None):
 
 
 def publication(frontmatter, manifest_path=None, manifest_root=None,
-                artifacts_dir="artifacts"):
+                artifacts_dir="artifacts", field_id=None):
     """What to publish for one epic in repository mode.
 
     Built only from the verified result file the epic names — never from
@@ -401,7 +393,8 @@ def publication(frontmatter, manifest_path=None, manifest_root=None,
     if not res_path:
         raise ValueError(f"{frontmatter.get('epic_id')}: no repository_resolution")
     result = _read_result(_resolve_artifact_path(res_path, artifacts_dir))
-    field_id = _jira_field_id()
+    if field_id is None:
+        field_id = _jira_field_id()
     epic_id = frontmatter.get("epic_id")
 
     if result["status"] == "resolved":

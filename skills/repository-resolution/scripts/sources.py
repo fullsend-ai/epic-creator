@@ -135,6 +135,17 @@ def validate_config(config, schema_path):
         raise SourceConfigError("sources must be a list of source declarations")
     if not isinstance(config["repository_data"], dict):
         raise SourceConfigError("repository_data must be a mapping")
+    for source in config["sources"]:
+        missing_keys = [k for k in ("id", "url", "ref", "paths", "role")
+                        if k not in source]
+        if missing_keys:
+            raise SourceConfigError(
+                f"a source declaration is missing: {', '.join(missing_keys)}")
+    missing_keys = [k for k in ("source", "path", "host")
+                    if k not in config["repository_data"]]
+    if missing_keys:
+        raise SourceConfigError(
+            f"repository_data is missing: {', '.join(missing_keys)}")
 
     # Rules a JSON Schema cannot express.
     ids = [s["id"] for s in config["sources"]]

@@ -671,13 +671,16 @@ def _attach_repositories(strat_id, epics, plan, artifacts_dir="artifacts"):
         if problems:
             return "; ".join(problems)
         by_path = {path: data for path, data, _ in epics}
-        # One manifest read for every epic in the strategy.
+        # One manifest read and one config read for every epic in the
+        # strategy, not one per epic.
         manifest_root = repository_resolution.read_manifest(
             repository_resolution.MANIFEST_PATH)
+        field_id = repository_resolution._jira_field_id()
         for entry in plan:
             entry["repository"] = publication(by_path[entry["path"]],
                                               manifest_root=manifest_root,
-                                              artifacts_dir=artifacts_dir)
+                                              artifacts_dir=artifacts_dir,
+                                              field_id=field_id)
     except (ResolutionError, SourceError, ValueError) as e:
         # These are this pipeline's own controlled failures (bad config,
         # unreadable result); their text is authored here and actionable,
@@ -774,7 +777,8 @@ def _publish_repository_info(server, user, token, plan, id_to_jira_key):
 
 
 def _submit_strategy(server, user, token, strat_id, plan, dry_run,
-                     artifacts_dir="artifacts", repo_mode=False):
+                     artifacts_dir="artifacts", repo_mode=False,
+                     checked_fields=None):
     """Execute all submission phases for one strategy.
 
     Returns (created_count, error_count).
@@ -830,8 +834,12 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
         repo_fields = {e["repository"]["field_id"] for e in plan
                        if e.get("repository")}
         if not failure:
-            for field_id in repo_fields:
+            # The same field needs one create-screen check per run, not
+            # one per strategy.
+            checked = checked_fields if checked_fields is not None else set()
+            for field_id in repo_fields - checked:
                 _check_repository_field(server, user, token, field_id)
+                checked.add(field_id)
     except (JiraReadError, OSError, ValueError, http.client.HTTPException) as e:
         failure = safe_error_message(e)
     if failure:
@@ -947,6 +955,9 @@ def main():
     total_created = 0
     total_skipped = 0
     total_errors = 0
+    # Repository field checks are identical for every strategy: remember
+    # which custom fields have passed the create-screen check this run.
+    checked_fields = set()
 
     for strat_id in strat_ids:
         print(f"\n{'='*60}")
@@ -988,7 +999,8 @@ def main():
         # Execute submission
         created, errors = _submit_strategy(
             server, user, token, strat_id, plan, args.dry_run,
-            artifacts_dir=args.artifacts_dir, repo_mode=repo_mode)
+            artifacts_dir=args.artifacts_dir, repo_mode=repo_mode,
+            checked_fields=checked_fields)
         total_created += created
         total_errors += errors
 

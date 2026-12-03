@@ -46,6 +46,9 @@ env:
     JIRA_SERVER: "${JIRA_SERVER}"
     JIRA_USER: "${JIRA_USER}"
     JIRA_TOKEN: "${JIRA_TOKEN}"
+    # The host pre-script reads the repository-mode flag to decide whether
+    # to load the resolver sources before the sandbox starts.
+    EPIC_CREATOR_REPOSITORY_MODE: "${EPIC_CREATOR_REPOSITORY_MODE:-}"
 
 openshell:
   profiles:

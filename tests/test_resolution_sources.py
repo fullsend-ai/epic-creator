@@ -152,6 +152,13 @@ class TestSchemaPriority:
         with pytest.raises(SourceConfigError, match="repository_data"):
             sources.validate_config({"version": 1, "group": "g", "sources": [],
                                      "repository_data": "nope"}, permissive)
+        with pytest.raises(SourceConfigError, match="source declaration"):
+            sources.validate_config({"version": 1, "group": "g",
+                                     "sources": [{"url": "x"}],
+                                     "repository_data": {}}, permissive)
+        with pytest.raises(SourceConfigError, match="repository_data is missing"):
+            sources.validate_config({"version": 1, "group": "g", "sources": [],
+                                     "repository_data": {}}, permissive)
 
 
 class TestValidation:
