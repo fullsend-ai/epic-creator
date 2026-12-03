@@ -1327,7 +1327,8 @@ judges:
     description: |
       artifacts/decompose-runs/<start-timestamp>.yaml is a declared output with a
       declared schema (the third outputs path above), REPORT is the terminal
-      state-machine phase (pipeline_state.py PHASES, and BATCH_DONE -> REPORT),
+      state-machine phase (pipeline_state.py PHASES, and BATCH_DONE -> QUIESCE ->
+      VERIFY -> REPORT),
       and generate_run_report.py:36-57 derives each result row from the same
       artifacts the other judges read. No judge read it before.
 

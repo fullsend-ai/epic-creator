@@ -148,8 +148,11 @@ mode):
    verify the results, drop strategies whose result fails verification] → DECOMPOSE →
    (`compute_ai_scores.py`) → REVIEW_DECOMP → REVISE_DECOMP (skipped for IDs
    whose first review is a clean pass) → RE_REVIEW/RE_REVISE loop (cap 2 cycles) → BATCH_DONE →
-   ERROR_COLLECT (one retry batch) → REPORT → DONE. After every wave the next Bash call
-   **must** be `pipeline_state.py wait-for-wave` (exit 3 → re-run).
+   (ERROR_COLLECT retry batch) → QUIESCE → VERIFY → REPORT → DONE. After every wave the
+   next Bash call **must** be `pipeline_state.py wait-for-wave` (exit 3 → re-run); the
+   dispatcher then TaskStops that wave's agents. At QUIESCE it TaskStops any agent still
+   running and runs `pipeline_state.py quiesced`; VERIFY (`verify-final`) restores the
+   validated artifacts and blocks DONE on a null AI implementability score.
 6. REPORT: `generate_run_report.py`; teardown: `batch_summary.py --counts-only` prints
    `decomposed=N reviewed=N passed=N failed=N errors=N total_epics=N`.
 
