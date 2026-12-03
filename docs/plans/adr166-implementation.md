@@ -66,5 +66,9 @@ Keys where the concept already exists in `rfe-creator` / `strat-creator` (`types
 - Fixture parity: RFE Creator `types/epic/type.yaml` + Strategy Creator `epic-decomposer-contract.yaml` gain Initiative rows.
 
 ## Open after this PR
-- Derivable defaults (`id_pattern` ← `project`, etc.) — recorded, not implemented.
-- Discovery per-workload — tracked for follow-up.
+- Nothing owed to the ADR beyond what the plan's milestones build.
+  The derivable-defaults principle ("optional with defaults — for
+  example, `id_pattern` derives from `project`") is satisfied on day
+  one: the loader fills absent keys before validation. Discovery
+  per-workload is also this PR's work ("Discovery belongs to the
+  workload: each descriptor carries its own discovery query").
