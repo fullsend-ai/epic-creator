@@ -195,7 +195,7 @@ strategies:
 
 ## Architecture Context
 
-The pipeline fetches architecture context from [opendatahub-io/architecture-context](https://github.com/opendatahub-io/architecture-context) into `.context/architecture-context/` at bootstrap. In repository mode, the fetched version comes from the resolver's declared paths (one source of truth); with the flag off, it auto-detects the newest `rhoai-*` folder — main's behavior. A component is "in the platform" if it has an architecture context file.
+The pipeline fetches architecture context from [opendatahub-io/architecture-context](https://github.com/opendatahub-io/architecture-context) into `.context/architecture-context/` at bootstrap. In repository mode, no second fetch happens: `.context/architecture-context` is a symlink to the resolver's already-loaded snapshot (`tmp/repo-resolution/sources/architecture`), so decomposition and resolution read the same commit. With the flag off, it clones the repo and auto-detects the newest `rhoai-*` folder — main's behavior. A component is "in the platform" if it has an architecture context file.
 
 Architecture context is used during decomposition to:
 - Validate component existence and dependencies

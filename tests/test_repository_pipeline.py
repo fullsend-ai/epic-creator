@@ -501,31 +501,53 @@ class TestEnsureSources:
 class TestHarnessWiring:
     ROOT = os.path.join(os.path.dirname(__file__), "..")
 
-    def test_architecture_version_comes_from_resolver_config(self):
-        """In repository mode, fetch-architecture-context.sh reads the
-        version from config/resolver.yaml — one source of truth, no
-        duplicated pin. With the flag off, the script keeps main's
-        behavior: detect the newest rhoai-* folder, and resolver.yaml
-        is never read."""
-        import re
+    def test_repository_mode_reuses_the_resolver_snapshot(self, tmp_path):
+        """With the flag on, bootstrap links .context/architecture-context
+        to the resolver's already-loaded snapshot instead of cloning the
+        repository a second time — one load, one commit, no drift window
+        between decomposition and resolution. A missing snapshot is a hard
+        error, never a silent fallback to cloning."""
+        import json
+        import shutil
+        import subprocess
+        workdir = tmp_path / "run"
+        snap = workdir / "tmp/repo-resolution/sources/architecture"
+        (snap / "architecture/rhoai-3.6").mkdir(parents=True)
+        (snap / "architecture/rhoai-3.6/dashboard.md").write_text("doc")
+        (workdir / "tmp/repo-resolution/sources/manifest.json").write_text(
+            json.dumps({"sources": [
+                {"id": "architecture", "role": "architecture",
+                 "paths": ["architecture/rhoai-3.6/"]}]}))
+        script = os.path.join(self.ROOT, "scripts/fetch-architecture-context.sh")
+        env = dict(os.environ, EPIC_CREATOR_REPOSITORY_MODE="true")
+        result = subprocess.run(["bash", script], cwd=workdir, env=env,
+                                capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+        link = workdir / ".context/architecture-context"
+        assert link.is_symlink()
+        assert "tmp/repo-resolution/sources/architecture" in os.readlink(link)
+        assert (link / "architecture/rhoai-3.6/dashboard.md").read_text() == "doc"
+
+        # Repository mode without its loader is a hard error — no clone
+        # fallback that would reintroduce the second fetch.
+        shutil.rmtree(workdir / "tmp")
+        result = subprocess.run(["bash", script], cwd=workdir, env=env,
+                                capture_output=True, text=True)
+        assert result.returncode == 1
+        assert "not loaded" in result.stdout
+
+    def test_flag_off_keeps_legacy_dynamic_detection(self):
+        """With the flag off, the script keeps main's behavior: detect the
+        newest rhoai-* folder dynamically; the resolver's manifest is
+        never read."""
         with open(os.path.join(self.ROOT,
                                "scripts/fetch-architecture-context.sh")) as f:
             script = f.read()
-        # repository mode reads the version from the resolver config
-        repo_branch = re.search(
-            r'EPIC_CREATOR_REPOSITORY_MODE.*= "true" \]; then(.*?)\nelse',
-            script, re.S)
-        assert repo_branch, "fetch-architecture-context.sh must branch " \
-                            "on the repository-mode flag"
-        assert "config/resolver.yaml" in repo_branch.group(1), \
-            "the repository-mode branch must read the version from " \
-            "config/resolver.yaml (one source of truth)"
-        assert 'ARCHITECTURE_VERSION="rhoai-' not in script, \
-            "the version must not be hardcoded in the script"
-        # legacy behavior: the else branch detects the latest dynamically
         assert "Could not detect latest architecture version" in script, \
             "fetch-architecture-context.sh must keep main's dynamic " \
             "version detection when the flag is off"
+        assert 'ARCHITECTURE_VERSION="rhoai-' not in script, \
+            "the version must not be hardcoded in the script"
 
     def test_resolver_config_declares_one_architecture_version(self):
         """resolver.yaml's architecture paths pin exactly one version —
