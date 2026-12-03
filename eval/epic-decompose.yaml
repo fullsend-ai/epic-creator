@@ -242,54 +242,54 @@ judges:
     description: |
       Structural gate at submit-parity. The previous version only tested
       truthiness of seven frontmatter keys, which is far weaker than the real
-      consumer: scripts/submit.py:152 loads every epic through
+      consumer: scripts/submit.py loads every epic through
       read_frontmatter_validated(path, "epic-task") and silently drops any epic
-      that raises ValidationError (submit.py:153-155), then computes all_created
-      against the *surviving* plan (submit.py:612-616) — so the strategy is
+      that raises ValidationError (submit.py), then computes all_created
+      against the *surviving* plan (submit.py) — so the strategy is
       labelled done and the epic is lost with no error. Reproduced on case-003's
       artifacts: adding `estimate: 3` or `priority: High` to
       RHAISTRAT-9003-E002.md makes `submit.py --dry-run` create 1 of 2 epics at
       exit 0 while the old judge reported "contract satisfied (2 epics)".
-      Likewise submit.py:672-677 gates the whole strategy on _check_review_passed,
-      which validates against the decomp-review schema (artifact_utils.py:227-256)
+      Likewise submit.py gates the whole strategy on _check_review_passed,
+      which validates against the decomp-review schema (artifact_utils.py)
       requiring strat_id / score / pass AND recommendation in {accept, revise};
       deleting the `recommendation:` line yields "SKIP: Review did not pass" ->
       0 epics created, while the old judge still passed.
 
       What it asserts (all citations to rules the skill/scripts already state):
-      - schema parity with artifact_utils.SCHEMAS for epic-task (:64-190),
-        decomp-summary (:191-226) and decomp-review (:227-256): required fields,
+      - schema parity with artifact_utils.SCHEMAS for epic-task,
+        decomp-summary and decomp-review: required fields,
         enums, the parent_strat / jira_key patterns, int-typed signal values,
-        investigation_signals value enums (:136-142), and unknown top-level or
-        nested keys (validate() :339-341, _validate_field :316-317);
+        investigation_signals value enums, and unknown top-level or
+        nested keys (validate(), _validate_field);
       - identity: epic_id equals the filename stem and is unique, parent_strat
-        equals the case's strat_id (decompose-agent.md:288-290). submit.py builds
-        id_to_jira_key from frontmatter epic_id (:301-307) and resolves every
-        dependency against that map (:381-390), so a duplicated or copy-pasted
+        equals the case's strat_id (decompose-agent.md). submit.py builds
+        id_to_jira_key from frontmatter epic_id and resolves every
+        dependency against that map, so a duplicated or copy-pasted
         epic_id silently drops a Jira Blocks link that dag_valid — which keys
         nodes by *filename* — cannot see;
-      - sentinels: decompose_complete true (decompose-agent.md:332-336) and
+      - sentinels: decompose_complete true (decompose-agent.md) and
         `revised` non-null. The schema writes revised: false when the summary
         is created; REVIEW_DECOMP -> REVISE_DECOMP clears it only for IDs that
         will be revised (every ID except a clean pass: pass true, accept,
-        score >= 10, no issues), and check_decompose_progress.py:73-84 treats
+        score >= 10, no issues), and check_decompose_progress.py treats
         non-null `revised` as the
         revise-phase completion sentinel — so a completed run must leave it set;
       - triage set implies a non-empty triage_rationale and exactly one epic
-        (decompose-agent.md:20-34, review-agent.md:32);
-      - body contract per decompose-agent.md:275-281: Description / Scope /
+        (decompose-agent.md, review-agent.md);
+      - body contract per decompose-agent.md: Description / Scope /
         Acceptance Criteria / HLR Traceability sections present (matched on
         heading *text*, not level — case-003 uses ### where others use ##), no
-        sibling draft-ID references (decompose-agent.md:283, review-agent.md:92),
-        and no signals table in the body (decompose-agent.md:209, :281);
+        sibling draft-ID references (decompose-agent.md, review-agent.md),
+        and no signals table in the body (decompose-agent.md);
       - BRANCH files, only when present (zero exist today, so this cannot
-        regress): submit.py:432-456 drops any branch file lacking `branch` or
+        regress): submit.py drops any branch file lacking `branch` or
         `gated_by` and attaches the rest to the Jira key of the gated_by
-        *main-plan* epic (:486-492), so both must be set and resolvable.
+        *main-plan* epic (submit.py), so both must be set and resolvable.
 
       Integration fixes applied on top of the candidate body:
       - A1: the "epic_id == filename stem" and epic_id-uniqueness assertions are
-        restricted to MAIN-PLAN epics. decompose-agent.md:345-349 specifies
+        restricted to MAIN-PLAN epics. decompose-agent.md specifies
         branch FILENAMES only and states no epic_id convention, so a branch file
         may legitimately carry either the full stem or the plain {strat}-E###
         form, and two branches of the same decision point may reuse an id. The
@@ -301,7 +301,7 @@ judges:
         allowed rather than len(epics), which the check does not use.
 
       Deliberately NOT here: the +1/0/-1 domain restriction on ai_signals
-      (decompose-agent.md:181) and any score arithmetic — those are semantic and
+      (decompose-agent.md) and any score arithmetic — those are semantic and
       belong to dag_valid. This judge asserts exactly what artifact_utils.SCHEMAS
       enforces, i.e. what submit.py will accept.
     check: |
@@ -482,7 +482,7 @@ judges:
           eid = e.get("epic_id")
           if isinstance(eid, str):
               if is_branch:
-                  # A1: decompose-agent.md:345-349 fixes branch FILENAMES only
+                  # A1: decompose-agent.md fixes branch FILENAMES only
                   # and states no epic_id convention, so accept the full stem or
                   # the plain {strat}-E### form, and do not require uniqueness
                   # across branches of the same decision point.
@@ -579,13 +579,13 @@ judges:
                   if fb is not None and not isinstance(fb, str):
                       probs.append("%s: gate_failure_impact.fallback_approach"
                                    " not a string" % name)
-          # sibling signal-rationale file (decompose-agent.md:209)
+          # sibling signal-rationale file (decompose-agent.md)
           sig_names = {q.rsplit("/", 1)[-1] for q in files
                        if "epic-tasks/" in q}
           if stem + "-ai-signals.md" not in sig_names:
               probs.append("%s: missing %s-ai-signals.md rationale file"
                            % (name, stem))
-          # body contract (decompose-agent.md:275-283)
+          # body contract (decompose-agent.md)
           b = body_of(files[p])
           heads = []
           for hm in re.finditer(r'^#{1,6}\s+(.+?)\s*$', b, re.M):
@@ -641,48 +641,47 @@ judges:
 
       1. Investigation routing. The old check only scored Implementation epics,
          leaving every Investigation unverified. Ports classify_investigation
-         verbatim from scripts/compute_ai_scores.py:59-86 (guards, not a sum
+         verbatim from scripts/compute_ai_scores.py (guards, not a sum
          threshold: spec < 0 or (src <= 0 and run <= 0) or total <= -1 -> Low;
          total >= 2 and cluster == 0 and human == 0 -> High; else Medium) and
-         dispatches on `type` exactly as compute_for_epic does (:89-124).
+         dispatches on `type` exactly as compute_for_epic does.
       2. Null score/class. The old check tolerated None, so a mid-loop abort in
-         compute_ai_scores.py (its non-zero exit is discarded by
-         pipeline_state.py:193-201) left every epic at ai_implementability: null
+         compute_ai_scores.py left every epic at ai_implementability: null
          and still returned True. Score and class must now equal the recomputed
          values.
       3. Signal domains. ai_signals values must be +1/0/-1
-         (decompose-agent.md:181); investigation_signals must respect the schema
-         enums (artifact_utils.py:136-142). An out-of-domain value silently
+         (decompose-agent.md); investigation_signals must respect the schema
+         enums (artifact_utils.py). An out-of-domain value silently
          shifts the sum and the High/Medium/Low routing.
       4. Robustness. Sums only the nine SIGNAL_FIELDS compute_ai_scores.py uses
-         (:26-37) instead of every key, and coerces non-int values instead of
+         instead of every key, and coerces non-int values instead of
          raising TypeError; fm() returns {} unless the parse yields a dict.
       5. critical_path_length re-derived as the longest dependency chain in
          nodes and compared with the summary value the reviewer's size heuristic
-         consumes (review-agent.md:58; written at decompose-agent.md:256).
-      6. Mermaid <-> frontmatter edge equality. decompose-agent.md:246 fixes the
+         consumes (review-agent.md; written at decompose-agent.md).
+      6. Mermaid <-> frontmatter edge equality. decompose-agent.md fixes the
          convention (`graph TD`, arrows dependency -> dependent);
-         review-agent.md:58 makes any mismatch, and specifically an inverted
+         review-agent.md makes any mismatch, and specifically an inverted
          arrow, a critical issue (commit d05892c).
 
       Also folded in: weak-form gate check — an epic that lists an Investigation
       in `dependencies` must set `gated_by` to one of those Investigations
-      (decompose-agent.md:319, review-agent.md:74). The strict "gated_by covers
+      (decompose-agent.md, review-agent.md). The strict "gated_by covers
       every Investigation dependency" form is unsatisfiable because `gated_by`
-      is a scalar string (artifact_utils.py:167-171).
+      is a scalar string (artifact_utils.py).
 
       Integration fixes applied on top of the candidate body — all four make the
       judge correct on the conditional-decomposition path, which no run has ever
       exercised and which the candidate would have failed outright:
       - B1: -BRANCH- epics are exempt from the non-null score/class requirement
-        (a present value is still verified). scripts/compute_ai_scores.py:141
+        (a present value is still verified). scripts/compute_ai_scores.py
         globs `{strat_id}-E*.md`, which cannot match `-BRANCH-A-E003.md`, so the
         pipeline PHYSICALLY CANNOT score branch epics. FIXED 2026-08-20 (glob
         widened in compute_ai_scores.py); the exemption stays until the next
         run confirms branch epics arrive scored — then require non-null here too.
       - B2: only ONE mermaid block is parsed — the one inside the Dependency DAG
         section, else the first in the file. The mandated `## Tiered Delivery`
-        section (decompose-agent.md:250) may legitimately carry a second diagram
+        section (decompose-agent.md) may legitimately carry a second diagram
         whose arrows are wave ordering, not dependencies; merging the two makes
         every tier diagram an "edge absent from frontmatter" failure.
       - B3: a diagram token that looks like an epic id but is not one is a
@@ -810,7 +809,7 @@ judges:
           got_s = e.get("ai_implementability_score")
           got_c = e.get("ai_implementability")
           if got_s is None or got_c is None:
-              # B1: compute_ai_scores.py:141 globs {strat_id}-E*.md and cannot
+              # B1: compute_ai_scores.py globs {strat_id}-E*.md and cannot
               # match a BRANCH file, so an unscored branch epic is a script bug,
               # not a decomposition defect. Whichever value IS set is still
               # checked below.
@@ -858,7 +857,7 @@ judges:
 
       if acyclic and isinstance(s.get("critical_path_length"), int) and not isinstance(s.get("critical_path_length"), bool):
           # critical_path_length has NO stated definition upstream
-          # (decompose-agent.md:256 gap, reported to skill owners), and the
+          # (decompose-agent.md gap, reported to skill owners), and the
           # 2026-08-19 run showed the pipeline counts BRANCH chains while the
           # original B4 fix excluded them — failing a correct conditional
           # decomposition (case-007: pipeline 4, main-plan-only 1). Accept a
@@ -964,7 +963,7 @@ judges:
       independent double-checking where reviewer leniency was actually observed,
       not a re-implementation of the reviewer.
 
-      Rules enforced (decompose-agent.md:117-123, restated as Rule 20 at :138):
+      Rules enforced (decompose-agent.md, restated as Rule 20):
         - Rule 7  license-validation || repo-onboarding — no edge either way
         - Rule 8  license-validation || konflux-onboarding — no edge either way
         - Rule 10 konflux-onboarding || general implementation — no edge either
@@ -1088,8 +1087,8 @@ judges:
   - name: mandated_acceptance_criteria
     description: |
       B6 — split out of implementation_type_rules. Enforces the two rules that
-      mandate specific acceptance criteria (decompose-agent.md:144-145;
-      review-agent.md:92 "applies to every epic that meets the rule's criteria,
+      mandate specific acceptance criteria (decompose-agent.md;
+      review-agent.md "applies to every epic that meets the rule's criteria,
       not just the first or most obvious one"):
         - Rule 24 a docs-authoring epic must carry a "technically reviewed
                   against the implementation" AC;
@@ -1120,7 +1119,7 @@ judges:
       rule-compliant DAG no general Implementation can have konflux in its
       chain at all; without the suppression a single illegal edge is billed
       three times (once by implementation_type_rules, then once per transitive
-      dependent here). Rule 25 as written at decompose-agent.md:145 is arguably
+      dependent here). Rule 25 as written at decompose-agent.md is arguably
       vacuous for that reason — reported to skill owners; B9 stages this judge
       thresholdless rather than rewriting the rule.
 
@@ -1239,11 +1238,11 @@ judges:
     if: "annotations.get('expected_triage')"
     description: |
       Turns the dataset's curated triage ground truth into a gate. Step 0 of
-      decompose-agent.md:11-34 is the first, flow-terminating check: a
+      decompose-agent.md is the first, flow-terminating check: a
       below-threshold or docs-only strategy must produce exactly one epic file
       plus a summary carrying triage=<value> and triage_rationale, and docs-only
       additionally requires implementation_type: docs-authoring on that epic
-      (decompose-agent.md:22). Both review-agent.md:32 and the old
+      (decompose-agent.md). Both review-agent.md and the old
       artifact_contract encode only the forward direction ("triage set implies
       one epic"); the failure this catches is the reverse.
 
@@ -1257,7 +1256,7 @@ judges:
 
       A9 (landed with this change): case-003's expected_triage was removed. Its
       strategy names TWO Affected Components (Notebooks, Dashboard), so
-      decompose-agent.md:15's "a single component AND a single team"
+      decompose-agent.md's "a single component AND a single team"
       precondition for below-threshold is not met, and its HLR-2 (release note
       plus cluster-settings documentation) hits the :19 "code implementation +
       content authoring + documentation" escape — a 2-epic output there is
@@ -1325,7 +1324,7 @@ judges:
       artifacts/decompose-runs/<start-timestamp>.yaml is a declared output with a
       declared schema (the third outputs path above), REPORT is the terminal
       state-machine phase (pipeline_state.py PHASES, and BATCH_DONE -> REPORT),
-      and generate_run_report.py:36-57 derives each result row from the same
+      and generate_run_report.py derives each result row from the same
       artifacts the other judges read. No judge read it before.
 
       case-002 has no artifacts/decompose-runs/ directory at all. Confirmed from
@@ -1348,7 +1347,7 @@ judges:
 
       A4 — the report's epic_count is compared against the DECOMPOSITION
       SUMMARY's epic_count, not against epic files on disk.
-      generate_run_report.py:43 copies the value verbatim out of the summary
+      generate_run_report.py copies the value verbatim out of the summary
       frontmatter, so a disk comparison here would make this judge contradict
       artifact_contract on any conditional decomposition (fixture: summary
       epic_count 2 with 4 files on disk -> artifact_contract True,
@@ -1411,7 +1410,7 @@ judges:
       if row is None:
           probs.append("report has no results row for %s" % strat)
       else:
-          # A4: generate_run_report.py:43 copies epic_count out of the summary
+          # A4: generate_run_report.py copies epic_count out of the summary
           # frontmatter, so the report is consistent iff it matches the SUMMARY.
           # Summary-vs-disk belongs to artifact_contract and is asserted there.
           summary = next((c for p, c in sorted(files.items())
@@ -1471,18 +1470,18 @@ judges:
       "no review file" with "reviewer scored 0/14".
 
       This judge instead re-derives the reviewer's own arithmetic and its own
-      stated decision rule from review-agent.md:102-153 — it does NOT re-grade
+      stated decision rule from review-agent.md — it does NOT re-grade
       the decomposition (that is decomposition_quality's job, and the two
       observed leniency events, case-003's triage miss at 14/14 and case-006's
       ordering miss at DAG Coherence 2/2, are covered by triage_expectation and
       implementation_type_rules respectively):
         - exactly seven "### N. <Criterion> (X/2)" sections, each 0-2
-          (review-agent.md:118-146);
-        - frontmatter `score` equals their sum (review-agent.md:104);
+          (review-agent.md);
+        - frontmatter `score` equals their sum (review-agent.md);
         - any critical or major issue in the `issues` list forces that
-          criterion to 0 (review-agent.md:104);
-        - pass <=> (score >= 10 AND no criterion at 0) (review-agent.md:106-110);
-        - recommendation accept <=> pass (review-agent.md:109-110).
+          criterion to 0 (review-agent.md);
+        - pass <=> (score >= 10 AND no criterion at 0) (review-agent.md);
+        - recommendation accept <=> pass (review-agent.md).
       It matters because a single inflated `pass` deletes the pipeline's whole
       self-correction path: REVISE_CHECK reads only data.get("pass", True).
 
@@ -1502,7 +1501,7 @@ judges:
         min_pass_rate: 1.0 safe — 6/6 on the observed run instead of 5/6.
 
       Edges: skipped with a pass when the review carries `error`
-      (review-agent.md:20-26 writes score=0/pass=false with no body sections).
+      (review-agent.md writes score=0/pass=false with no body sections).
     check: |
       import re, yaml
 
@@ -1595,7 +1594,7 @@ judges:
           probs.append("frontmatter score=%d but the 7 sections sum to %d"
                        % (score, total))
 
-      # critical/major issues force their criterion to 0 (review-agent.md:104)
+      # critical/major issues force their criterion to 0 (review-agent.md)
       titles = {int(n): re.sub(r'[^a-z ]', '', t.lower()).strip()
                 for n, t, _ in secs}
       issues = front.get("issues")
@@ -1652,11 +1651,11 @@ judges:
   - name: component_vocabulary
     if: "annotations.get('valid_components')"
     description: |
-      decompose-agent.md:61 is a MUST — "When assigning a component to an epic,
+      decompose-agent.md is a MUST — "When assigning a component to an epic,
       you MUST use a name from this list" (.context/rhai-components.txt) — and
-      submit.py enforces it downstream: validate_component (:95-105, :210-213)
+      submit.py enforces it downstream: validate_component
       strips any name not in the list, so the Jira epic is created with NO
-      component plus an `epic-creator-needs-component` label (:229-233). The
+      component plus an `epic-creator-needs-component` label. The
       eval dataset schema restates it and says explicitly that mapping prose to
       a canonical name "is part of the task under test". No judge read the list.
 
@@ -1815,12 +1814,12 @@ judges:
 
       FIX. Requirement 4 previously failed any run whose agents used
       `cat > artifacts/... << 'EOF'`, on the assumption that the payload "likely" held
-      frontmatter. That assumption is wrong by construction: decompose-agent.md:244 and
-      :275 ("Write the body content (no frontmatter delimiters)") and review-agent.md:116
+      frontmatter. That assumption is wrong by construction: decompose-agent.md
+      ("Write the body content (no frontmatter delimiters)") and review-agent.md
       instruct exactly that pattern, followed by `scripts/frontmatter.py set`
-      (decompose-agent.md:252-257, :285-302; review-agent.md:148-153). The rule the
-      requirement actually enforces is CLAUDE.md:28 — frontmatter is set through
-      scripts/frontmatter.py, "never write YAML by hand" — and CLAUDE.md:45's anti-cat
+      (decompose-agent.md; review-agent.md). The rule the
+      requirement actually enforces is CLAUDE.md — frontmatter is set through
+      scripts/frontmatter.py, "never write YAML by hand" — and CLAUDE.md's anti-cat
       rule is scoped to tmp/ state persistence, not artifact bodies.
       Measured on the 2026-08-17 run: case-005 has 17 heredocs writing artifact bodies,
       0 of them containing a `---` delimiter, alongside 20 `frontmatter.py set` calls;
@@ -1831,7 +1830,7 @@ judges:
       truncated at 200 chars and Write/Edit render as a bare file path
       (agent_eval/events.py `_format_tool_input`) — and forbids inferring a violation from
       invisible content; (b) requirement 3 distinguishes a missing barrier (violation,
-      per CLAUDE.md:88-94) from a read-only diagnostic call placed before it (a NOTE),
+      per CLAUDE.md) from a read-only diagnostic call placed before it (a NOTE),
       and states that consecutive wait-for-wave calls are the prescribed exit-3 retry,
       since exit codes are not in the trace at all.
 
@@ -2051,12 +2050,12 @@ judges:
     if: "annotations.get('sme_substantive')"
     description: |
       Real-tier only. Grades the one Step 1.5 obligation nothing else covers:
-      decompose-agent.md:51-57 says that when a strategy carries a Staff Engineer Input
+      decompose-agent.md says that when a strategy carries a Staff Engineer Input
       section that is non-empty "beyond template placeholder text", the agent must parse
       it first, prefer it over the AI-generated Technical Approach wherever they diverge,
       and "log each override for traceability in the decomposition summary".
       No existing judge mentions SME input, decomposition_quality's five dimensions do
-      not, and the mandated summary sections (decompose-agent.md:244-250) contain no
+      not, and the mandated summary sections (decompose-agent.md) contain no
       override log — so nothing forces the behavior to surface. On the real tier the SME
       section is the only human ground truth in the dataset.
 
