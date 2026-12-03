@@ -3,29 +3,28 @@
 
 The decomposition summary carries two numbers derived from the epic DAG. Until
 now the decompose and revise agents counted them and typed them into the
-summary (decompose-agent.md Step 8a, revise-agent.md Step 3), and nothing
-checked them; an off-by-one in the hand count is a common, silent error. This
-script derives both from the ``dependencies`` frontmatter of each epic file and
-writes them into the summary, the way compute_ai_scores.py writes the AI scores.
-The pipeline runs it at the same transitions as compute_ai_scores.py (after
-DECOMPOSE, REVISE_DECOMP and RE_REVISE), so the review agent and every later
-consumer (the HTML report, submission) read computed values.
+summary (decompose-agent.md Step 8a, revise-agent.md Step 5); a wrong typed
+value is silent, and nothing downstream rejects it. This script derives both
+from the ``dependencies`` frontmatter of each epic file and writes them into
+the summary, the way compute_ai_scores.py writes the AI scores. The pipeline
+runs it at the same transitions as compute_ai_scores.py (after DECOMPOSE,
+REVISE_DECOMP and RE_REVISE), so the review agent and every later consumer (the
+HTML report, submission) read computed values.
 
 Definitions:
-    critical_path_length  number of epics on the longest dependency chain of the
-                          main plan. Branch epics ({ID}-BRANCH-<X>-ENNN) are
-                          excluded, as decompose-agent.md specifies.
-    epic_count            number of epic files of the strategy, main plan and
-                          branches. decompose-agent.md allows either convention;
-                          this one also satisfies revise-agent.md Step 4 ("matches
-                          the actual number of epic files").
+    epic_count            number of epic files of the strategy, branch files
+                          ({ID}-BRANCH-<X>-ENNN) included.
+    critical_path_length  number of epics on the longest dependency chain among
+                          main-plan epics only; branch chains are not counted.
+Both conventions are stated in decompose-agent.md (Conditional decomposition).
 
 When the values cannot be computed the summary is left unchanged, the reason is
 printed, and the exit status is 1: no epic files, no summary, an unreadable
-epic or summary file, or a dependency cycle anywhere among the epic files (main
-plan or branches; no chain length is defined). A dependency on an epic that has
-no file is ignored for the count. Cycles and missing epics are decomposition
-defects for the review step, which runs next.
+epic or summary file, an epic file with no frontmatter, a summary that cannot
+be written, or a dependency cycle anywhere among the epic files (main plan or
+branches; no chain length is defined). A dependency on an epic that has no file
+is ignored for the count. Cycles and missing epics are decomposition defects
+for the review step, which runs next.
 
 Usage:
     python3 scripts/compute_dag_metrics.py RHAISTRAT-1234 [RHAISTRAT-1235 ...]
@@ -77,7 +76,12 @@ def read_dependencies(epic_ids, epic_dir=EPIC_DIR):
     """Map epic id -> list of dependency ids (strings only) from frontmatter."""
     deps = {}
     for eid in epic_ids:
-        data, _ = _read(os.path.join(epic_dir, eid + ".md"))
+        path = os.path.join(epic_dir, eid + ".md")
+        data, _ = _read(path)
+        if not data:
+            # No fence, or YAML that is not a mapping: treating it as a node with
+            # no dependencies would shorten the chain and overwrite the summary.
+            raise MetricsError(f"{path}: no frontmatter")
         d = data.get("dependencies")
         deps[eid] = [x for x in d if isinstance(x, str)] if isinstance(d, list) else []
     return deps
@@ -145,6 +149,8 @@ def compute_for_strategy(strat_id, epic_dir=EPIC_DIR):
                 update_frontmatter(summary, dict(metrics), "decomp-summary")
             except ValidationError as exc:
                 raise MetricsError(f"summary frontmatter invalid, not updated: {exc}") from exc
+            except OSError as exc:
+                raise MetricsError(f"summary could not be written ({type(exc).__name__}: {exc})") from exc
     except MetricsError as exc:
         print(f"  {strat_id}: NOT computed, summary left unchanged: {exc}", file=sys.stderr)
         return False
