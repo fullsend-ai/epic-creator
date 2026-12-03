@@ -457,6 +457,17 @@ class TestEnsureSources:
         repository_resolution.ensure_sources("resolver.yaml", "nowhere")
         assert calls == ["nowhere"]
 
+    def test_reloads_when_a_snapshot_dir_is_missing(self, workdir, monkeypatch):
+        """A manifest whose recorded snapshot directories are gone (a partial
+        clean, a broken copy) is not reusable — reload, don't crash."""
+        config, out = self._loaded(workdir, "version: 1\n")
+        (workdir / "sources/architecture").rmdir()
+        calls = []
+        monkeypatch.setattr(repository_resolution, "load_sources",
+                            lambda c, o: calls.append(c) or f"{o}/manifest.json")
+        repository_resolution.ensure_sources(config, out)
+        assert calls == [config]
+
     def _self_manifest(self, workdir, sha):
         import hashlib
         config = workdir / "resolver.yaml"

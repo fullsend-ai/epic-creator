@@ -740,11 +740,14 @@ def _publish_repository_info(server, user, token, plan, id_to_jira_key):
                         api_call(server, f"/attachment/{existing[filename]}",
                                  user, token, method="DELETE")
                         print(f"  Removed stale {filename} on {jira_key}")
-                comments = get_comments(server, user, token, jira_key)
-                if any(COMMENT_MARKER in adf_to_markdown(c.get("body") or {})
-                       for c in comments):
-                    print(f"  SKIP warning comment on {jira_key} (present)")
-                    continue
+                # Only a pre-existing epic can already carry the warning —
+                # a fresh one gets its comment without the lookup round trip.
+                if entry["jira_key"]:
+                    comments = get_comments(server, user, token, jira_key)
+                    if any(COMMENT_MARKER in adf_to_markdown(c.get("body") or {})
+                           for c in comments):
+                        print(f"  SKIP warning comment on {jira_key} (present)")
+                        continue
                 add_comment(server, user, token, jira_key,
                             markdown_to_adf(repo["comment_md"]))
                 print(f"  Added unresolved-repository warning on {jira_key}")

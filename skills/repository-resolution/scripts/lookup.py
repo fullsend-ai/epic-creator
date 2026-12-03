@@ -5,7 +5,7 @@ Usage:
     python3 lookup.py hints   --manifest <manifest.json> --request <request.json>
     python3 lookup.py details --manifest <manifest.json> --keys <key1>,<key2>
 
-`hints` is Phase 1: Jira components -> repository keys, from the group's
+`hints` is Phase 1: tracker components -> repository keys, from the
 mapping source. It prints `{"skipped": "no-components"}` or
 `{"skipped": "no-mapping"}` when Phase 1 does not apply.
 
@@ -172,7 +172,7 @@ def _mapping_source(manifest):
 
 
 def load_mapping(manifest, root, components_map=None):
-    """Return {Jira component: [repository keys]}, or None when no mapping.
+    """Return {tracker component: [repository keys]}, or None when no mapping.
 
     Every key in the mapping must exist in the repository data: a stale key
     is a hard configuration failure, not a silent miss.

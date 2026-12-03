@@ -120,6 +120,17 @@ class TestContributionRepository:
         [detail] = lookup.resolve_details(manifest, root, ["ai4rag"])
         assert detail["url"] == "https://github.com/ibm/ai4rag"
 
+    @pytest.mark.parametrize(
+        "lineage",
+        [[], [""], ["no-slash"], [None, 42], "not-a-list"],
+        ids=["empty", "blank", "no-slash", "non-strings-only", "not-a-list"])
+    def test_degenerate_lineage_falls_back_to_repo_org(self, lineage):
+        """A lineage with no usable org/name entry is no lineage at all:
+        the component keeps its own repo_org/repo_name."""
+        entry = {"key": "k", "repo_org": "o", "repo_name": "n",
+                 "lineage": lineage}
+        assert lookup._select_repository(entry, "opendatahub-io") == ("o", "n")
+
 
 class TestRequest:
     def _request(self, tmp_path, payload):

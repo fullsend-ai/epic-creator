@@ -688,7 +688,9 @@ class TestStrategySearchPagination:
 
 
 class TestStrategyComponents:
-    """Jira components are captured as optional resolution hints (ADR-0176)."""
+    """Jira components are captured as optional resolution hints (ADR-0176)
+    — only in repository mode, so flag-off files and Jira requests stay
+    byte-identical to main's."""
 
     def _issue(self, components):
         fields = {"summary": "Test Strategy", "description": "Body",
@@ -702,7 +704,8 @@ class TestStrategyComponents:
         with open(path) as f:
             return yaml.safe_load(f.read().split("---\n")[1])
 
-    def test_records_component_names(self, tmp_path):
+    def test_records_component_names(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("EPIC_CREATOR_REPOSITORY_MODE", "true")
         issue = self._issue([{"id": "1", "name": "AI Core Dashboard"},
                              {"id": "2", "name": "Model Serving"}])
         path = _write_strategy(issue, output_dir=str(tmp_path))
@@ -711,24 +714,49 @@ class TestStrategyComponents:
 
     @pytest.mark.parametrize("components", [None, [], [{"id": "1"}]],
                              ids=["field-absent", "empty", "no-name"])
-    def test_missing_components_record_empty_list(self, tmp_path, components):
+    def test_missing_components_record_empty_list(self, tmp_path, monkeypatch,
+                                                  components):
+        monkeypatch.setenv("EPIC_CREATOR_REPOSITORY_MODE", "true")
         path = _write_strategy(self._issue(components), output_dir=str(tmp_path))
         assert self._frontmatter(path)["components"] == []
 
-    def test_search_requests_components(self):
+    def test_flag_off_writes_no_components_key(self, tmp_path, monkeypatch):
+        """With the flag off the strategy file matches main's exactly:
+        no components key, even when Jira returned components."""
+        monkeypatch.delenv("EPIC_CREATOR_REPOSITORY_MODE", raising=False)
+        path = _write_strategy(
+            self._issue([{"id": "1", "name": "AI Core Dashboard"}]),
+            output_dir=str(tmp_path))
+        assert "components" not in self._frontmatter(path)
+
+    def test_search_requests_components_only_in_repository_mode(self,
+                                                                monkeypatch):
+        monkeypatch.setenv("EPIC_CREATOR_REPOSITORY_MODE", "true")
         with patch("fetch_strategy.search_issues_page",
                    return_value=([], None)) as search:
             _search_issues("s", "u", "t", "some jql")
         assert "components" in search.call_args.kwargs["fields"].split(",")
+        monkeypatch.setenv("EPIC_CREATOR_REPOSITORY_MODE", "false")
+        with patch("fetch_strategy.search_issues_page",
+                   return_value=([], None)) as search:
+            _search_issues("s", "u", "t", "some jql")
+        assert "components" not in search.call_args.kwargs["fields"].split(",")
 
-    def test_fetch_one_requests_components(self):
+    def test_fetch_one_requests_components_only_in_repository_mode(self,
+                                                                   monkeypatch):
+        from fetch_strategy import _fetch_issue
+        monkeypatch.setenv("EPIC_CREATOR_REPOSITORY_MODE", "true")
         with patch("fetch_strategy.get_issue", return_value=None) as get_issue:
-            from fetch_strategy import _fetch_issue
             _fetch_issue("s", "u", "t", "RHAISTRAT-9001")
         assert "components" in get_issue.call_args.kwargs["fields"]
+        monkeypatch.setenv("EPIC_CREATOR_REPOSITORY_MODE", "false")
+        with patch("fetch_strategy.get_issue", return_value=None) as get_issue:
+            _fetch_issue("s", "u", "t", "RHAISTRAT-9001")
+        assert "components" not in get_issue.call_args.kwargs["fields"]
 
-    def test_schema_accepts_components(self, tmp_path):
+    def test_schema_accepts_components(self, tmp_path, monkeypatch):
         from artifact_utils import read_frontmatter_validated
+        monkeypatch.setenv("EPIC_CREATOR_REPOSITORY_MODE", "true")
         issue = self._issue([{"id": "1", "name": "AI Core Dashboard"}])
         path = _write_strategy(issue, output_dir=str(tmp_path / "strat-tasks"))
         data, _ = read_frontmatter_validated(path, "strat-task")

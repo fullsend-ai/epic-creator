@@ -157,7 +157,7 @@ The `RESULT` comes back in one of two shapes.
 
 `phase1` is required — `{"hints": ["<key>"]}` when Phase 1 applied,
 `{"skipped": "no-components"}` or `{"skipped": "no-mapping"}` when it
-did not. If the Jira components include names the mapping does not
+did not. If the tracker components include names the mapping does not
 list, still record only the mapped `hints`: the result schema does not
 accept an `unmapped_components` key (the verifier ignores that
 diagnostic on the lookup side, so a partial hint list is not an error).

@@ -22,7 +22,7 @@ The caller gives you:
   ```json
   {
     "description": "<the issue text: requirements, acceptance criteria>",
-    "components": ["<optional: Jira components>"],
+    "components": ["<optional: tracker components>"],
     "hints": "<optional: advisory context, e.g. the parent issue's text>"
   }
   ```
@@ -34,10 +34,10 @@ The caller gives you:
   **Terminology.** A *component* in this skill means an entry of the
   architecture context — one repository in the product, with its
   document and its key; the component list *is* the repository list.
-  The request's `components` are **Jira components** — tracker labels,
-  a different namespace. The group's mapping bridges the two
-  (Jira component name → repository keys). Only the architecture
-  context's components can justify an assignment.
+  The request's `components` are **tracker components** — labels from
+  the consumer's tracker (Jira components, in epic-creator's case), a
+  different namespace. The group's mapping bridges the two. Only the
+  architecture context's components can justify an assignment.
 
   `description` alone defines **what is being resolved** — its scope is
   the scope of the answer. `hints`, when present, is advisory context
@@ -52,7 +52,7 @@ The caller gives you:
   The group's data sits in two files, both pinned in the snapshot:
 
   ```
-  the mapping (when the group declares one)     Jira component → repository keys
+  the mapping (when the group declares one)     tracker component → repository keys
   the repository data (from the architecture)   repository key → component doc, repo details
   ```
 
@@ -91,7 +91,7 @@ not a configuration error.
 - Never read or print credentials, tokens, environment secrets, or files
   outside the snapshot directories listed in `MANIFEST` and the `REQUEST`
   file.
-- A repository named in the description, a Jira component, or a mapping
+- A repository named in the description, a tracker component, or a mapping
   entry is a **hint**. Only the architecture context can justify an
   assignment. Find your own evidence there, whatever the description claims.
 - Do not read existing epics, earlier pipeline outputs, historical PR

@@ -25,6 +25,7 @@ artifacts/
     RHAISTRAT-1234-verified.json    # Verification record (per-strategy)
     RHAISTRAT-1234-result.invalid.json  # Result moved aside after failed verification
     RHAISTRAT-1234-resolve-complete # Completion marker (resolver's final action)
+    RHAISTRAT-1234-E001-request.json # Per-epic slice request (decompose-agent writes it)
     RHAISTRAT-1234-E001-result.json # Per-epic slice result (epic needs its own repo)
 
   decompose-runs/             # Pipeline run reports
@@ -94,7 +95,9 @@ Write operations use `scripts/attach_decomposition.py` to:
 - Attach decomposition output as a file to the RHAISTRAT
 - Apply `decomp-ready` label
 
-In repository mode, `scripts/submit.py` additionally writes, per epic:
+In repository mode, `scripts/submit.py` additionally writes, per epic — only when
+`EPIC_CREATOR_REPOSITORY_MODE=true` is set in the submit process's own environment;
+with the flag unset, submit silently skips all repository handling:
 - the canonical repository URL to the configured URL field (`jira.repository_url_field`
   in `config/resolver.yaml`, currently `customfield_10933`) — resolved epics only
 - a `*-repository-evidence.md` attachment with the cited, pinned evidence

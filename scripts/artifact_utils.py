@@ -12,6 +12,9 @@ import sys
 
 import yaml
 
+sys.path.insert(0, os.path.dirname(__file__))
+from repository_paths import RESOLUTION_DIR  # noqa: E402
+
 
 # ─── Schema Definitions ────────────────────────────────────────────────────────
 
@@ -184,7 +187,7 @@ SCHEMAS = {
         "repository_resolution": {
             "type": "string",
             "required": False,
-            "pattern": r"^artifacts/repo-resolution/RHAISTRAT-\d+(-BRANCH-[A-Z]+)?(-E\d{3})?-result\.json$",
+            "pattern": rf"^{RESOLUTION_DIR}/RHAISTRAT-\d+(-BRANCH-[A-Z]+)?(-E\d{{3}})?-result\.json$",
             "default": None,
         },
         "branch": {

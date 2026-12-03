@@ -29,7 +29,7 @@ import yaml
 
 # Resolver paths come from the module that owns them, so a change to the
 # manifest or artifact location is one edit, not three.
-from repository_paths import MANIFEST_PATH, RESOLUTION_DIR  # noqa: E402
+from repository_paths import MANIFEST_PATH, RESOLUTION_DIR
 
 STATE_FILE = "tmp/pipeline-state.yaml"
 WAVE_IDS_FILE = "tmp/pipeline-wave-ids.txt"

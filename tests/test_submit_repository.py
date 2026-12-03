@@ -355,6 +355,9 @@ class TestJiraWrites:
                 jira_utils.delete_comment("s", "u", "t", "K", "1")
 
     def test_warning_comment_is_not_duplicated_on_rerun(self, env):
+        epic = env / "artifacts/epic-tasks/RHAISTRAT-9001-E002.md"
+        epic.write_text(epic.read_text().replace(
+            "parent_strat:", "jira_key: RHAI-2\nparent_strat:"))
         plan = _plan(env)
         existing = [{"body": submit.markdown_to_adf(f"**{COMMENT_MARKER}**")}]
         with patch.object(submit, "get_comments", return_value=existing), \

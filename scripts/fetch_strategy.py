@@ -16,14 +16,20 @@ sys.path.insert(0, os.path.dirname(__file__))
 from jira_utils import (JiraReadError, require_env, get_issue, verify_jira_auth,
                         search_issues_page, has_existing_epics as _has_existing_epics,
                         adf_to_markdown, download_attachment, safe_error_message)
+from repository_resolution import repository_mode
 
 import re
 import yaml
 
 
 def _fetch_issue(server, user, token, key):
-    fields = ["summary", "description", "labels", "components", "issuelinks",
+    fields = ["summary", "description", "labels", "issuelinks",
               "status", "priority", "attachment"]
+    if repository_mode():
+        # Jira components are resolution hints (ADR-0176 Phase 1) — fetched
+        # only in repository mode, so a flag-off run's Jira request and
+        # strategy file stay byte-identical to main's.
+        fields.insert(3, "components")
     return get_issue(server, user, token, key, fields=fields)
 
 
@@ -54,9 +60,11 @@ def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
     title = fields.get("summary", "")
     desc_raw = fields.get("description")
     labels = fields.get("labels", [])
-    # Jira components are optional resolution hints (ADR-0176 Phase 1).
-    components = [c["name"] for c in (fields.get("components") or [])
-                  if isinstance(c, dict) and c.get("name")]
+    # Jira components are optional resolution hints (ADR-0176 Phase 1),
+    # written only in repository mode so flag-off files match main's.
+    components = ([c["name"] for c in (fields.get("components") or [])
+                   if isinstance(c, dict) and c.get("name")]
+                  if repository_mode() else None)
     status = fields.get("status", {}).get("name", "")
     priority = fields.get("priority", {}).get("name", "")
 
@@ -107,9 +115,10 @@ def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
         "status": status,
         "priority": priority,
         "labels": labels if labels else [],
-        "components": components,
         "links": links if links else [],
     }
+    if components is not None:
+        frontmatter["components"] = components
     if attachment_source:
         frontmatter["attachment_source"] = attachment_source
 
@@ -128,7 +137,8 @@ def _search_issues(server, user, token, jql, limit=100):
     """Search for issues using JQL with pagination via /search/jql."""
     all_issues = []
     fields = ("summary,description,labels,components,issuelinks,status,"
-              "priority,attachment")
+              "priority,attachment") if repository_mode() else \
+        ("summary,description,labels,issuelinks,status,priority,attachment")
     next_page_token = None
     seen_tokens = set()
 
