@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/fullsend-ai/epic-creator/workloads/_schema/workload.schema.json",
+  "title": "Epic Creator workload descriptor — ADR 0166, shared vocabulary aligned",
+  "description": "One descriptor per workload. Overlapping keys adopt the shared vocabulary used by rfe-creator/strat-creator; Epic-Creator-only keys are planning + skip_policy: child-epics.",
+  "type": "object",
+  "required": ["schema_version", "id", "version", "source", "submission", "planning"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+    "version": { "type": "integer", "minimum": 1 },
+    "source": {
+      "type": "object",
+      "required": ["project", "issue_type", "id_pattern", "attachment_template", "description_fallback", "ready_labels", "skip_policy", "processed_label", "handoff_type", "identity_fields"],
+      "additionalProperties": false,
+      "properties": {
+        "project": { "type": "string" },
+        "issue_type": { "type": "string" },
+        "id_pattern": { "type": "string", "description": "Shared vocab: inputs[].jira.key_prefixes — regex form, defaults to ^<project>-\\d+$" },
+        "attachment_template": { "type": "string", "description": "Shared: body_source.attachment" },
+        "description_fallback": { "type": "boolean", "description": "Shared: body_source.fallback" },
+        "ready_labels": { "type": "array", "items": { "type": "string" }, "description": "Shared: gate.labels_all" },
+        "skip_policy": { "enum": ["processed-label", "child-epics"] },
+        "processed_label": { "type": "string", "description": "Shared: skip_if.labels_any / label_on_input when processed-label" },
+        "handoff_type": { "type": "string", "description": "Shared: from_type" },
+        "identity_fields": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "submission": {
+      "type": "object",
+      "required": ["project", "issue_type", "parent", "dependency_link_type", "labels"],
+      "properties": {
+        "project": { "type": "string" },
+        "issue_type": { "type": "string" },
+        "parent": { "type": "object", "required": ["relation"], "properties": { "relation": { "type": "string" } } },
+        "dependency_link_type": { "type": "string", "description": "Shared: relation.dependency_link_type" },
+        "labels": {
+          "type": "object",
+          "required": ["created", "investigation", "implementation_prefix", "ai_prefix", "needs_component"],
+          "properties": {
+            "created": { "type": "string" },
+            "investigation": { "type": "string" },
+            "implementation_prefix": { "type": "string" },
+            "ai_prefix": { "type": "string" },
+            "needs_component": { "type": "string" }
+          }
+        }
+      }
+    },
+    "planning": {
+      "type": "object",
+      "required": ["artifact_template", "scoring", "decompose", "review", "revise", "components", "review_gate"],
+      "properties": {
+        "artifact_template": { "type": "string" },
+        "scoring": { "type": "string" },
+        "decompose": { "type": "string" },
+        "review": { "type": "string" },
+        "revise": { "type": "string" },
+        "components": { "type": "object", "required": ["project", "file"], "properties": { "project": { "type": "string" }, "file": { "type": "string" } } },
+        "review_gate": {
+          "type": "object",
+          "required": ["criteria", "points_per_criterion", "pass_score", "zero_fails"],
+          "properties": {
+            "criteria": { "type": "array", "items": { "type": "string" } },
+            "points_per_criterion": { "type": "integer" },
+            "pass_score": { "type": "integer" },
+            "zero_fails": { "type": "boolean" }
+          }
+        }
+      }
+    }
+  }
+}
