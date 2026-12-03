@@ -336,7 +336,8 @@ def _jira_field_id(config_path=None):
     try:
         config = yaml.safe_load(Path(config_path).read_text())
     except (OSError, yaml.YAMLError) as e:
-        raise ValueError(f"cannot read resolver configuration {config_path}: {e}")
+        raise ValueError(
+            f"cannot read resolver configuration {config_path}: {e}") from e
     field_id = ((config or {}).get("jira") or {}).get("repository_url_field")
     if not field_id:
         raise ValueError(

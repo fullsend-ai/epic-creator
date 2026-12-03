@@ -40,7 +40,10 @@ sources:
       - config/rhai/component-repositories.yaml
     role: mapping
 
-# Where repository keys resolve to namespace path and name.
+# Where repository keys resolve to namespace path and name. The version
+# folder here must be the one the architecture source's declared paths
+# pin above (rhoai-3.6): the mapping check requires this path to live
+# inside a declared path of its source.
 repository_data:
   source: architecture
   path: architecture/rhoai-3.6/component-map.json

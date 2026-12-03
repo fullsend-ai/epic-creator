@@ -708,18 +708,20 @@ def _publish_repository_info(server, user, token, plan, id_to_jira_key):
                                     repo["field_id"],
                                     repo["url"] if repo["status"] ==
                                     "resolved" else None)
+                if repo["status"] == "resolved":
+                    # It may also still carry the unresolved warning comment
+                    # from the previous run; it is stale now that a
+                    # repository is published, so it goes. (Only pre-existing
+                    # epics can have one — a fresh epic has no history.)
+                    comments = get_comments(server, user, token, jira_key)
+                    stale = next((c.get("id") for c in comments
+                                  if COMMENT_MARKER in adf_to_markdown(
+                                      c.get("body") or {})), None)
+                    if stale is not None:
+                        delete_comment(server, user, token, jira_key, stale)
+                        print(f"  Removed stale unresolved-repository warning "
+                              f"on {jira_key}")
             if repo["status"] == "resolved":
-                # An epic that was unresolved last run may still carry the
-                # warning comment; it is stale now that a repository is
-                # published, so it goes.
-                comments = get_comments(server, user, token, jira_key)
-                stale = next((c.get("id") for c in comments
-                              if COMMENT_MARKER in adf_to_markdown(
-                                  c.get("body") or {})), None)
-                if stale is not None:
-                    delete_comment(server, user, token, jira_key, stale)
-                    print(f"  Removed stale unresolved-repository warning "
-                          f"on {jira_key}")
                 filename = f"{jira_key}-repository-evidence.md"
                 existing = _get_existing_attachments(server, user, token, jira_key)
                 action = _replace_attachment(server, user, token, jira_key,

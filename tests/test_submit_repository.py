@@ -290,11 +290,29 @@ class TestJiraWrites:
 
     def test_stale_warning_removed_when_epic_becomes_resolved(self, env):
         """An epic unresolved last run (warning comment) and resolved now
-        gets the stale warning deleted next to its new evidence."""
+        gets the stale warning deleted next to its new evidence. Only a
+        pre-existing epic can carry one — a freshly created epic never
+        pays the comments round trip."""
+        # Freshly created (no jira_key): no comments lookup at all.
+        fresh_plan = _plan(env)
+        with patch.object(submit, "get_comments") as get_fresh, \
+                patch.object(submit, "_get_existing_attachments",
+                             return_value={}), \
+                patch.object(submit, "add_attachment"):
+            submit._publish_repository_info(
+                "s", "u", "t", [fresh_plan[0]],
+                {"RHAISTRAT-9001-E001": "RHAI-1"})
+        get_fresh.assert_not_called()
+
+        # Pre-existing (jira_key in frontmatter): the stale warning goes.
+        path = env / "artifacts/epic-tasks/RHAISTRAT-9001-E001.md"
+        path.write_text(path.read_text().replace(
+            "parent_strat:", "jira_key: RHAI-1\nparent_strat:"))
         plan = _plan(env)
         existing = [{"id": "1001",
                      "body": submit.markdown_to_adf(f"**{COMMENT_MARKER}**")}]
         with patch.object(submit, "get_comments", return_value=existing), \
+                patch.object(submit, "api_call_with_retry"), \
                 patch.object(submit, "delete_comment") as delete, \
                 patch.object(submit, "_get_existing_attachments",
                              return_value={}), \
@@ -302,6 +320,18 @@ class TestJiraWrites:
             submit._publish_repository_info(
                 "s", "u", "t", [plan[0]], {"RHAISTRAT-9001-E001": "RHAI-1"})
         delete.assert_called_once_with("s", "u", "t", "RHAI-1", "1001")
+
+    def test_delete_comment_treats_404_as_already_removed(self):
+        import urllib.error
+
+        import jira_utils
+        gone = urllib.error.HTTPError("u", 404, "Not Found", None, None)
+        with patch.object(jira_utils, "api_call_with_retry", side_effect=gone):
+            jira_utils.delete_comment("s", "u", "t", "K", "1")  # no raise
+        real = urllib.error.HTTPError("u", 500, "Server Error", None, None)
+        with patch.object(jira_utils, "api_call_with_retry", side_effect=real):
+            with pytest.raises(urllib.error.HTTPError):
+                jira_utils.delete_comment("s", "u", "t", "K", "1")
 
     def test_warning_comment_is_not_duplicated_on_rerun(self, env):
         plan = _plan(env)

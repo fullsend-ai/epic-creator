@@ -392,10 +392,15 @@ def add_comment(server, user, token, issue_key, body_adf):
 
 
 def delete_comment(server, user, token, issue_key, comment_id):
-    """DELETE a comment by id. Idempotent in effect: a missing comment
-    returns 404, which the caller treats as already-removed."""
+    """DELETE a comment by id. A 404 — the comment was already deleted
+    elsewhere — is a no-op: the goal state (comment gone) already holds.
+    Every other failure propagates."""
     path = f"/issue/{issue_key}/comment/{comment_id}"
-    api_call_with_retry(server, path, user, token, method="DELETE")
+    try:
+        api_call_with_retry(server, path, user, token, method="DELETE")
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
 
 
 def create_issue(server, user, token, project, issue_type, summary,

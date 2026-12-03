@@ -527,7 +527,7 @@ def cmd_init(args):
     # Clear stale resolve-completion markers: preparation only runs for
     # strategies whose marker is absent, so a leftover marker would make
     # a changed strategy reuse the previous run's request and result.
-    for f in glob.glob("artifacts/repo-resolution/*-resolve-complete"):
+    for f in glob.glob(f"{RESOLUTION_DIR}/*-resolve-complete"):
         os.remove(f)
     state = {
         "phase": "INIT",

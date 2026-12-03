@@ -14,12 +14,13 @@ import yaml
 
 sys.path.insert(0, os.path.dirname(__file__))
 from artifact_utils import read_frontmatter
+from repository_paths import RESOLUTION_DIR
 
 
 PHASE_CHECKS = {
     "fetch": lambda id: f"artifacts/strat-tasks/{id}.md",
     "resolve_repositories": lambda id:
-        f"artifacts/repo-resolution/{id}-resolve-complete",
+        f"{RESOLUTION_DIR}/{id}-resolve-complete",
     "decompose": lambda id: f"artifacts/epic-tasks/{id}-decomposition.md",
     "review_decomp": lambda id: f"artifacts/epic-reviews/{id}-decomp-review.md",
     "revise_decomp": lambda id: f"artifacts/epic-tasks/{id}-decomposition.md",
