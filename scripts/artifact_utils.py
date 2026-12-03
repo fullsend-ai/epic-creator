@@ -176,7 +176,7 @@ SCHEMAS = {
         "repository_resolution": {
             "type": "string",
             "required": False,
-            "pattern": r"^artifacts/repo-resolution/RHAISTRAT-\d+(-E\d{3})?-result\.json$",
+            "pattern": r"^artifacts/repo-resolution/RHAISTRAT-\d+(-BRANCH-[A-Z]+)?(-E\d{3})?-result\.json$",
             "default": None,
         },
         "branch": {

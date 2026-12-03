@@ -237,7 +237,8 @@ def check_epics(strat_id, manifest_path=None, epic_dir="artifacts/epic-tasks"):
                           "result file")
             continue
         stem = res_path[len(RESOLUTION_DIR) + 1:-len("-result.json")]
-        if stem != strat_id and not stem.startswith(f"{strat_id}-E"):
+        if stem != strat_id and not stem.startswith(f"{strat_id}-E") \
+                and not stem.startswith(f"{strat_id}-BRANCH-"):
             errors.append(f"{name}: repository_resolution {res_path!r} belongs to "
                           f"another work item (expected {strat_id!r} or a slice "
                           "of it)")
