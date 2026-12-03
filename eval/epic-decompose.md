@@ -89,8 +89,10 @@ Each case directory provides:
 - `.context/architecture-context/architecture/rhoai-3.0/<component>.md` — a component is
   "in the platform" iff it has a file here; drives Investigation identification,
   onboarding chains, and the `architecture_claims` signal.
-- `annotations.yaml` — `strat_id` (**required**; check judges key artifact lookups off
-  it), optional `expected_triage` and `notes`.
+- `annotations.yaml` — **required**: `strat_id` (check judges key artifact lookups
+  off it), `tier` (`synthetic` | `real`) and `valid_components` (mirror of the
+  case's `.context/rhai-components.txt`; gates `component_vocabulary`); optional:
+  `sme_substantive` (gates `sme_input_fidelity`), `expected_triage` and `notes`.
 
 ### External-service handling
 
@@ -109,15 +111,17 @@ scripts, so it is intercepted at the Bash layer:
 
 ## Outputs
 
-Three output paths (note: `artifacts/strat-tasks` is *input*, not output — output dirs
-are cleaned between runs):
+Four output paths (note: `artifacts/strat-tasks` is *input*, not output — output dirs
+are cleaned between runs; `artifacts/repo-resolution/` appears only in repository
+mode):
 
 - `artifacts/epic-tasks/` — `{ID}-E00N.md` per epic (conditional decompositions may emit
   `{ID}-BRANCH-A-E00N.md`) with epic-task frontmatter (`epic_id`, `title`,
   `parent_strat`, `component`, `team`, `type` Implementation|Investigation, `priority`
-  P0|P1|P2, `dependencies`, optional `implementation_type`, `gated_by` +
-  `gate_failure_impact`, optional `repository_key` + `repository_resolution`
-  (repository mode only, ADR-0176), and exactly one of `ai_signals` (9 ints) /
+  P0|P1|P2, `dependencies`, optional `implementation_type`, `needs_component`,
+  `gated_by` + `gate_failure_impact`, optional `repository_key` +
+  `repository_resolution` (repository mode only, ADR-0176), and exactly one of
+  `ai_signals` (9 ints) /
   `investigation_signals` (5 ints)); `{ID}-E00N-ai-signals.md` rationale tables; and
   `{ID}-decomposition.md` summary (`decompose_complete`, `epic_count`,
   `critical_path_length`, `revised`, optional `triage` + `triage_rationale`; Mermaid DAG

@@ -151,7 +151,9 @@ applied by script:
 # 1. snapshot verbatim from an auto-saved Atlassian MCP result (git-ignored)
 python3 eval/scripts/extract_strategy.py <mcp-tool-result.json>
 # 2. per strategy, an LLM pass writes eval/.raw/<KEY>.tokens.yaml (semantic PII)
-#    and <KEY>.meta.yaml (case slug, arch files, grader notes)
+#    and <KEY>.meta.yaml (case slug, arch files, grader notes, and
+#    sme_substantive, required for every strategy: true when the SME
+#    section is substantive, otherwise false)
 # 3. resolve originals -> fictional values globally in eval/.entity-map.yaml,
 #    then build the cases (re-keys tickets, redacts links, provisions .context)
 python3 eval/scripts/build_real_cases.py
@@ -160,9 +162,15 @@ python3 eval/scripts/scan_real_pii.py
 ```
 
 `eval/.raw/` and `eval/.entity-map.yaml` are git-ignored and hold the only copies
-of the originals. Ticket keys are re-keyed into 7000-7899; `scan_real_pii.py`
-flags any Jira-prefixed key outside 7000-9999, so high-numbered real keys cannot
-slip through. Two lessons already paid for: keep public vendor names (a cloud
+of the originals. The builder writes the judge-gating annotations itself
+(`valid_components` from `eval/shared/real/rhai-components.txt`,
+`sme_substantive` from the meta file), so a rebuild reproduces the committed
+cases byte for byte. A missing or non-boolean `sme_substantive` or an empty
+component list aborts the build before any case file is written, also under
+`--check-only`; `tests/test_eval_dataset.py` pins both the dataset and the
+builder. Ticket keys are re-keyed into 7000-7899; `scan_real_pii.py` flags any
+Jira-prefixed key outside 7000-9999, so high-numbered real keys cannot slip
+through. Two lessons already paid for: keep public vendor names (a cloud
 provider whose name is also a CRD kind was wrongly anonymized, contradicting the
 vendored public architecture docs), and never re-key technical identifiers that
 merely look like Jira keys (`KEM-768`, `AC-2`, `SHA-256`).
