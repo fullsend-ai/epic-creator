@@ -12,8 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "skills" / "repository-resolution" / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import verify  # noqa: E402
-from test_resolution_lookup import _snapshot  # noqa: E402
-from test_resolution_verify import DASHBOARD_DOC, DASHBOARD_TEXT  # noqa: E402
+from resolution_fixtures import DASHBOARD_DOC, DASHBOARD_TEXT, snapshot  # noqa: E402
 
 MAPPING_FILE = ROOT / "config" / "rhai" / "component-repositories.yaml"
 SCHEMA = ROOT / "config" / "_schema" / "component-repositories.schema.json"
@@ -53,7 +52,7 @@ def _resolved(hint, overridden=()):
 @pytest.fixture
 def run(tmp_path):
     def make(mapping):
-        manifest, root = _snapshot(tmp_path / f"m{len(list(tmp_path.iterdir()))}",
+        manifest, root = snapshot(tmp_path / f"m{len(list(tmp_path.iterdir()))}",
                                    mapping=mapping)
         (root / "architecture" / DASHBOARD_DOC).write_text(DASHBOARD_TEXT)
         return manifest, root

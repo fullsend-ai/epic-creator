@@ -48,7 +48,7 @@ JIRA_TOKEN="<token>"
 # sources declared in config/resolver.yaml on the host before the sandbox
 # starts, and the pipeline resolves each strategy's repositories (the
 # RESOLVE_REPOSITORIES phase) before decomposing.
-EPIC_CREATOR_REPOSITORY_MODE=true
+# EPIC_CREATOR_REPOSITORY_MODE=true
 ```
 
 Then run it from the Epic Creator checkout root:

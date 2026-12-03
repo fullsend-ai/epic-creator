@@ -27,6 +27,10 @@ from datetime import datetime, timezone
 
 import yaml
 
+# Resolver paths come from the module that owns them, so a change to the
+# manifest or artifact location is one edit, not three.
+from repository_paths import MANIFEST_PATH, RESOLUTION_DIR  # noqa: E402
+
 STATE_FILE = "tmp/pipeline-state.yaml"
 WAVE_IDS_FILE = "tmp/pipeline-wave-ids.txt"
 DISPATCH_MARKER = "tmp/.dispatch-marker"
@@ -62,11 +66,12 @@ PHASES = [
 # ---------- Phase config ----------
 
 # Extra agent variables passed only when repository mode is on (ADR-0176).
+RESOLVER_SKILL_DIR = "skills/repository-resolution"
 REPOSITORY_VARS = {
     "REPOSITORY_MODE": "true",
-    "SKILL_DIR": "skills/repository-resolution",
-    "MANIFEST": "tmp/repo-resolution/sources/manifest.json",
-    "RESULT": "artifacts/repo-resolution/{ID}-result.json",
+    "SKILL_DIR": RESOLVER_SKILL_DIR,
+    "MANIFEST": MANIFEST_PATH,
+    "RESULT": f"{RESOLUTION_DIR}/{{ID}}-result.json",
 }
 
 PHASE_CONFIG = {
@@ -83,15 +88,15 @@ PHASE_CONFIG = {
         "type": "agent",
         "prompt": "skills/epic-decompose/prompts/resolve-agent.md",
         "ids_file": "tmp/pipeline-active-ids.txt",
-        "poll_phase": "resolve",
+        "poll_phase": "resolve_repositories",
         "pre_script": "python3 scripts/repository_resolution.py prepare {ID}",
         "vars": {
             "ID": "{ID}",
-            "SKILL_DIR": "skills/repository-resolution",
-            "MANIFEST": "tmp/repo-resolution/sources/manifest.json",
-            "REQUEST": "artifacts/repo-resolution/{ID}-request.json",
-            "RESULT": "artifacts/repo-resolution/{ID}-result.json",
-            "COMPLETE_MARKER": "artifacts/repo-resolution/{ID}-resolve-complete",
+            "SKILL_DIR": RESOLVER_SKILL_DIR,
+            "MANIFEST": MANIFEST_PATH,
+            "REQUEST": f"{RESOLUTION_DIR}/{{ID}}-request.json",
+            "RESULT": f"{RESOLUTION_DIR}/{{ID}}-result.json",
+            "COMPLETE_MARKER": f"{RESOLUTION_DIR}/{{ID}}-resolve-complete",
         },
     },
     "DECOMPOSE": {
@@ -252,7 +257,7 @@ def _verify_resolutions(dry_run):
     if dry_run:
         return f"verify {len(ids)} resolutions"
     from repository_resolution import (ResolutionError, SourceError,
-                                       verify_strategy)
+                                       epic_files, verify_strategy)
     try:
         records = [verify_strategy(strat_id) for strat_id in ids]
     except (SourceError, ResolutionError, OSError, ValueError) as e:
@@ -273,9 +278,16 @@ def _verify_resolutions(dry_run):
         # BATCH_DONE treats a missing decomposition as an error and routes
         # the strategy to the retry cycle. Without this, artifacts left by
         # a previous run would make a rejected resolution report as a pass.
+        # Per-epic files go too: a retry that decomposes into fewer epics
+        # must not leave the extras behind to be picked up by the epic
+        # globs in check_epics and _scan_epics.
         for strat_id in invalid:
-            for stale in (f"artifacts/epic-tasks/{strat_id}-decomposition.md",
-                          f"artifacts/epic-reviews/{strat_id}-decomp-review.md"):
+            stale_files = [
+                f"artifacts/epic-tasks/{strat_id}-decomposition.md",
+                f"artifacts/epic-reviews/{strat_id}-decomp-review.md",
+                *epic_files(strat_id),
+            ]
+            for stale in stale_files:
                 if os.path.exists(stale):
                     os.remove(stale)
                     print(f"  removed stale {stale} (resolution rejected)",

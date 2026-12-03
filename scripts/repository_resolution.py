@@ -18,30 +18,36 @@ import glob
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+import yaml
+
 sys.path.insert(0, os.path.dirname(__file__))
 ROOT = Path(__file__).resolve().parent.parent
 SKILL_SCRIPTS = ROOT / "skills" / "repository-resolution" / "scripts"
-sys.path.insert(0, str(SKILL_SCRIPTS))
+# Appended, not inserted at the front: the skill's generically named modules
+# (lookup, sources, verify) must not shadow anything else on sys.path — they
+# are found only when no earlier entry provides the name.
+sys.path.append(str(SKILL_SCRIPTS))
 
-# Re-exported so consumers catch loader failures without depending on the
-# sys.path insert above.
-from lookup import ResolutionError  # noqa: E402,F401 (re-export)
+import sources  # noqa: E402
+import verify as skill_verify  # noqa: E402
+from artifact_utils import read_frontmatter  # noqa: E402
+from lookup import ResolutionError, read_request, resolve_details  # noqa: E402
+from repository_paths import MANIFEST_PATH, RESOLUTION_DIR, SOURCES_DIR  # noqa: E402,F401
 from sources import (  # noqa: E402,F401
     SourceConfigError,
     SourceError,
     SourceFetchError,
+    read_manifest,
 )
 
 FLAG = "EPIC_CREATOR_REPOSITORY_MODE"
 CONFIG_PATH = "config/resolver.yaml"
-SOURCES_DIR = "tmp/repo-resolution/sources"
-MANIFEST_PATH = f"{SOURCES_DIR}/manifest.json"
-RESOLUTION_DIR = "artifacts/repo-resolution"
 
 
 class FlagError(ValueError):
@@ -84,7 +90,6 @@ def load_sources(config=CONFIG_PATH, out=SOURCES_DIR):
 
     Raises sources.SourceError on any configuration or fetch failure.
     """
-    import sources
     if os.path.exists(out):
         shutil.rmtree(out)
     sources.load(config, out, repo_root=str(ROOT))
@@ -101,7 +106,6 @@ def ensure_sources(config=CONFIG_PATH, out=SOURCES_DIR):
     tracks this repository's HEAD, which can advance between runs in the
     same workspace).
     """
-    from sources import read_manifest
     manifest_path = f"{out}/manifest.json"
     if os.path.exists(manifest_path):
         manifest, root = read_manifest(manifest_path)
@@ -127,21 +131,31 @@ def _repo_head():
 
 
 def _self_sources_are_current(manifest):
-    """Whether every `self` source still resolves to its recorded commit."""
+    """Whether every `self` source still resolves to its recorded commit.
+
+    Outside a git checkout (a fullsend sandbox running a host-loaded
+    snapshot), currency cannot be checked: the reuse is reported on stderr
+    instead of passing silently, and the reload that would fail without a
+    checkout is not attempted.
+    """
     head = None
     for source in manifest.get("sources", []):
         if source.get("url") != "self":
             continue
         if head is None:
             head = _repo_head()
-        if head is not None and source.get("sha") != head:
+            if head is None:
+                print("warning: not a git checkout — cannot verify that `self` "
+                      "sources are current; reusing the loaded snapshot",
+                      file=sys.stderr)
+                return True
+        if source.get("sha") != head:
             return False
     return True
 
 
 def prepare_request(strat_id):
     """Write the resolver request (description + components) for a strategy."""
-    from artifact_utils import read_frontmatter
     data, body = read_frontmatter(f"artifacts/strat-tasks/{strat_id}.md")
     if not data:
         raise ValueError(f"strategy {strat_id} has no frontmatter")
@@ -164,10 +178,6 @@ def verify_strategy(strat_id, manifest_path=None):
     verification is moved aside (`<ID>-result.invalid.json`) so a retry
     starts clean. Configuration/source failures raise.
     """
-    import verify as skill_verify
-    from lookup import read_request
-    from sources import read_manifest
-
     manifest, root = read_manifest(manifest_path or MANIFEST_PATH)
     request = read_request(request_path(strat_id))
     try:
@@ -192,6 +202,17 @@ def verify_strategy(strat_id, manifest_path=None):
     return record
 
 
+def _slice_stem_matches(strat_id, stem):
+    """Whether a result-file stem is this strategy's own or a slice of it.
+
+    As strict as the result-path schema: exactly the strategy ID, an epic
+    slice (`{ID}-E###`), or a branch slice (`{ID}-BRANCH-X...[-E###]`) —
+    never a longer ID sharing the prefix (RHAISTRAT-12 vs RHAISTRAT-123).
+    """
+    return re.fullmatch(
+        rf"{re.escape(strat_id)}(-BRANCH-[A-Z]+)?(-E[0-9]{{3}})?", stem) is not None
+
+
 def epic_files(strat_id, epic_dir="artifacts/epic-tasks"):
     """Main-plan and branch epic files of a strategy (no summary/signal files)."""
     paths = glob.glob(f"{epic_dir}/{strat_id}-E[0-9][0-9][0-9].md") + \
@@ -211,11 +232,6 @@ def check_epics(strat_id, manifest_path=None, epic_dir="artifacts/epic-tasks"):
     loaded the epics from (submit.py's --artifacts-dir), so validation
     always checks the files being submitted.
     """
-    import verify as skill_verify
-    from artifact_utils import read_frontmatter
-    from lookup import read_request
-    from sources import read_manifest
-
     manifest, root = read_manifest(manifest_path or MANIFEST_PATH)
     checked = {}
     errors = []
@@ -237,8 +253,7 @@ def check_epics(strat_id, manifest_path=None, epic_dir="artifacts/epic-tasks"):
                           "result file")
             continue
         stem = res_path[len(RESOLUTION_DIR) + 1:-len("-result.json")]
-        if stem != strat_id and not stem.startswith(f"{strat_id}-E") \
-                and not stem.startswith(f"{strat_id}-BRANCH-"):
+        if not _slice_stem_matches(strat_id, stem):
             errors.append(f"{name}: repository_resolution {res_path!r} belongs to "
                           f"another work item (expected {strat_id!r} or a slice "
                           "of it)")
@@ -287,6 +302,26 @@ def _evidence_md(manifest, evidence_list):
     return "\n".join(lines) if lines else "- (none)"
 
 
+def _jira_field_id(config_path=None):
+    """The Jira URL field for published repository URLs (consumer setting).
+
+    The skill is consumer-agnostic — it knows nothing about Jira — so this
+    reads the consumer section of epic-creator's own resolver configuration,
+    not the skill's manifest. Raises ValueError when it is not declared.
+    """
+    config_path = config_path or CONFIG_PATH
+    try:
+        config = yaml.safe_load(Path(config_path).read_text())
+    except (OSError, yaml.YAMLError) as e:
+        raise ValueError(f"cannot read resolver configuration {config_path}: {e}")
+    field_id = ((config or {}).get("jira") or {}).get("repository_url_field")
+    if not field_id:
+        raise ValueError(
+            "resolver configuration declares no jira.repository_url_field; "
+            "epic-creator cannot publish a repository URL without it")
+    return field_id
+
+
 def publication(frontmatter, manifest_path=None):
     """What to publish for one epic in repository mode.
 
@@ -300,21 +335,12 @@ def publication(frontmatter, manifest_path=None):
     Raises ValueError when the epic has no usable result; callers run
     check_epics first, so this should not happen on a verified run.
     """
-    from lookup import resolve_details
-    from sources import read_manifest
-
     manifest, root = read_manifest(manifest_path or MANIFEST_PATH)
     res_path = frontmatter.get("repository_resolution")
     if not res_path:
         raise ValueError(f"{frontmatter.get('epic_id')}: no repository_resolution")
     result = json.loads(Path(res_path).read_text())
-    # The jira section is consumer configuration (epic-creator's), optional in
-    # the schema so the skill stays standalone. Publishing needs it.
-    field_id = (manifest.get("jira") or {}).get("repository_url_field")
-    if not field_id:
-        raise ValueError(
-            "resolver configuration declares no jira.repository_url_field; "
-            "epic-creator cannot publish a repository URL without it")
+    field_id = _jira_field_id()
     epic_id = frontmatter.get("epic_id")
 
     if result["status"] == "resolved":

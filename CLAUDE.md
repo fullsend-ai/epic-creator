@@ -41,6 +41,16 @@ between FETCH and DECOMPOSE. Epic frontmatter gains `repository_key` and
 `repository_resolution` (the result file that justifies the key). The flag accepts only
 unset/empty/`true`/`false`; anything else is a hard error.
 
+```bash
+# Repository resolution helper CLI (scripts/repository_resolution.py)
+python3 scripts/repository_resolution.py flag             # print on/off for the flag
+python3 scripts/repository_resolution.py load             # validate config, snapshot sources
+python3 scripts/repository_resolution.py prepare <ID>     # write the resolver request
+python3 scripts/repository_resolution.py verify <ID> ...  # verify results (exit 1 = invalid
+                                                          #  result, 2 = config/source failure)
+python3 scripts/repository_resolution.py check-epics <ID> # validate epic repository assignments
+```
+
 ### Frontmatter
 
 All task and review files use YAML frontmatter for structured metadata. Skills must use `scripts/frontmatter.py` to read schemas, set fields, and read validated data — never write YAML by hand.

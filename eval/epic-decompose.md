@@ -116,7 +116,8 @@ are cleaned between runs):
   `{ID}-BRANCH-A-E00N.md`) with epic-task frontmatter (`epic_id`, `title`,
   `parent_strat`, `component`, `team`, `type` Implementation|Investigation, `priority`
   P0|P1|P2, `dependencies`, optional `implementation_type`, `gated_by` +
-  `gate_failure_impact`, and exactly one of `ai_signals` (9 ints) /
+  `gate_failure_impact`, optional `repository_key` + `repository_resolution`
+  (repository mode only, ADR-0176), and exactly one of `ai_signals` (9 ints) /
   `investigation_signals` (5 ints)); `{ID}-E00N-ai-signals.md` rationale tables; and
   `{ID}-decomposition.md` summary (`decompose_complete`, `epic_count`,
   `critical_path_length`, `revised`, optional `triage` + `triage_rationale`; Mermaid DAG
@@ -124,6 +125,11 @@ are cleaned between runs):
 - `artifacts/epic-reviews/` — `{ID}-decomp-review.md` (`strat_id`, `score` 0–14, `pass`,
   `recommendation` accept|revise, `issues`). A final `pass: false` after the capped
   revise cycle is a legitimate outcome (`failed`, not an error).
+- `artifacts/repo-resolution/` — repository mode only (ADR-0176): `{ID}-request.json`
+  (resolver input), `{ID}-result.json` (verified result: repositories with verbatim
+  evidence, or `unresolved` with reason and candidates), `{ID}-verified.json`
+  (verification record), `{ID}-resolve-complete` marker, and per-epic slice results
+  (`{ID}-E00N-result.json`).
 - `artifacts/decompose-runs/` — `<start-timestamp>.yaml` run report
   (`results: [{strat_id, status, epic_count, score, error}]`).
 
@@ -133,7 +139,9 @@ are cleaned between runs):
 2. IDs via `state.py write-ids` (explicit) or `fetch_strategy.py fetch` (JQL).
 3. Bootstrap `.context/` (arch context + component list; one retry, then hard stop).
 4. Batch split → `tmp/pipeline-batch-N-ids.txt`.
-5. Dispatch loop on `next-action`: BATCH_START → FETCH → DECOMPOSE →
+5. Dispatch loop on `next-action`: BATCH_START → FETCH → [RESOLVE_REPOSITORIES, when
+   `EPIC_CREATOR_REPOSITORY_MODE=true` (ADR-0176): resolve each strategy's repositories,
+   verify the results, drop strategies whose result fails verification] → DECOMPOSE →
    (`compute_ai_scores.py`) → REVIEW_DECOMP → REVISE_DECOMP (skipped for IDs
    whose first review is a clean pass) → RE_REVIEW/RE_REVISE loop (cap 2 cycles) → BATCH_DONE →
    ERROR_COLLECT (one retry batch) → REPORT → DONE. After every wave the next Bash call

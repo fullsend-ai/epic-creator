@@ -46,6 +46,33 @@ repository_data:
                                 # the product-fork level
 ```
 
+### Source roles
+
+A config declares up to three roles (`role` on each source):
+
+- **architecture** — exactly one. The evidence base: quotes cited in results
+  must exist verbatim in this source's pinned snapshot, inside its declared
+  paths. Also a common home for `repository_data` (as above).
+- **mapping** — optional, at most one. Turns tracker components into
+  repository keys for the Phase 1 hint lookup. One file, a YAML map:
+
+  ```yaml
+  components:
+    AI Core Dashboard: [odh-dashboard]
+    Model Serving: [kserve, odh-dashboard]
+  ```
+
+  With no mapping source, Phase 1 is skipped (`{"skipped": "no-mapping"}`)
+  and every assignment rests on architecture evidence alone.
+- **inventory** — optional, at most one. The group's approved repositories:
+  one file with a `repositories` list of keys. When declared, verification
+  rejects a result naming a repository outside it.
+
+A consumer may declare settings of its own beyond these roles — the skill
+ignores anything it does not know; a consumer-side schema override
+(`_schema/resolver.schema.json` next to the config) is where such sections
+are validated.
+
 **2. Load sources** wherever you have network access (host, CI). This is the
 only step that touches the network, and it is deterministic — no model:
 

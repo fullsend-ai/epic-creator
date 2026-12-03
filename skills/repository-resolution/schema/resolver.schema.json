@@ -33,18 +33,6 @@
           "description": "When the repository data records a fork lineage, publish the lineage entry from this organization when one exists, otherwise the lineage origin. The product-fork level is never published."
         }
       }
-    },
-    "jira": {
-      "description": "Consumer (epic-creator) settings. Optional: the skill itself is consumer-agnostic; a consumer that publishes to Jira declares its field here.",
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["repository_url_field"],
-      "properties": {
-        "repository_url_field": {
-          "type": "string",
-          "pattern": "^customfield_[0-9]+$"
-        }
-      }
     }
   },
   "$defs": {

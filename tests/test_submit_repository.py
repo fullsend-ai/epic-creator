@@ -15,8 +15,7 @@ sys.path.insert(0, HERE)
 import repository_resolution  # noqa: E402
 import submit  # noqa: E402
 from repository_resolution import COMMENT_MARKER  # noqa: E402
-from test_resolution_lookup import _snapshot  # noqa: E402
-from test_resolution_verify import DASHBOARD_DOC, DASHBOARD_TEXT  # noqa: E402
+from resolution_fixtures import DASHBOARD_DOC, DASHBOARD_TEXT, snapshot  # noqa: E402
 
 FIELD = "customfield_10933"
 QUOTE = "The ODH Dashboard is the web UI for OpenShift AI"
@@ -28,10 +27,16 @@ UNRESOLVED = "artifacts/repo-resolution/RHAISTRAT-9001-E002-result.json"
 def env(tmp_path, monkeypatch):
     """A verified run on disk: manifest, two results, two epics."""
     monkeypatch.chdir(tmp_path)
-    manifest, root = _snapshot(tmp_path / "src")
+    manifest, root = snapshot(tmp_path / "src")
     (root / "architecture" / DASHBOARD_DOC).write_text(DASHBOARD_TEXT)
     monkeypatch.setattr(repository_resolution, "MANIFEST_PATH",
                         str(root / "manifest.json"))
+    # The Jira URL field is consumer configuration, read from the resolver
+    # config — not from the skill's manifest.
+    config = tmp_path / "config" / "resolver.yaml"
+    config.parent.mkdir()
+    config.write_text(yaml.safe_dump({"jira": {"repository_url_field": FIELD}}))
+    monkeypatch.setattr(repository_resolution, "CONFIG_PATH", str(config))
     res = tmp_path / "artifacts/repo-resolution"
     res.mkdir(parents=True)
     evidence = {"source": "architecture", "path": DASHBOARD_DOC, "quote": QUOTE}
@@ -98,13 +103,11 @@ class TestPublication:
         problem = submit._attach_repositories("RHAISTRAT-9001", epics, plan)
         assert "'kserve' is not in" in problem
 
-    def test_manifest_without_jira_field_blocks_publication(self, env):
-        """A group that declares no jira section cannot publish a URL."""
+    def test_config_without_jira_field_blocks_publication(self, env):
+        """A consumer configuration that declares no jira section cannot
+        publish a URL."""
         from pathlib import Path
-        manifest_path = Path(repository_resolution.MANIFEST_PATH)
-        manifest = json.loads(manifest_path.read_text())
-        manifest["jira"] = None
-        manifest_path.write_text(json.dumps(manifest))
+        Path(repository_resolution.CONFIG_PATH).write_text("group: test\n")
         _, data, _ = submit._scan_epics("artifacts", "RHAISTRAT-9001")[0]
         with pytest.raises(ValueError, match="repository_url_field"):
             repository_resolution.publication(data)
@@ -164,26 +167,26 @@ class TestFieldCheck:
             "type": "string",
             "custom": "com.atlassian.jira.plugin.system.customfieldtypes:url"}}],
             "total": 1}]
-        with patch.object(submit, "api_call", self._api(pages)):
+        with patch.object(submit, "api_call_with_retry", self._api(pages)):
             submit._check_repository_field("s", "u", "t", FIELD)
 
     def test_field_found_on_second_page(self):
         url = {"fieldId": FIELD, "schema": {"custom": "x:url"}}
         pages = [{"fields": [{"fieldId": "summary", "schema": {}}], "total": 2},
                  {"fields": [url], "total": 2}]
-        with patch.object(submit, "api_call", self._api(pages)):
+        with patch.object(submit, "api_call_with_retry", self._api(pages)):
             submit._check_repository_field("s", "u", "t", FIELD)
 
     def test_non_url_field_is_rejected(self):
         pages = [{"fields": [{"fieldId": FIELD, "schema": {"custom": "x:textfield"}}],
                   "total": 1}]
-        with patch.object(submit, "api_call", self._api(pages)):
+        with patch.object(submit, "api_call_with_retry", self._api(pages)):
             with pytest.raises(submit.JiraReadError, match="not a URL field"):
                 submit._check_repository_field("s", "u", "t", FIELD)
 
     def test_missing_field_is_rejected(self):
         pages = [{"fields": [], "total": 0}]
-        with patch.object(submit, "api_call", self._api(pages)):
+        with patch.object(submit, "api_call_with_retry", self._api(pages)):
             with pytest.raises(submit.JiraReadError, match="create screen"):
                 submit._check_repository_field("s", "u", "t", FIELD)
 
@@ -195,7 +198,7 @@ class TestFieldCheck:
              "isLast": True},
         ]
         pages = [{"fields": [url], "total": 1}]
-        with patch.object(submit, "api_call",
+        with patch.object(submit, "api_call_with_retry",
                           self._api(pages, type_pages)):
             submit._check_repository_field("s", "u", "t", FIELD)
 
@@ -208,19 +211,19 @@ class TestFieldCheck:
         ]
         url = {"fieldId": FIELD, "schema": {"custom": "x:url"}}
         pages = [{"fields": [url], "total": 1}]
-        with patch.object(submit, "api_call",
+        with patch.object(submit, "api_call_with_retry",
                           self._api(pages, type_pages)):
             submit._check_repository_field("s", "u", "t", FIELD)
 
     def test_non_object_metadata_is_a_jira_error(self):
         pages = [None]
-        with patch.object(submit, "api_call", self._api(pages)):
+        with patch.object(submit, "api_call_with_retry", self._api(pages)):
             with pytest.raises(submit.JiraReadError, match="instead of an object"):
                 submit._check_repository_field("s", "u", "t", FIELD)
 
     def test_malformed_collection_is_a_jira_error(self):
         pages = [{"fields": "not-a-list"}]
-        with patch.object(submit, "api_call", self._api(pages)):
+        with patch.object(submit, "api_call_with_retry", self._api(pages)):
             with pytest.raises(submit.JiraReadError, match="malformed collection"):
                 submit._check_repository_field("s", "u", "t", FIELD)
 

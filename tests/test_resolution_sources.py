@@ -63,7 +63,6 @@ def _config(**overrides):
         "repository_data": {"source": "architecture",
                             "path": "architecture/v1/component-map.json",
                             "host": "github.com"},
-        "jira": {"repository_url_field": "customfield_10933"},
     }
     config.update(overrides)
     return config
@@ -167,17 +166,24 @@ class TestValidation:
                                   "paths": ["config/x.yaml"], "role": "mapping"})
         self._invalid(config, "pinned to HEAD")
 
-    def test_missing_jira_field_is_invalid(self):
+    def test_shipped_schema_rejects_consumer_sections(self):
+        """The skill is consumer-agnostic: its shipped schema accepts no
+        jira section — a consumer extends the schema on its own side."""
         config = _config()
-        del config["jira"]["repository_url_field"]
-        self._invalid(config, "repository_url_field")
+        config["jira"] = {"repository_url_field": "customfield_10933"}
+        self._invalid(config, "jira")
 
-    def test_no_jira_section_is_valid(self):
-        """The jira section is consumer configuration; the skill is
-        consumer-agnostic, so a group without one must still load."""
+    def test_consumer_override_requires_the_jira_field(self):
+        """epic-creator's consumer-side schema (config/_schema/) is what
+        validates its own config: the jira section is required there, and
+        a jira section without repository_url_field is rejected."""
+        override = ROOT / "config" / "_schema" / "resolver.schema.json"
         config = _config()
-        del config["jira"]
-        sources.validate_config(config, SCHEMA)
+        config["jira"] = {"repository_url_field": "customfield_10933"}
+        sources.validate_config(config, override)
+        del config["jira"]["repository_url_field"]
+        with pytest.raises(SourceConfigError, match="repository_url_field"):
+            sources.validate_config(config, override)
 
     def test_unknown_keys_are_invalid(self):
         self._invalid(_config(extra=True), "invalid")
@@ -208,13 +214,13 @@ class TestLoad:
         assert (out / "manifest.json").exists()
         assert fetcher.calls == [(ARCH_URL, "main", ["architecture/v1"])]
 
-    def test_manifest_jira_is_none_when_config_omits_it(self, tmp_path, arch_repo):
+    def test_manifest_carries_no_consumer_sections(self, tmp_path, arch_repo):
+        """The manifest describes sources only; consumer settings (Jira
+        fields and the like) never pass through the skill."""
         fetcher = _local_fetcher({ARCH_URL: arch_repo})
-        config = _config()
-        del config["jira"]
-        manifest = sources.load(_write_config(tmp_path, config), tmp_path / "out",
+        manifest = sources.load(_write_config(tmp_path, _config()), tmp_path / "out",
                                 fetcher=fetcher, schema_path=SCHEMA)
-        assert manifest["jira"] is None
+        assert "jira" not in manifest
 
     def test_agent_files_are_copied_and_recorded(self, tmp_path, arch_repo):
         (arch_repo / "AGENTS.md").write_text("# Agents\n")

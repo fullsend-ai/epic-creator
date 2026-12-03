@@ -55,7 +55,9 @@ repository_data:
   # exists, otherwise the lineage origin.
   preferred_org: opendatahub-io
 
-# Consumer settings for epic-creator.
+# Consumer settings for epic-creator. The resolver skill is consumer-agnostic
+# (its shipped schema knows nothing about Jira); this section is validated by
+# epic-creator's own consumer-side schema, config/_schema/resolver.schema.json.
 jira:
   # URL-type field on the epic that receives the canonical repository URL.
   repository_url_field: customfield_10933

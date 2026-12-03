@@ -49,6 +49,7 @@ from jira_utils import (
     add_comment,
     adf_to_markdown,
     api_call,
+    api_call_with_retry,
     create_issue,
     create_issue_link,
     add_labels,
@@ -584,8 +585,10 @@ def _check_repository_field(server, user, token, field_id):
         """Yield collection entries from a paginated createmeta endpoint."""
         start = 0
         while True:
-            page = api_call(server, f"{path}?startAt={start}&maxResults=100",
-                            user, token)
+            # Retry like every other Jira read: a transient 429/503 during
+            # the pre-write check must not fail the submission.
+            page = api_call_with_retry(
+                server, f"{path}?startAt={start}&maxResults=100", user, token)
             if not isinstance(page, dict):
                 raise JiraReadError(
                     f"Jira metadata for {path} returned "
@@ -820,7 +823,9 @@ def main():
         repo_mode = repository_mode()
     except FlagError as e:
         print(f"Error: {e}", file=sys.stderr)
-        sys.exit(1)
+        # Exit 2 = configuration failure, the same contract
+        # pipeline_state.py and repository_resolution.py document.
+        sys.exit(2)
 
     # Load canonical component list for validation
     valid_components = _load_valid_components()

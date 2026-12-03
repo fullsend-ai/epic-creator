@@ -92,7 +92,7 @@ class TestSequence:
         assert PHASES.index("FETCH") < PHASES.index("RESOLVE_REPOSITORIES") < \
             PHASES.index("DECOMPOSE")
         config = PHASE_CONFIG["RESOLVE_REPOSITORIES"]
-        assert config["poll_phase"] == "resolve"
+        assert config["poll_phase"] == "resolve_repositories"
         assert os.path.exists(os.path.join(os.path.dirname(__file__), "..",
                                            config["prompt"]))
 
@@ -134,6 +134,82 @@ class TestVerificationGate:
             advance({"phase": "RESOLVE_REPOSITORIES", "repository_mode": True})
 
 
+class TestVerifyCLI:
+    """The `verify` subcommand's exit-code contract, exercised end to end:
+    0 = all verified, 1 = at least one invalid result (reported per
+    strategy), 2 = configuration/source failure."""
+
+    @pytest.fixture
+    def env(self, workdir, monkeypatch):
+        from resolution_fixtures import DASHBOARD_DOC, DASHBOARD_TEXT, snapshot
+        manifest, root = snapshot(workdir / "src")
+        (root / "architecture" / DASHBOARD_DOC).write_text(DASHBOARD_TEXT)
+        monkeypatch.setattr(repository_resolution, "MANIFEST_PATH",
+                            str(root / "manifest.json"))
+        res = workdir / "artifacts/repo-resolution"
+        res.mkdir(parents=True)
+        return res
+
+    def _pair(self, res, stem, result):
+        (res / f"{stem}-request.json").write_text(
+            json.dumps({"description": "work", "components": []}))
+        (res / f"{stem}-result.json").write_text(json.dumps(result))
+
+    def _resolved(self, quote="The ODH Dashboard is the web UI for OpenShift AI"):
+        from resolution_fixtures import DASHBOARD_DOC
+        return {
+            "status": "resolved", "phase1": {"skipped": "no-components"},
+            "repositories": [{"key": "odh-dashboard",
+                              "namespace": "opendatahub-io",
+                              "name": "odh-dashboard",
+                              "url": "https://github.com/opendatahub-io/odh-dashboard",
+                              "hint": "none", "evidence": [
+                                  {"source": "architecture",
+                                   "path": DASHBOARD_DOC, "quote": quote}]}],
+            "overridden_hints": []}
+
+    def test_valid_results_exit_zero(self, env, capsys):
+        self._pair(env, "RHAISTRAT-9001", self._resolved())
+        code = repository_resolution.main(["verify", "RHAISTRAT-9001"])
+        assert code == 0
+        assert "RHAISTRAT-9001: verified (resolved)" in capsys.readouterr().out
+        assert (env / "RHAISTRAT-9001-verified.json").exists()
+
+    def test_invalid_result_exits_one_and_moves_it_aside(self, env, capsys):
+        self._pair(env, "RHAISTRAT-9001", self._resolved(quote="invented text"))
+        code = repository_resolution.main(["verify", "RHAISTRAT-9001"])
+        assert code == 1
+        assert "RHAISTRAT-9001: INVALID" in capsys.readouterr().out
+        assert not (env / "RHAISTRAT-9001-result.json").exists()
+        assert (env / "RHAISTRAT-9001-result.invalid.json").exists()
+
+    def test_failures_accumulate_across_strategies(self, env, capsys):
+        self._pair(env, "RHAISTRAT-9001", self._resolved())
+        self._pair(env, "RHAISTRAT-9002", self._resolved(quote="invented text"))
+        code = repository_resolution.main(
+            ["verify", "RHAISTRAT-9001", "RHAISTRAT-9002"])
+        assert code == 1
+        out = capsys.readouterr().out
+        assert "RHAISTRAT-9001: verified" in out
+        assert "RHAISTRAT-9002: INVALID" in out
+
+    def test_missing_result_exits_one(self, env):
+        """A strategy whose resolver never wrote a result (request present,
+        result absent) is an invalid result, not a configuration failure."""
+        self._pair(env, "RHAISTRAT-9001", self._resolved())
+        (env / "RHAISTRAT-9999-request.json").write_text(
+            json.dumps({"description": "work", "components": []}))
+        code = repository_resolution.main(
+            ["verify", "RHAISTRAT-9001", "RHAISTRAT-9999"])
+        assert code == 1
+
+    def test_configuration_failure_exits_two(self, env, monkeypatch):
+        monkeypatch.setattr(repository_resolution, "MANIFEST_PATH", "nope.json")
+        self._pair(env, "RHAISTRAT-9001", self._resolved())
+        code = repository_resolution.main(["verify", "RHAISTRAT-9001"])
+        assert code == 2
+
+
 class TestPrepareAndPoll:
     def _strategy(self, workdir, components):
         path = workdir / "artifacts/strat-tasks/RHAISTRAT-9001.md"
@@ -164,14 +240,14 @@ class TestPrepareAndPoll:
         assert json.loads((workdir / path).read_text())["components"] == []
 
     def test_poll_completes_when_marker_exists(self, workdir):
-        assert check_id("resolve", "RHAISTRAT-9001") == "pending"
+        assert check_id("resolve_repositories", "RHAISTRAT-9001") == "pending"
         result = workdir / "artifacts/repo-resolution/RHAISTRAT-9001-result.json"
         result.parent.mkdir(parents=True)
         result.write_text("{}")
-        assert check_id("resolve", "RHAISTRAT-9001") == "pending"  # result alone: agent may still be fixing
+        assert check_id("resolve_repositories", "RHAISTRAT-9001") == "pending"  # result alone: agent may still be fixing
         marker = workdir / "artifacts/repo-resolution/RHAISTRAT-9001-resolve-complete"
         marker.write_text("")
-        assert check_id("resolve", "RHAISTRAT-9001") == "completed"
+        assert check_id("resolve_repositories", "RHAISTRAT-9001") == "completed"
 
 
 class TestDecomposeVars:
@@ -229,10 +305,8 @@ class TestCheckEpics:
 
     @pytest.fixture
     def env(self, workdir):
-        sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
-        from test_resolution_lookup import _snapshot
-        from test_resolution_verify import DASHBOARD_DOC, DASHBOARD_TEXT
-        manifest, root = _snapshot(workdir / "src")
+        from resolution_fixtures import DASHBOARD_DOC, DASHBOARD_TEXT, snapshot
+        manifest, root = snapshot(workdir / "src")
         (root / "architecture" / DASHBOARD_DOC).write_text(DASHBOARD_TEXT)
         res = workdir / "artifacts/repo-resolution"
         res.mkdir(parents=True)
