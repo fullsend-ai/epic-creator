@@ -157,13 +157,20 @@ class TestPublication:
 
     def test_custom_artifacts_dir_checks_the_submitted_epics(self, env):
         """A --artifacts-dir run validates the epics it submits, not the
-        ones sitting in the default artifacts/ directory."""
+        ones sitting in the default artifacts/ directory — and reads its
+        results from the custom tree, not from whatever same-named files
+        sit in the default one."""
         import shutil
         custom = env / "run-artifacts"
         (custom / "epic-tasks").mkdir(parents=True)
         for num in (1, 2):
             shutil.copy(env / f"artifacts/epic-tasks/RHAISTRAT-9001-E{num:03d}.md",
                         custom / "epic-tasks")
+        # The custom tree is self-contained: results and requests come
+        # along with the epics.
+        (custom / "repo-resolution").mkdir()
+        for f in (env / "artifacts/repo-resolution").iterdir():
+            shutil.copy(f, custom / "repo-resolution")
         # A broken epic in the default dir must not block the custom run...
         bad = env / "artifacts/epic-tasks/RHAISTRAT-9001-E003.md"
         bad.write_text("---\n" + yaml.safe_dump({
@@ -333,13 +340,12 @@ class TestJiraWrites:
         with patch.object(submit, "_get_existing_attachments",
                           return_value=existing) as attachments, \
                 patch.object(submit, "api_call_with_retry"), \
-                patch.object(submit, "api_call") as delete, \
+                patch.object(submit, "delete_attachment") as delete, \
                 patch.object(submit, "get_comments", return_value=[]), \
                 patch.object(submit, "add_comment"):
             submit._publish_repository_info(
                 "s", "u", "t", [plan[1]], {"RHAISTRAT-9001-E002": "RHAI-2"})
-        delete.assert_called_once_with(
-            "s", "/attachment/att-9", "u", "t", method="DELETE")
+        delete.assert_called_once_with("s", "u", "t", "att-9")
         assert attachments.call_count == 1
 
     def test_delete_comment_treats_404_as_already_removed(self):

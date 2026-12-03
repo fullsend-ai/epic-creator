@@ -47,9 +47,9 @@ from jira_utils import (
     has_existing_epics,
     add_attachment,
     add_comment,
+    delete_attachment,
     delete_comment,
     adf_to_markdown,
-    api_call,
     api_call_with_retry,
     create_issue,
     create_issue_link,
@@ -271,6 +271,7 @@ def _build_plan(epics, valid_components):
             "path": path,
             "body": body,
             "jira_key": jira_key,
+            "repository_resolution": data.get("repository_resolution"),
         })
 
     return plan
@@ -554,8 +555,7 @@ def _replace_attachment(server, user, token, jira_key, filename, content,
     to indicate what happened (skipped only on empty content).
     """
     if filename in existing:
-        api_call(server, f"/attachment/{existing[filename]}",
-                 user, token, method="DELETE")
+        delete_attachment(server, user, token, existing[filename])
     add_attachment(server, user, token, jira_key, filename, content)
     return "replaced" if filename in existing else "attached"
 
@@ -604,6 +604,7 @@ def _check_repository_field(server, user, token, field_id):
     def _createmeta_entries(path):
         """Yield collection entries from a paginated createmeta endpoint."""
         start = 0
+        pages = 0
         while True:
             # Retry like every other Jira read: a transient 429/503 during
             # the pre-write check must not fail the submission.
@@ -624,6 +625,13 @@ def _check_repository_field(server, user, token, field_id):
             if not entries or page.get("isLast") or \
                     (total is not None and start >= total):
                 return
+            # A deployment whose pages never signal an end (no isLast, no
+            # total) must not loop forever.
+            pages += 1
+            if pages > 50:
+                raise JiraReadError(
+                    f"Jira metadata for {path} did not paginate to an end "
+                    f"after {pages} pages.")
 
     epic = None
     for entry in _createmeta_entries(
@@ -655,14 +663,21 @@ def _attach_repositories(strat_id, epics, plan, artifacts_dir="artifacts"):
     """
     from repository_resolution import (ResolutionError, SourceError,
                                        check_epics, publication)
+    import repository_resolution
     try:
         problems = check_epics(
-            strat_id, epic_dir=os.path.join(artifacts_dir, "epic-tasks"))
+            strat_id, epic_dir=os.path.join(artifacts_dir, "epic-tasks"),
+            artifacts_dir=artifacts_dir)
         if problems:
             return "; ".join(problems)
         by_path = {path: data for path, data, _ in epics}
+        # One manifest read for every epic in the strategy.
+        manifest_root = repository_resolution.read_manifest(
+            repository_resolution.MANIFEST_PATH)
         for entry in plan:
-            entry["repository"] = publication(by_path[entry["path"]])
+            entry["repository"] = publication(by_path[entry["path"]],
+                                              manifest_root=manifest_root,
+                                              artifacts_dir=artifacts_dir)
     except (ResolutionError, SourceError, ValueError) as e:
         # These are this pipeline's own controlled failures (bad config,
         # unreadable result); their text is authored here and actionable,
@@ -737,8 +752,8 @@ def _publish_repository_info(server, user, token, plan, id_to_jira_key):
                     existing = _get_existing_attachments(server, user, token,
                                                          jira_key)
                     if filename in existing:
-                        api_call(server, f"/attachment/{existing[filename]}",
-                                 user, token, method="DELETE")
+                        delete_attachment(server, user, token,
+                                          existing[filename])
                         print(f"  Removed stale {filename} on {jira_key}")
                 # Only a pre-existing epic can already carry the warning —
                 # a fresh one gets its comment without the lookup round trip.
@@ -759,11 +774,20 @@ def _publish_repository_info(server, user, token, plan, id_to_jira_key):
 
 
 def _submit_strategy(server, user, token, strat_id, plan, dry_run,
-                     artifacts_dir="artifacts"):
+                     artifacts_dir="artifacts", repo_mode=False):
     """Execute all submission phases for one strategy.
 
     Returns (created_count, error_count).
     """
+    if not repo_mode and any(e.get("repository_resolution") for e in plan):
+        # Not an error — flag-off is a legitimate configuration — but never
+        # silent: these epics were resolved in a repository-mode run, and
+        # submitting them without the flag publishes no URL, no evidence,
+        # and no unresolved warning.
+        print(f"  WARNING: {strat_id}: epics carry repository assignments, "
+              f"but EPIC_CREATOR_REPOSITORY_MODE is off — no repository "
+              f"URL, evidence, or unresolved warning will be published",
+              file=sys.stderr)
     if dry_run:
         already = [e for e in plan if e["jira_key"]]
         pending = [e for e in plan if not e["jira_key"]]
@@ -964,7 +988,7 @@ def main():
         # Execute submission
         created, errors = _submit_strategy(
             server, user, token, strat_id, plan, args.dry_run,
-            artifacts_dir=args.artifacts_dir)
+            artifacts_dir=args.artifacts_dir, repo_mode=repo_mode)
         total_created += created
         total_errors += errors
 

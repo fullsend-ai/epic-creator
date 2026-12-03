@@ -140,6 +140,8 @@ class TestVerificationGate:
         epics.mkdir(parents=True)
         for name in ("RHAISTRAT-1-E001.md", "RHAISTRAT-1-E001-ai-signals.md",
                      "RHAISTRAT-2-E001.md", "RHAISTRAT-2-E001-ai-signals.md",
+                     "RHAISTRAT-2-BRANCH-A-E002.md",
+                     "RHAISTRAT-2-BRANCH-A-E002-ai-signals.md",
                      "RHAISTRAT-2-decomposition.md"):
             (epics / name).write_text("x")
         reviews = workdir / "artifacts/epic-reviews"
@@ -151,6 +153,8 @@ class TestVerificationGate:
         assert (epics / "RHAISTRAT-1-E001.md").exists()
         assert (epics / "RHAISTRAT-1-E001-ai-signals.md").exists()
         for gone in ("RHAISTRAT-2-E001.md", "RHAISTRAT-2-E001-ai-signals.md",
+                     "RHAISTRAT-2-BRANCH-A-E002.md",
+                     "RHAISTRAT-2-BRANCH-A-E002-ai-signals.md",
                      "RHAISTRAT-2-decomposition.md"):
             assert not (epics / gone).exists()
         assert not (reviews / "RHAISTRAT-2-decomp-review.md").exists()
@@ -528,6 +532,7 @@ class TestHarnessWiring:
         (workdir / "tmp/repo-resolution/sources/manifest.json").write_text(
             json.dumps({"sources": [
                 {"id": "architecture", "role": "architecture",
+                 "snapshot": "architecture",
                  "paths": ["architecture/rhoai-3.6/"]}]}))
         script = os.path.join(self.ROOT, "scripts/fetch-architecture-context.sh")
         env = dict(os.environ, EPIC_CREATOR_REPOSITORY_MODE="true")
@@ -546,6 +551,34 @@ class TestHarnessWiring:
                                 capture_output=True, text=True)
         assert result.returncode == 1
         assert "not loaded" in result.stdout
+
+    def test_flag_off_replaces_a_repository_mode_symlink(self, tmp_path):
+        """A workspace that ran repository mode leaves .context as a
+        symlink to the snapshot; a later flag-off run must clone fresh
+        instead of running git against a directory that is not a repo
+        and reporting success anyway."""
+        import subprocess
+        workdir = tmp_path / "run"
+        (workdir / ".context").mkdir(parents=True)
+        (workdir / ".context/architecture-context").symlink_to(
+            "../tmp/repo-resolution/sources/architecture")
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "curl").write_text(
+            "#!/bin/sh\necho '[{\"name\": \"rhoai-3.6\"}]'")
+        (bin_dir / "git").write_text(
+            "#!/bin/sh\necho \"$*\" >> git.log\nexit 0")
+        for tool in ("curl", "git"):
+            (bin_dir / tool).chmod(0o755)
+        script = os.path.join(self.ROOT, "scripts/fetch-architecture-context.sh")
+        env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}",
+                   EPIC_CREATOR_REPOSITORY_MODE="false")
+        result = subprocess.run(["bash", script], cwd=workdir, env=env,
+                                capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+        log = (workdir / "git.log").read_text()
+        assert "clone" in log, "the symlink must be replaced by a fresh clone"
+        assert not (workdir / ".context/architecture-context").is_symlink()
 
     def test_flag_off_keeps_legacy_dynamic_detection(self):
         """With the flag off, the script keeps main's behavior: detect the

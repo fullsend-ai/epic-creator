@@ -46,12 +46,17 @@ repository yourself. Repository keys come only from verified result files.
    - Write `artifacts/repo-resolution/{ID}-ENNN-request.json` with
      `{"description": "<the work item's scope, in plain words>",
      "components": <the strategy's components>}`, using the epic's own
-     number. Copy `components` exactly from the `components` list in the
+     number. **Branch epics keep their branch infix**: a slice of
+     `{ID}-BRANCH-A-E002` writes
+     `artifacts/repo-resolution/{ID}-BRANCH-A-E002-request.json` — never
+     `{ID}-E002-request.json`, which belongs to the main-plan E002 and
+     would overwrite it. Copy `components` exactly from the `components` list in the
      strategy file's frontmatter (`[]` when it is empty). Never use the
      epic's `component` field or any component you chose yourself.
    - Read `SKILL_DIR/SKILL.md` and follow it with that request,
      `MANIFEST`, and result path
-     `artifacts/repo-resolution/{ID}-ENNN-result.json`.
+     `artifacts/repo-resolution/{ID}-ENNN-result.json` (same rule for
+     branch epics: `{ID}-BRANCH-<X>-ENNN-result.json`).
    - The slice result must pass `SKILL_DIR/scripts/verify.py`. If verify
      exits 2, stop and report the error.
    If the strategy is unresolved, it is still split into work items; do

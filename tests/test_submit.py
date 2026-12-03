@@ -535,15 +535,14 @@ class TestAttachFrontmatter:
         id_to_jira_key = {"RHAISTRAT-9999-E001": "RHAI-100"}
 
         with patch("submit.add_attachment") as mock_attach, \
-             patch("submit.api_call") as mock_api, \
+             patch("submit.delete_attachment") as mock_delete, \
              patch("submit._get_existing_attachments",
                    return_value={"RHAI-100-frontmatter.yaml": "att-99"}):
             errors = _attach_frontmatter("s", "u", "t", plan, id_to_jira_key)
 
         assert errors == 0
         # Old attachment deleted, new one uploaded
-        mock_api.assert_called_once_with(
-            "s", "/attachment/att-99", "u", "t", method="DELETE")
+        mock_delete.assert_called_once_with("s", "u", "t", "att-99")
         assert mock_attach.call_count == 1
 
     def test_skips_epics_not_in_jira(self, tmp_dir):

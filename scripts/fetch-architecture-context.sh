@@ -17,13 +17,15 @@ if [ "${EPIC_CREATOR_REPOSITORY_MODE:-}" = "true" ]; then
   # starts; a missing snapshot here means repository mode was run without
   # its loader, which is a hard error, not a reason to fall back.
   MANIFEST="tmp/repo-resolution/sources/manifest.json"
-  SNAPSHOT="tmp/repo-resolution/sources/architecture"
-  if [ ! -f "$MANIFEST" ] || [ ! -d "$SNAPSHOT" ]; then
+  if [ ! -f "$MANIFEST" ]; then
     echo "Repository mode is on but the resolver sources are not loaded"
-    echo "($MANIFEST or $SNAPSHOT missing). Run the fullsend pre-script"
-    echo "(or scripts/repository_resolution.py load) before bootstrap."
+    echo "($MANIFEST missing). Run the fullsend pre-script (or"
+    echo "scripts/repository_resolution.py load) before bootstrap."
     exit 1
   fi
+  # Version and snapshot directory both come from the manifest — the
+  # source's id names its snapshot directory, so nothing is hardcoded
+  # here that the loader did not already decide.
   ARCHITECTURE_VERSION=$(python3 -c "
 import json, sys
 manifest = json.load(open('$MANIFEST'))
@@ -36,8 +38,17 @@ for path in source.get('paths', []):
         print(parts[1].rstrip('/'))
         sys.exit(0)
 sys.exit('architecture source declares no rhoai-* version path')") || exit 1
-  if [ -z "$ARCHITECTURE_VERSION" ]; then
-    echo "Could not determine architecture version from $MANIFEST"
+  SNAPSHOT_DIR="tmp/repo-resolution/sources/$(python3 -c "
+import json, sys
+manifest = json.load(open('$MANIFEST'))
+source = next((s for s in manifest['sources'] if s['role'] == 'architecture'), None)
+if source is None:
+    sys.exit('manifest declares no architecture source')
+print(source['snapshot'])")" || exit 1
+  if [ -z "$ARCHITECTURE_VERSION" ] || [ -z "$SNAPSHOT_DIR" ] || \
+      [ ! -d "$SNAPSHOT_DIR" ]; then
+    echo "Could not determine architecture snapshot from $MANIFEST"
+    echo "(version '$ARCHITECTURE_VERSION', directory '$SNAPSHOT_DIR')"
     exit 1
   fi
   # The snapshot holds the declared paths as plain files (including
@@ -47,7 +58,7 @@ sys.exit('architecture source declares no rhoai-* version path')") || exit 1
     rm -rf "$CONTEXT_DIR"
   fi
   mkdir -p .context
-  ln -s "../tmp/repo-resolution/sources/architecture" "$CONTEXT_DIR"
+  ln -s "../$SNAPSHOT_DIR" "$CONTEXT_DIR"
   echo "Architecture context ready (resolver snapshot at commit recorded in $MANIFEST):"
   echo "  $CONTEXT_DIR/architecture/$ARCHITECTURE_VERSION"
   exit 0
@@ -64,7 +75,14 @@ fi
 
 ARCHITECTURE_VERSION="$LATEST"
 
-if [ -d "$CONTEXT_DIR" ] || [ -L "$CONTEXT_DIR" ]; then
+# A symlink left by a previous repository-mode run is not a git checkout:
+# remove it so this path clones fresh instead of failing its git commands
+# on the snapshot and reporting success anyway.
+if [ -L "$CONTEXT_DIR" ]; then
+  rm "$CONTEXT_DIR"
+fi
+
+if [ -d "$CONTEXT_DIR" ]; then
   git -C "$CONTEXT_DIR" sparse-checkout set "architecture/$ARCHITECTURE_VERSION"
   git -C "$CONTEXT_DIR" pull --quiet
 else

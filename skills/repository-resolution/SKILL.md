@@ -252,12 +252,14 @@ After verify.py exits 0, if your caller gave you `$COMPLETE_MARKER`,
 create it as your final action:
 
 ```bash
-touch "$COMPLETE_MARKER"
+python3 scripts/state.py init "$COMPLETE_MARKER"
 ```
 
-Never create the marker before verification passes — the pipeline uses it
-to know you are done and will advance past you the moment it exists. If
-your caller did not provide `$COMPLETE_MARKER`, skip this step.
+(the state utility creates the empty marker file — no raw shell commands,
+per this repository's CLAUDE.md). Never create the marker before
+verification passes — the pipeline uses it to know you are done and will
+advance past you the moment it exists. If your caller did not provide
+`$COMPLETE_MARKER`, skip this step.
 
 Do not weaken the result to make it pass.
 

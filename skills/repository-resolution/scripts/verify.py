@@ -180,8 +180,13 @@ def verify(manifest, root, request, result):
     return errors
 
 
-def _load_result(path):
-    """Read a result file, raising ValueError with a clean message."""
+def load_result(path):
+    """Read a result file, raising ValueError with a clean message.
+
+    Public so consumers (repository_resolution.py) read results through
+    the same contract: an unreadable result is an invalid result, never
+    a crash or a configuration failure.
+    """
     try:
         return json.loads(Path(path).read_text())
     except (OSError, ValueError) as e:
@@ -199,7 +204,7 @@ def main(argv=None):
         manifest, root = read_manifest(args.manifest)
         request = read_request(args.request)
         try:
-            result = _load_result(args.result)
+            result = load_result(args.result)
             errors = verify(manifest, root, request, result)
         except ValueError as e:
             result, errors = None, [f"result: {e}"]

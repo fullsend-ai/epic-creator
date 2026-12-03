@@ -385,10 +385,13 @@ def get_comments(server, user, token, issue_key):
 
 
 def add_comment(server, user, token, issue_key, body_adf):
-    """POST a comment with ADF body."""
+    """POST a comment with ADF body. Not retried on ambiguous failures
+    (503 after the server persisted the comment would duplicate it) —
+    the same reason create_issue passes retry_ambiguous=False."""
     path = f"/issue/{issue_key}/comment"
     return api_call_with_retry(server, path, user, token,
-                               body={"body": body_adf})
+                               body={"body": body_adf},
+                               retry_ambiguous=False)
 
 
 def delete_comment(server, user, token, issue_key, comment_id):
@@ -398,6 +401,18 @@ def delete_comment(server, user, token, issue_key, comment_id):
     path = f"/issue/{issue_key}/comment/{comment_id}"
     try:
         api_call_with_retry(server, path, user, token, method="DELETE")
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+
+
+def delete_attachment(server, user, token, attachment_id):
+    """DELETE an attachment by id, with the same semantics as
+    delete_comment: retried on transient errors, 404 (already gone) is a
+    no-op, every other failure propagates."""
+    try:
+        api_call_with_retry(server, f"/attachment/{attachment_id}",
+                            user, token, method="DELETE")
     except urllib.error.HTTPError as e:
         if e.code != 404:
             raise

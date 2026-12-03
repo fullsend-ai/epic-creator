@@ -1,10 +1,12 @@
 """Repository-resolution path constants (ADR-0176).
 
 The single definition of where epic-creator keeps the loaded resolver
-sources and its resolution artifacts. scripts/pipeline_state.py and
-scripts/repository_resolution.py both import from here, so moving either
-location is one edit, not three. Kept in its own module so importing the
-constants does not pull in the resolver stack.
+sources and its resolution artifacts for Python code: pipeline_state.py,
+repository_resolution.py, check_decompose_progress.py, and
+artifact_utils.py all import from here, so moving either location is one
+edit. Shell scripts keep their own literals (they cannot import Python);
+their paths are covered by tests that run them. Kept in its own module
+so importing the constants does not pull in the resolver stack.
 """
 
 SOURCES_DIR = "tmp/repo-resolution/sources"

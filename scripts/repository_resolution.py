@@ -38,6 +38,7 @@ import sources  # noqa: E402
 import verify as skill_verify  # noqa: E402
 from artifact_utils import read_frontmatter  # noqa: E402
 from lookup import ResolutionError, read_request, resolve_details  # noqa: E402
+from verify import load_result as _read_result  # noqa: E402
 from repository_paths import MANIFEST_PATH, RESOLUTION_DIR, SOURCES_DIR  # noqa: E402,F401
 from sources import (  # noqa: E402,F401
     SourceConfigError,
@@ -180,14 +181,18 @@ def prepare_request(strat_id):
     return request_path(strat_id)
 
 
-def _read_result(path):
-    """Read a result file, raising ValueError with a clean message —
-    the same contract as the skill's verify.py, so an unreadable result
-    is an invalid result (exit 1), never a crash or a config failure."""
+def _load_request(path):
+    """Read a request file as (request, error).
+
+    A missing or malformed request is a per-strategy artifact problem —
+    the agent wrote it — so it is an invalid result (retry the strategy),
+    never a configuration failure (stop the run). read_request raises
+    ResolutionError for exactly this class of problem.
+    """
     try:
-        return json.loads(Path(path).read_text())
-    except (OSError, ValueError) as e:
-        raise ValueError(f"cannot read {path}: {e}") from e
+        return read_request(path), None
+    except ResolutionError as e:
+        return None, str(e)
 
 
 def verify_strategy(strat_id, manifest_path=None):
@@ -198,10 +203,11 @@ def verify_strategy(strat_id, manifest_path=None):
     starts clean. Configuration/source failures raise.
     """
     manifest, root = read_manifest(manifest_path or MANIFEST_PATH)
-    request = read_request(request_path(strat_id))
+    request, request_error = _load_request(request_path(strat_id))
     try:
         result = _read_result(result_path(strat_id))
-        errors = skill_verify.verify(manifest, root, request, result)
+        errors = ([f"request: {request_error}"] if request_error
+                  else skill_verify.verify(manifest, root, request, result))
     except ValueError as e:
         result, errors = None, [f"result: {e}"]
 
@@ -256,7 +262,21 @@ def epic_artifact_files(strat_id, epic_dir="artifacts/epic-tasks"):
     return sorted(set(epic_files(strat_id, epic_dir)) | set(sidecars))
 
 
-def check_epics(strat_id, manifest_path=None, epic_dir="artifacts/epic-tasks"):
+def _resolve_artifact_path(res_path, artifacts_dir="artifacts"):
+    """Map a frontmatter result path to the tree being submitted.
+
+    Frontmatter records run-relative paths (`artifacts/repo-resolution/...`);
+    a --artifacts-dir run keeps the same tree shape under its own root,
+    so the `artifacts/` prefix is rewritten to that root. Without this,
+    a custom-dir run would validate its epics against whatever happens
+    to sit in the default directory.
+    """
+    return res_path.replace(f"{RESOLUTION_DIR}/",
+                            f"{artifacts_dir}/repo-resolution/", 1)
+
+
+def check_epics(strat_id, manifest_path=None, epic_dir="artifacts/epic-tasks",
+                artifacts_dir="artifacts"):
     """Check every epic's repository assignment against verified results.
 
     Returns a list of errors (empty when every epic is consistent):
@@ -264,9 +284,10 @@ def check_epics(strat_id, manifest_path=None, epic_dir="artifacts/epic-tasks"):
     - that result (with its request) passes the skill's verification;
     - a resolved epic's repository_key is one of that result's repositories;
     - an unresolved epic (repository_key null) points at an unresolved result.
-    Configuration/source failures raise. `epic_dir` is where the caller
-    loaded the epics from (submit.py's --artifacts-dir), so validation
-    always checks the files being submitted.
+    Configuration/source failures raise. `epic_dir` and `artifacts_dir`
+    are where the caller loaded the epics and results from (submit.py's
+    --artifacts-dir), so validation always checks the files being
+    submitted.
     """
     manifest, root = read_manifest(manifest_path or MANIFEST_PATH)
     checked = {}
@@ -295,11 +316,14 @@ def check_epics(strat_id, manifest_path=None, epic_dir="artifacts/epic-tasks"):
                           "of it)")
             continue
         if res_path not in checked:
-            req_path = res_path[:-len("-result.json")] + "-request.json"
+            res_file = _resolve_artifact_path(res_path, artifacts_dir)
+            req_file = res_file[:-len("-result.json")] + "-request.json"
             try:
-                result = _read_result(res_path)
-                request = read_request(req_path)
-                result_errors = skill_verify.verify(manifest, root, request, result)
+                result = _read_result(res_file)
+                request, request_error = _load_request(req_file)
+                result_errors = ([f"request: {request_error}"] if request_error
+                                 else skill_verify.verify(manifest, root,
+                                                          request, result))
             except ValueError as e:
                 result, result_errors = None, [str(e)]
             checked[res_path] = (result, result_errors)
@@ -356,7 +380,8 @@ def _jira_field_id(config_path=None):
     return field_id
 
 
-def publication(frontmatter, manifest_path=None):
+def publication(frontmatter, manifest_path=None, manifest_root=None,
+                artifacts_dir="artifacts"):
     """What to publish for one epic in repository mode.
 
     Built only from the verified result file the epic names — never from
@@ -368,12 +393,14 @@ def publication(frontmatter, manifest_path=None):
       comment_md: warning comment (unresolved only)
     Raises ValueError when the epic has no usable result; callers run
     check_epics first, so this should not happen on a verified run.
+    `manifest_root` optionally carries a pre-read (manifest, root) pair,
+    so a caller publishing many epics reads the manifest once.
     """
-    manifest, root = read_manifest(manifest_path or MANIFEST_PATH)
+    manifest, root = manifest_root or read_manifest(manifest_path or MANIFEST_PATH)
     res_path = frontmatter.get("repository_resolution")
     if not res_path:
         raise ValueError(f"{frontmatter.get('epic_id')}: no repository_resolution")
-    result = json.loads(Path(res_path).read_text())
+    result = _read_result(_resolve_artifact_path(res_path, artifacts_dir))
     field_id = _jira_field_id()
     epic_id = frontmatter.get("epic_id")
 
@@ -424,57 +451,63 @@ def publication(frontmatter, manifest_path=None):
             "evidence_md": None, "comment_md": md}
 
 
+def cmd_flag(args):
+    print("on" if repository_mode() else "off")
+
+
+def cmd_load(args):
+    print(load_sources())
+
+
+def cmd_prepare(args):
+    if len(args) != 1:
+        print(__doc__, file=sys.stderr)
+        return 1
+    print(prepare_request(args[0]))
+
+
+def cmd_verify(args):
+    if not args:
+        print(__doc__, file=sys.stderr)
+        return 1
+    failed = 0
+    for strat_id in args:
+        record = verify_strategy(strat_id)
+        state = "verified" if record["verified"] else "INVALID"
+        print(f"{strat_id}: {state} ({record['result_status']})")
+        for error in record["errors"]:
+            print(f"  - {error}", file=sys.stderr)
+        failed += not record["verified"]
+    return 1 if failed else 0
+
+
+def cmd_check_epics(args):
+    if len(args) != 1:
+        print(__doc__, file=sys.stderr)
+        return 1
+    errors = check_epics(args[0])
+    for error in errors:
+        print(f"  - {error}", file=sys.stderr)
+    print(f"{args[0]}: {'OK' if not errors else f'{len(errors)} problem(s)'}")
+    return 1 if errors else 0
+
+
+COMMANDS = {"flag": cmd_flag, "load": cmd_load, "prepare": cmd_prepare,
+            "verify": cmd_verify, "check-epics": cmd_check_epics}
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if not argv:
         print(__doc__, file=sys.stderr)
         return 1
     command, args = argv[0], argv[1:]
-
-    def _flag():
-        print("on" if repository_mode() else "off")
-
-    def _load():
-        print(load_sources())
-
-    def _prepare():
-        if len(args) != 1:
-            print(__doc__, file=sys.stderr)
-            return 1
-        print(prepare_request(args[0]))
-
-    def _verify():
-        if not args:
-            print(__doc__, file=sys.stderr)
-            return 1
-        failed = 0
-        for strat_id in args:
-            record = verify_strategy(strat_id)
-            state = "verified" if record["verified"] else "INVALID"
-            print(f"{strat_id}: {state} ({record['result_status']})")
-            for error in record["errors"]:
-                print(f"  - {error}", file=sys.stderr)
-            failed += not record["verified"]
-        return 1 if failed else 0
-
-    def _check_epics():
-        if len(args) != 1:
-            print(__doc__, file=sys.stderr)
-            return 1
-        errors = check_epics(args[0])
-        for error in errors:
-            print(f"  - {error}", file=sys.stderr)
-        print(f"{args[0]}: {'OK' if not errors else f'{len(errors)} problem(s)'}")
-        return 1 if errors else 0
-
-    commands = {"flag": _flag, "load": _load, "prepare": _prepare,
-                "verify": _verify, "check-epics": _check_epics}
-    handler = commands.get(command)
+    handler = COMMANDS.get(command)
     if handler is None:
         print(__doc__, file=sys.stderr)
         return 1
     try:
-        return handler() or 0
+        return handler(args) or 0
     except (FlagError, SourceError, ResolutionError, ValueError, OSError) as e:
         # Same shape as the skill CLIs: ERROR [<kind>] for classified
         # failures, plain ERROR for the rest.
