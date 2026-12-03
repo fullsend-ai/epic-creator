@@ -3,9 +3,10 @@
 # Read only when EPIC_CREATOR_REPOSITORY_MODE=true. When the flag is unset or false this
 # file is never opened, so a broken file cannot fail a legacy run.
 #
-# Validated against the schema shipped with the resolver skill
-# (skills/repository-resolution/schema/resolver.schema.json) before any
-# source is fetched. Any error here stops the run before resolution starts.
+# Validated before any source is fetched: against the consumer-side schema
+# in config/_schema/resolver.schema.json (this repository's copy of the
+# schema shipped with the resolver skill, extended with the jira section
+# below). Any error here stops the run before resolution starts.
 
 version: 1
 
@@ -22,8 +23,8 @@ sources:
     # tracks the branch head, so upstream fixes to the pinned version's
     # docs are picked up on the next load. Each load records the commit it
     # resolved to in the manifest, so a run's evidence is attributable
-    # either way, and a moved mapping key fails loudly at load instead of
-    # silently mis-resolving.
+    # either way, and a moved mapping key fails loudly at the first Phase 1
+    # lookup that uses it instead of silently mis-resolving.
     ref: main
     paths:
       - architecture/rhoai-3.6/

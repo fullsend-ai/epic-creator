@@ -11,8 +11,9 @@
 #   Repositories absent from that component map are omitted (71 of 119).
 #
 # Hints only: Phase 2 confirms or overrides every hint with architecture
-# evidence. Every key must exist in the pinned component map, or the run
-# stops at load time.
+# evidence. Every key must exist in the pinned component map; a key that
+# does not fails loudly at the first Phase 1 lookup (and again at
+# verification), never silently.
 
 components:
   AI Core Dashboard:

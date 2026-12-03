@@ -85,18 +85,22 @@ def marker_path(strat_id):
     return f"{RESOLUTION_DIR}/{strat_id}-resolve-complete"
 
 
-def load_sources(config=CONFIG_PATH, out=SOURCES_DIR):
+def load_sources(config=None, out=None):
     """Validate the resolver config and snapshot every declared source.
 
     Raises sources.SourceError on any configuration or fetch failure.
+    Paths default at call time (not definition time), so a test or caller
+    rebinding CONFIG_PATH/SOURCES_DIR on this module is honored.
     """
+    config = config or CONFIG_PATH
+    out = out or SOURCES_DIR
     if os.path.exists(out):
         shutil.rmtree(out)
     sources.load(config, out, repo_root=str(ROOT))
     return f"{out}/manifest.json"
 
 
-def ensure_sources(config=CONFIG_PATH, out=SOURCES_DIR):
+def ensure_sources(config=None, out=None):
     """Reuse sources already loaded for this configuration, else load them.
 
     The fullsend pre-script loads sources on the host (the sandbox has no
@@ -106,6 +110,8 @@ def ensure_sources(config=CONFIG_PATH, out=SOURCES_DIR):
     tracks this repository's HEAD, which can advance between runs in the
     same workspace).
     """
+    config = config or CONFIG_PATH
+    out = out or SOURCES_DIR
     manifest_path = f"{out}/manifest.json"
     if os.path.exists(manifest_path):
         manifest, root = read_manifest(manifest_path)
@@ -224,6 +230,17 @@ def epic_files(strat_id, epic_dir="artifacts/epic-tasks"):
     paths = glob.glob(f"{epic_dir}/{strat_id}-E[0-9][0-9][0-9].md") + \
         glob.glob(f"{epic_dir}/{strat_id}-BRANCH-*-E[0-9][0-9][0-9].md")
     return sorted(paths)
+
+
+def epic_artifact_files(strat_id, epic_dir="artifacts/epic-tasks"):
+    """Every per-epic file a decomposition of this strategy wrote: the epic
+    files plus their ai-signals sidecars. Cleanup removes all of them —
+    a leftover sidecar matches _scan_epics' glob and surfaces as a
+    spurious warning on the next submission."""
+    sidecars = glob.glob(
+        f"{epic_dir}/{strat_id}-E[0-9][0-9][0-9]-ai-signals.md") + \
+        glob.glob(f"{epic_dir}/{strat_id}-BRANCH-*-E[0-9][0-9][0-9]-ai-signals.md")
+    return sorted(set(epic_files(strat_id, epic_dir)) | set(sidecars))
 
 
 def check_epics(strat_id, manifest_path=None, epic_dir="artifacts/epic-tasks"):

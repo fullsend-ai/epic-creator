@@ -257,7 +257,7 @@ def _verify_resolutions(dry_run):
     if dry_run:
         return f"verify {len(ids)} resolutions"
     from repository_resolution import (ResolutionError, SourceError,
-                                       epic_files, verify_strategy)
+                                       epic_artifact_files, verify_strategy)
     try:
         records = [verify_strategy(strat_id) for strat_id in ids]
     except (SourceError, ResolutionError, OSError, ValueError) as e:
@@ -285,7 +285,7 @@ def _verify_resolutions(dry_run):
             stale_files = [
                 f"artifacts/epic-tasks/{strat_id}-decomposition.md",
                 f"artifacts/epic-reviews/{strat_id}-decomp-review.md",
-                *epic_files(strat_id),
+                *epic_artifact_files(strat_id),
             ]
             for stale in stale_files:
                 if os.path.exists(stale):

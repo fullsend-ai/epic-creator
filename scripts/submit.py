@@ -47,6 +47,7 @@ from jira_utils import (
     has_existing_epics,
     add_attachment,
     add_comment,
+    delete_comment,
     adf_to_markdown,
     api_call,
     api_call_with_retry,
@@ -652,7 +653,8 @@ def _attach_repositories(strat_id, epics, plan, artifacts_dir="artifacts"):
     validated from the directory they were scanned from, so a custom
     --artifacts-dir is checked consistently with what is submitted.
     """
-    from repository_resolution import check_epics, publication
+    from repository_resolution import (ResolutionError, SourceError,
+                                       check_epics, publication)
     try:
         problems = check_epics(
             strat_id, epic_dir=os.path.join(artifacts_dir, "epic-tasks"))
@@ -661,6 +663,11 @@ def _attach_repositories(strat_id, epics, plan, artifacts_dir="artifacts"):
         by_path = {path: data for path, data, _ in epics}
         for entry in plan:
             entry["repository"] = publication(by_path[entry["path"]])
+    except (ResolutionError, SourceError, ValueError) as e:
+        # These are this pipeline's own controlled failures (bad config,
+        # unreadable result); their text is authored here and actionable,
+        # so it is reported in full rather than reduced to a class name.
+        return f"repository check failed: {e}"
     except Exception as e:
         return f"repository check failed: {safe_error_message(e)}"
     return None
@@ -702,6 +709,17 @@ def _publish_repository_info(server, user, token, plan, id_to_jira_key):
                                     repo["url"] if repo["status"] ==
                                     "resolved" else None)
             if repo["status"] == "resolved":
+                # An epic that was unresolved last run may still carry the
+                # warning comment; it is stale now that a repository is
+                # published, so it goes.
+                comments = get_comments(server, user, token, jira_key)
+                stale = next((c.get("id") for c in comments
+                              if COMMENT_MARKER in adf_to_markdown(
+                                  c.get("body") or {})), None)
+                if stale is not None:
+                    delete_comment(server, user, token, jira_key, stale)
+                    print(f"  Removed stale unresolved-repository warning "
+                          f"on {jira_key}")
                 filename = f"{jira_key}-repository-evidence.md"
                 existing = _get_existing_attachments(server, user, token, jira_key)
                 action = _replace_attachment(server, user, token, jira_key,

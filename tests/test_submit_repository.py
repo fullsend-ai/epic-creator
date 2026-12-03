@@ -288,6 +288,21 @@ class TestJiraWrites:
         comment.assert_called_once()
         assert comment.call_args.args[3] == "RHAI-2"
 
+    def test_stale_warning_removed_when_epic_becomes_resolved(self, env):
+        """An epic unresolved last run (warning comment) and resolved now
+        gets the stale warning deleted next to its new evidence."""
+        plan = _plan(env)
+        existing = [{"id": "1001",
+                     "body": submit.markdown_to_adf(f"**{COMMENT_MARKER}**")}]
+        with patch.object(submit, "get_comments", return_value=existing), \
+                patch.object(submit, "delete_comment") as delete, \
+                patch.object(submit, "_get_existing_attachments",
+                             return_value={}), \
+                patch.object(submit, "add_attachment"):
+            submit._publish_repository_info(
+                "s", "u", "t", [plan[0]], {"RHAISTRAT-9001-E001": "RHAI-1"})
+        delete.assert_called_once_with("s", "u", "t", "RHAI-1", "1001")
+
     def test_warning_comment_is_not_duplicated_on_rerun(self, env):
         plan = _plan(env)
         existing = [{"body": submit.markdown_to_adf(f"**{COMMENT_MARKER}**")}]

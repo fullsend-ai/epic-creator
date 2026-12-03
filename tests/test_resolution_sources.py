@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for skills/repository-resolution/scripts/sources.py — the source loader."""
 import copy
+import json
 import os
 import subprocess
 import sys
@@ -89,6 +90,23 @@ class TestRealConfig:
     def test_shipped_config_is_valid(self):
         config, _ = sources.read_config(ROOT / "config" / "resolver.yaml")
         assert config["group"] == "rhai"
+
+    def test_consumer_override_is_the_shipped_schema_plus_jira(self):
+        """config/_schema/resolver.schema.json is a hand-maintained copy of
+        the skill's shipped schema, extended with the consumer jira
+        section. This pins the copy to the original: a change to the
+        shipped contract must be carried over deliberately or this fails,
+        so the two cannot drift apart silently."""
+        shipped = json.loads((ROOT / "skills/repository-resolution/schema" /
+                              "resolver.schema.json").read_text())
+        override = json.loads((ROOT / "config/_schema" /
+                               "resolver.schema.json").read_text())
+        jira = override["properties"].pop("jira")
+        for meta in ("$id", "title", "description"):
+            shipped.pop(meta, None)
+            override.pop(meta, None)
+        assert override == shipped
+        assert jira["required"] == ["repository_url_field"]
 
 
 class TestSchemaPriority:

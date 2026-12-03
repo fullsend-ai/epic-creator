@@ -124,6 +124,37 @@ class TestVerificationGate:
         assert (workdir / "tmp/pipeline-active-ids.txt").read_text().split() == \
             ["RHAISTRAT-1", "RHAISTRAT-3"]
 
+    def test_dropped_strategy_loses_epic_and_sidecar_files(self, workdir,
+                                                           monkeypatch):
+        """A rejected resolution removes the strategy's per-epic files,
+        ai-signals sidecars included — a leftover sidecar matches
+        _scan_epics' glob and warns on the next submission."""
+        (workdir / "tmp/pipeline-active-ids.txt").write_text(
+            "RHAISTRAT-1\nRHAISTRAT-2\n")
+        verdicts = {"RHAISTRAT-1": True, "RHAISTRAT-2": False}
+        monkeypatch.setattr(repository_resolution, "verify_strategy",
+                            lambda i: {"strat_id": i, "verified": verdicts[i],
+                                       "errors": [] if verdicts[i]
+                                       else ["bad quote"]})
+        epics = workdir / "artifacts/epic-tasks"
+        epics.mkdir(parents=True)
+        for name in ("RHAISTRAT-1-E001.md", "RHAISTRAT-1-E001-ai-signals.md",
+                     "RHAISTRAT-2-E001.md", "RHAISTRAT-2-E001-ai-signals.md",
+                     "RHAISTRAT-2-decomposition.md"):
+            (epics / name).write_text("x")
+        reviews = workdir / "artifacts/epic-reviews"
+        reviews.mkdir(parents=True)
+        (reviews / "RHAISTRAT-2-decomp-review.md").write_text("x")
+        nxt, summary = advance({"phase": "RESOLVE_REPOSITORIES",
+                                "repository_mode": True})
+        assert "invalid=1" in summary
+        assert (epics / "RHAISTRAT-1-E001.md").exists()
+        assert (epics / "RHAISTRAT-1-E001-ai-signals.md").exists()
+        for gone in ("RHAISTRAT-2-E001.md", "RHAISTRAT-2-E001-ai-signals.md",
+                     "RHAISTRAT-2-decomposition.md"):
+            assert not (epics / gone).exists()
+        assert not (reviews / "RHAISTRAT-2-decomp-review.md").exists()
+
     def test_source_failure_during_verification_stops(self, workdir, monkeypatch):
         (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
 

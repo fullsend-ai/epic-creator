@@ -181,10 +181,11 @@ def verify(manifest, root, request, result):
 
 
 def _load_result(path):
+    """Read a result file, raising ValueError with a clean message."""
     try:
         return json.loads(Path(path).read_text())
     except (OSError, ValueError) as e:
-        return e
+        raise ValueError(f"cannot read {path}: {e}") from e
 
 
 def main(argv=None):
@@ -197,11 +198,11 @@ def main(argv=None):
     try:
         manifest, root = read_manifest(args.manifest)
         request = read_request(args.request)
-        result = _load_result(args.result)
-        if isinstance(result, Exception):
-            errors = [f"result: cannot read {args.result}: {result}"]
-        else:
+        try:
+            result = _load_result(args.result)
             errors = verify(manifest, root, request, result)
+        except ValueError as e:
+            result, errors = None, [f"result: {e}"]
     except (ResolutionError, SourceError) as e:
         print(f"ERROR [{e.kind}]: {e}", file=sys.stderr)
         print("This is a configuration or source failure, not a result problem. "
