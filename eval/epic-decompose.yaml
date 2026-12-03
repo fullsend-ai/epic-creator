@@ -268,7 +268,7 @@ judges:
         dependency against that map, so a duplicated or copy-pasted
         epic_id silently drops a Jira Blocks link that dag_valid — which keys
         nodes by *filename* — cannot see;
-      - sentinels: decompose_complete true (decompose-agent.md) and
+      - sentinels: decompose_complete true (decompose-agent.md, Step 8c) and
         `revised` non-null. The schema writes revised: false when the summary
         is created; REVIEW_DECOMP -> REVISE_DECOMP clears it only for IDs that
         will be revised (every ID except a clean pass: pass true, accept,
@@ -277,11 +277,11 @@ judges:
         revise-phase completion sentinel — so a completed run must leave it set;
       - triage set implies a non-empty triage_rationale and exactly one epic
         (decompose-agent.md, review-agent.md);
-      - body contract per decompose-agent.md: Description / Scope /
+      - body contract per decompose-agent.md Step 8b: Description / Scope /
         Acceptance Criteria / HLR Traceability sections present (matched on
         heading *text*, not level — case-003 uses ### where others use ##), no
         sibling draft-ID references (decompose-agent.md, review-agent.md),
-        and no signals table in the body (decompose-agent.md);
+        and no signals table in the body (decompose-agent.md, Step 6);
       - BRANCH files, only when present (zero exist today, so this cannot
         regress): submit.py drops any branch file lacking `branch` or
         `gated_by` and attaches the rest to the Jira key of the gated_by
@@ -579,7 +579,7 @@ judges:
                   if fb is not None and not isinstance(fb, str):
                       probs.append("%s: gate_failure_impact.fallback_approach"
                                    " not a string" % name)
-          # sibling signal-rationale file (decompose-agent.md)
+          # sibling signal-rationale file (decompose-agent.md, Step 6)
           sig_names = {q.rsplit("/", 1)[-1] for q in files
                        if "epic-tasks/" in q}
           if stem + "-ai-signals.md" not in sig_names:
@@ -984,7 +984,7 @@ judges:
       repo-onboarding -> konflux-onboarding, repo-onboarding -> general,
       license-validation -> general) are DELIBERATELY NOT ENFORCED. Their own
       scope keys off REPO identity ("general implementation of the onboarded
-      component", ":118 Doesn't block other repos") and epic frontmatter carries
+      component", "Doesn't block other repos") and epic frontmatter carries
       no repo field. The only available proxy, `component`, is a Jira component
       from a 93-name production list whose entries span several repos each, so
       the rule is mechanically undecidable from the artifacts: scoping it by
@@ -1259,11 +1259,11 @@ judges:
       strategy names TWO Affected Components (Notebooks, Dashboard), so
       decompose-agent.md's "a single component AND a single team"
       precondition for below-threshold is not met, and its HLR-2 (release note
-      plus cluster-settings documentation) hits the :19 "code implementation +
+      plus cluster-settings documentation) hits the Step 0 "code implementation +
       content authoring + documentation" escape — a 2-epic output there is
       prompt-permitted, so gating on it would have been a misconfigured gate.
       Honest caveat: case-009's HLR-2 is doc caption updates, so it too is
-      weakly contestable under :19 until skill owners qualify that clause.
+      weakly contestable under the same Step 0 escape until skill owners qualify that clause.
     check: |
       import re, yaml
 
