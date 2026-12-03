@@ -80,8 +80,9 @@ We deliberately stay out of the way in these cases:
 - **It's below the threshold.** Small strategies (S-sized, one component, one
   team, and at least two-thirds of the scope rated **High** for AI
   implementability) collapse to a single epic instead of a DAG, unless open
-  questions could change which epics exist, or the work spans distinct
-  sub-systems (say, a backend API and a UI).
+  questions could change which epics exist or what they do, or the work spans
+  distinct work streams (say, a backend API and a UI, or code plus substantive
+  new content such as tutorials).
 - **It's documentation only.** If every affected component is "no code changes" or
   "reference only," you get one docs-authoring epic.
 - **A component is passive.** A component that only needs to keep working (no code
