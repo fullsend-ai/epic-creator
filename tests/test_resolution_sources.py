@@ -110,6 +110,31 @@ class TestSchemaPriority:
         assert chosen.name == "resolver.schema.json"
         assert "skills" in str(chosen) and "schema" in str(chosen)
 
+    def test_malformed_schema_override_is_a_config_error(self, tmp_path):
+        """A broken override schema is a classified configuration failure,
+        not a SchemaError crash."""
+        bad = tmp_path / "schema.json"
+        bad.write_text('{"type": "not-a-type"}')
+        with pytest.raises(SourceConfigError, match="not a valid JSON Schema"):
+            sources.validate_config({"version": 1}, bad)
+
+    def test_permissive_schema_override_still_enforces_the_floor(self, tmp_path):
+        """An override that enforces nothing (even `{}`) cannot let a
+        config through that the loader's own rules would crash on."""
+        permissive = tmp_path / "schema.json"
+        permissive.write_text("{}")
+        with pytest.raises(SourceConfigError, match="missing"):
+            sources.validate_config({"group": "x"}, permissive)
+        with pytest.raises(SourceConfigError, match="must be a mapping"):
+            sources.validate_config(["not", "a", "config"], permissive)
+        with pytest.raises(SourceConfigError, match="list of source"):
+            sources.validate_config({"version": 1, "group": "g",
+                                     "sources": "nope",
+                                     "repository_data": {}}, permissive)
+        with pytest.raises(SourceConfigError, match="repository_data"):
+            sources.validate_config({"version": 1, "group": "g", "sources": [],
+                                     "repository_data": "nope"}, permissive)
+
 
 class TestValidation:
     def _invalid(self, config, match):

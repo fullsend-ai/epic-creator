@@ -177,11 +177,22 @@ class TestVerifyCLI:
 
     def test_invalid_result_exits_one_and_moves_it_aside(self, env, capsys):
         self._pair(env, "RHAISTRAT-9001", self._resolved(quote="invented text"))
+        # A marker left behind would keep the retry cycle from re-preparing
+        # and re-dispatching this strategy (qodo: "Rejected resolutions
+        # cannot retry").
+        (env / "RHAISTRAT-9001-resolve-complete").write_text("")
         code = repository_resolution.main(["verify", "RHAISTRAT-9001"])
         assert code == 1
         assert "RHAISTRAT-9001: INVALID" in capsys.readouterr().out
         assert not (env / "RHAISTRAT-9001-result.json").exists()
         assert (env / "RHAISTRAT-9001-result.invalid.json").exists()
+        assert not (env / "RHAISTRAT-9001-resolve-complete").exists()
+
+    def test_valid_result_keeps_its_marker(self, env):
+        self._pair(env, "RHAISTRAT-9001", self._resolved())
+        (env / "RHAISTRAT-9001-resolve-complete").write_text("")
+        assert repository_resolution.main(["verify", "RHAISTRAT-9001"]) == 0
+        assert (env / "RHAISTRAT-9001-resolve-complete").exists()
 
     def test_failures_accumulate_across_strategies(self, env, capsys):
         self._pair(env, "RHAISTRAT-9001", self._resolved())

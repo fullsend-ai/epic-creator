@@ -194,9 +194,15 @@ def verify_strategy(strat_id, manifest_path=None):
         "sources": [{"id": s["id"], "url": s["url"], "sha": s["sha"]}
                     for s in manifest["sources"]],
     }
-    if errors and os.path.exists(result_path(strat_id)):
-        os.replace(result_path(strat_id),
-                   f"{RESOLUTION_DIR}/{strat_id}-result.invalid.json")
+    if errors:
+        if os.path.exists(result_path(strat_id)):
+            os.replace(result_path(strat_id),
+                       f"{RESOLUTION_DIR}/{strat_id}-result.invalid.json")
+        # The completion marker is stale the moment the result is rejected:
+        # preparation and dispatch are gated on its absence, so leaving it
+        # would keep the retry cycle from re-resolving this strategy.
+        if os.path.exists(marker_path(strat_id)):
+            os.remove(marker_path(strat_id))
     with open(verified_path(strat_id), "w") as f:
         json.dump(record, f, indent=2)
     return record
@@ -366,7 +372,10 @@ def publication(frontmatter, manifest_path=None):
     try:
         details = resolve_details(manifest, root, candidates) if candidates else []
         candidate_lines = [f"- {d['url']} (key `{d['key']}`)" for d in details]
-    except (ValueError, OSError, KeyError):
+    except (ResolutionError, SourceError, ValueError, OSError, KeyError):
+        # The fallback exists so an unresolved epic still gets its warning
+        # comment; lookup failures (ResolutionError/SourceError are plain
+        # Exception subclasses, not ValueError) must not block publication.
         candidate_lines = [f"- `{c}`" for c in candidates]
     md = "\n".join([
         f"**{COMMENT_MARKER}**",

@@ -103,13 +103,38 @@ def validate_config(config, schema_path):
     except (OSError, ValueError) as e:
         raise SourceConfigError(f"cannot read schema {schema_path}: {e}") from e
 
-    validator = jsonschema.Draft202012Validator(schema)
-    errors = sorted(validator.iter_errors(config), key=lambda e: list(e.path))
+    try:
+        validator = jsonschema.Draft202012Validator(schema)
+        errors = sorted(validator.iter_errors(config), key=lambda e: list(e.path))
+    except (jsonschema.SchemaError, jsonschema.exceptions.UnknownType) as e:
+        # A malformed schema (a broken consumer-side override, for example)
+        # is a configuration failure, not a crash. UnknownType (an unknown
+        # "type" keyword) subclasses plain Exception, not SchemaError.
+        raise SourceConfigError(
+            f"schema {schema_path} is not a valid JSON Schema: {e}") from e
     if errors:
         details = "; ".join(
             f"{'/'.join(str(p) for p in e.path) or '<root>'}: {e.message}"
             for e in errors)
         raise SourceConfigError(f"resolver configuration is invalid: {details}")
+
+    # The shipped schema enforces the required keys, but a consumer-side
+    # override may be more permissive (even `{}`); the rules below assume
+    # they are present, so enforce the floor here regardless of schema.
+    if not isinstance(config, dict):
+        raise SourceConfigError(
+            f"resolver configuration must be a mapping, got "
+            f"{type(config).__name__}")
+    missing = [key for key in ("version", "group", "sources", "repository_data")
+               if key not in config]
+    if missing:
+        raise SourceConfigError(
+            f"resolver configuration is missing: {', '.join(missing)}")
+    if not isinstance(config["sources"], list) or not all(
+            isinstance(s, dict) for s in config["sources"]):
+        raise SourceConfigError("sources must be a list of source declarations")
+    if not isinstance(config["repository_data"], dict):
+        raise SourceConfigError("repository_data must be a mapping")
 
     # Rules a JSON Schema cannot express.
     ids = [s["id"] for s in config["sources"]]

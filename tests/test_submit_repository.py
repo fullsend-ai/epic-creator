@@ -103,6 +103,42 @@ class TestPublication:
         problem = submit._attach_repositories("RHAISTRAT-9001", epics, plan)
         assert "'kserve' is not in" in problem
 
+    def test_unresolved_candidate_lookup_failure_still_publishes(self, env):
+        """A candidate whose details cannot be looked up (an entry with no
+        namespace) falls back to the raw key instead of blocking the
+        whole strategy's publication."""
+        path = env / "artifacts/repo-resolution/RHAISTRAT-9001-E002-result.json"
+        result = json.loads(path.read_text())
+        result["candidates"] = ["broken"]
+        path.write_text(json.dumps(result))
+        _, data, _ = submit._scan_epics("artifacts", "RHAISTRAT-9001")[1]
+        published = repository_resolution.publication(data)
+        assert published["status"] == "unresolved"
+        assert "- `broken`" in published["comment_md"]
+
+    def test_preexisting_epics_resync_their_url_field(self, env):
+        """A retry that changes the resolution must not leave the old URL
+        on an already-created epic, nor any URL beside an unresolved
+        warning."""
+        for num in (1, 2):
+            path = env / f"artifacts/epic-tasks/RHAISTRAT-9001-E{num:03d}.md"
+            path.write_text(path.read_text().replace(
+                "parent_strat:", f"jira_key: RHAI-{num}\nparent_strat:"))
+        plan = _plan(env)
+        with patch.object(submit, "api_call_with_retry") as put, \
+                patch.object(submit, "_get_existing_attachments",
+                             return_value={}), \
+                patch.object(submit, "add_attachment"), \
+                patch.object(submit, "get_comments", return_value=[]), \
+                patch.object(submit, "add_comment"):
+            assert submit._publish_repository_info(
+                "s", "u", "t", plan,
+                {"RHAISTRAT-9001-E001": "RHAI-1",
+                 "RHAISTRAT-9001-E002": "RHAI-2"}) == 0
+        fields = [call.kwargs["body"]["fields"] for call in put.call_args_list]
+        assert {FIELD: "https://github.com/opendatahub-io/odh-dashboard"} in fields
+        assert {FIELD: None} in fields  # unresolved: the old URL is cleared
+
     def test_config_without_jira_field_blocks_publication(self, env):
         """A consumer configuration that declares no jira section cannot
         publish a URL."""

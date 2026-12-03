@@ -647,11 +647,24 @@ def _attach_repositories(strat_id, epics, plan, artifacts_dir="artifacts"):
     return None
 
 
+def _set_repository_url(server, user, token, issue_key, field_id, url):
+    """Set (or clear, url=None) the repository URL field on an existing epic.
+
+    Idempotent PUT, so a transient failure is safe to retry.
+    """
+    api_call_with_retry(server, f"/issue/{issue_key}", user, token,
+                        body={"fields": {field_id: url}}, method="PUT")
+
+
 def _publish_repository_info(server, user, token, plan, id_to_jira_key):
     """Attach evidence to resolved epics; warn on unresolved ones.
 
     Idempotent: the evidence attachment is replaced, and the warning comment
-    is only added when no earlier one is present. Returns error count.
+    is only added when no earlier one is present. Epics that already existed
+    before this run (jira_key in their frontmatter) also get their URL field
+    re-synced — a retry after a changed resolution must not leave the old
+    URL beside the new evidence, nor any URL beside an unresolved warning.
+    Returns error count.
     """
     from repository_resolution import COMMENT_MARKER
     errors = 0
@@ -661,6 +674,14 @@ def _publish_repository_info(server, user, token, plan, id_to_jira_key):
         if not repo or not jira_key:
             continue
         try:
+            if entry["jira_key"]:
+                # Pre-existing epic: created with the previous resolution's
+                # URL (or none). Freshly created epics already carry the
+                # current value, so they are left alone.
+                _set_repository_url(server, user, token, jira_key,
+                                    repo["field_id"],
+                                    repo["url"] if repo["status"] ==
+                                    "resolved" else None)
             if repo["status"] == "resolved":
                 filename = f"{jira_key}-repository-evidence.md"
                 existing = _get_existing_attachments(server, user, token, jira_key)
