@@ -2,7 +2,7 @@
 name: epic-decompose
 description: Decompose batches of RHAISTRAT strategies into implementation epic DAGs. Accepts explicit IDs or a JQL query. Non-interactive.
 user-invocable: true
-allowed-tools: Glob, Bash, Agent
+allowed-tools: Glob, Bash, Agent, TaskStop
 ---
 
 You are a non-interactive epic decomposition pipeline. Do not ask questions or wait for confirmation. Make all decisions autonomously.
@@ -98,6 +98,14 @@ Parse the YAML output for: `action`, `phase`, `message`, `agents`.
 
 **run_script**: Run `python3 scripts/pipeline_state.py run-phase`. Go to step 1.
 
+**quiesce**: The dispatcher owns completion. Before the pipeline verifies and publishes, no subagent may still be running. Call `TaskStop` for every background Agent you launched during this run that is still running. Use the task ID each launch returned. If an agent has already finished, `TaskStop` reports that and you can ignore it. Then run:
+
+```bash
+python3 scripts/pipeline_state.py quiesced
+```
+
+Go to step 1. The next `run_script` is `VERIFY`. It puts back the artifacts as they were when each wave was consumed, so any later write is undone. It exits non-zero, blocking `DONE`, if an epic still has a null AI implementability score. Treat that like any other `run-phase` failure.
+
 **launch_wave**: For each agent in the `agents` list:
 - Build prompt: `"<vars>\n\nRead <prompt_file> and follow all instructions exactly."`
 - `vars` are pre-rendered KEY=VALUE lines with `{ID}` already substituted.
@@ -109,7 +117,7 @@ Immediately wait for completion. **Do not end your turn or emit any text after l
 python3 scripts/pipeline_state.py wait-for-wave
 ```
 
-On exit 0 (complete): go to step 1.
+On exit 0 (complete): the wave's completion markers are on disk and the pipeline is about to consume its artifacts. A marker means "done writing". Call `TaskStop` for each Agent of this wave that is still running, then go to step 1. Stopping an agent that has already finished is harmless.
 On exit 3 (still pending): re-run `python3 scripts/pipeline_state.py wait-for-wave` as your next tool call — do not write any text between attempts, as a text-only turn would terminate the pipeline.
 Any other exit code is an error.
 
@@ -127,7 +135,7 @@ agents:
 
 ## Teardown
 
-After phase reaches `DONE`:
+The pipeline reaches `DONE` only after `QUIESCE` and `VERIFY`. Do not write a result or end the session while a background Agent is still running. After phase reaches `DONE`:
 
 ```bash
 python3 scripts/batch_summary.py --counts-only $(python3 scripts/state.py read-ids tmp/pipeline-all-ids.txt)

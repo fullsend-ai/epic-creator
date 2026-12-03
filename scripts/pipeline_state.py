@@ -15,9 +15,12 @@ Usage:
     python3 scripts/pipeline_state.py get <key>
     python3 scripts/pipeline_state.py status
     python3 scripts/pipeline_state.py diagnose
+    python3 scripts/pipeline_state.py quiesced
+    python3 scripts/pipeline_state.py verify-final
 """
 
 import argparse
+import filecmp
 import glob
 import os
 import shutil
@@ -34,6 +37,20 @@ from repository_paths import MANIFEST_PATH, marker_path, request_path, result_pa
 STATE_FILE = "tmp/pipeline-state.yaml"
 WAVE_IDS_FILE = "tmp/pipeline-wave-ids.txt"
 DISPATCH_MARKER = "tmp/.dispatch-marker"
+
+# Per-ID copies of each agent phase's artifacts, taken when the pipeline
+# consumes the wave (see _freeze_consumed). VERIFY restores them, so a
+# subagent that keeps writing after its completion marker cannot change
+# what gets published.
+VALIDATED_DIR = "tmp/validated"
+
+# Artifact directory (under artifacts/) each poll phase's agent owns.
+FREEZE_DOMAINS = {
+    "fetch": "strat-tasks",
+    "decompose": "epic-tasks",
+    "review_decomp": "epic-reviews",
+    "revise_decomp": "epic-tasks",
+}
 
 MAX_NEXT_ACTION_ITERATIONS = 50
 
@@ -60,6 +77,7 @@ PHASES = [
     "REVISE_DECOMP",
     "RE_REVIEW_CHECK", "RE_REVIEW", "REVISE_CHECK", "RE_REVISE",
     "BATCH_DONE", "ERROR_COLLECT",
+    "QUIESCE", "VERIFY",
     "REPORT", "DONE",
 ]
 
@@ -149,6 +167,13 @@ PHASE_CONFIG = {
         "command": "python3 scripts/error_collect.py",
     },
 
+    # --- Completion: the dispatcher owns it (quiesce, verify, then exit) ---
+    "QUIESCE": {"type": "quiesce"},
+    "VERIFY": {
+        "type": "script",
+        "command": "python3 scripts/pipeline_state.py verify-final",
+    },
+
     # --- Terminal ---
     "REPORT": {
         "type": "script",
@@ -235,6 +260,114 @@ def _compute_ai_scores(ids_file):
         print(result.stderr, file=sys.stderr)
 
 
+# ---------- Validated-state freeze ----------
+
+
+def _safe_id(strat_id):
+    """Whether an ID can be used as a single path component."""
+    return (bool(strat_id) and strat_id not in (".", "..")
+            and os.path.basename(strat_id) == strat_id)
+
+
+def _domain_files(domain, strat_id):
+    """On-disk artifact files (and symlinks) for one ID in one domain."""
+    if domain == "strat-tasks":
+        pattern = f"{glob.escape(strat_id)}.md"
+    else:
+        pattern = f"{glob.escape(strat_id)}-*"
+    paths = glob.glob(os.path.join("artifacts", domain, pattern))
+    return sorted(p for p in paths if os.path.islink(p) or os.path.isfile(p))
+
+
+def _freeze_consumed(phase):
+    """Snapshot the artifacts of an agent phase the pipeline just consumed.
+
+    Runs after the phase's pipeline-side work (score computation), so the
+    snapshot is the state the next phase reviews and the run publishes.
+    """
+    config = PHASE_CONFIG.get(phase, {})
+    domain = FREEZE_DOMAINS.get(config.get("poll_phase"))
+    if config.get("type") != "agent" or not domain:
+        return
+    for strat_id in _read_ids(config.get("ids_file", "")):
+        if not _safe_id(strat_id):
+            continue
+        dest = os.path.join(VALIDATED_DIR, strat_id, domain)
+        if os.path.isdir(dest):
+            shutil.rmtree(dest)
+        os.makedirs(dest)
+        for path in _domain_files(domain, strat_id):
+            if os.path.isfile(path) and not os.path.islink(path):
+                shutil.copy2(path, os.path.join(dest, os.path.basename(path)))
+
+
+def _restore_validated(ids):
+    """Make on-disk artifacts match the frozen state for each ID.
+
+    Removes files created after the freeze and restores frozen files that
+    were changed or deleted. Domains never frozen for an ID are left alone.
+    Returns a list of human-readable change lines.
+    """
+    changes = []
+    for strat_id in ids:
+        if not _safe_id(strat_id):
+            continue
+        for domain in sorted(set(FREEZE_DOMAINS.values())):
+            frozen_dir = os.path.join(VALIDATED_DIR, strat_id, domain)
+            if not os.path.isdir(frozen_dir):
+                continue
+            frozen = {name: os.path.join(frozen_dir, name)
+                      for name in os.listdir(frozen_dir)}
+            current = {os.path.basename(p): p
+                       for p in _domain_files(domain, strat_id)}
+            for name, path in current.items():
+                if name not in frozen:
+                    os.remove(path)
+                    changes.append(f"removed late write {path}")
+            for name, src in sorted(frozen.items()):
+                dst = os.path.join("artifacts", domain, name)
+                if (name in current and not os.path.islink(dst)
+                        and filecmp.cmp(src, dst, shallow=False)):
+                    continue
+                if os.path.lexists(dst):
+                    os.remove(dst)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copy2(src, dst)
+                changes.append(f"restored validated {dst}")
+    return changes
+
+
+def _unscored_epics(ids):
+    """Epics with a signal block but a null score/class, or no frontmatter.
+
+    Equivalent of the null-score check in check_ai_scores.py (#74).
+    Returns a list of "<path>: <reason>" lines.
+    """
+    from artifact_utils import read_frontmatter
+    problems = []
+    for strat_id in ids:
+        if not _safe_id(strat_id):
+            continue
+        prefix = os.path.join("artifacts", "epic-tasks", glob.escape(strat_id))
+        paths = sorted(glob.glob(f"{prefix}-E[0-9][0-9][0-9].md")
+                       + glob.glob(f"{prefix}-BRANCH-*-E[0-9][0-9][0-9].md"))
+        for path in paths:
+            try:
+                data, _ = read_frontmatter(path)
+            except Exception as exc:
+                problems.append(f"{path}: UNREADABLE ({exc})")
+                continue
+            if not data:
+                problems.append(f"{path}: UNREADABLE (no frontmatter)")
+                continue
+            has_signals = any(isinstance(data.get(k), dict) and data.get(k)
+                              for k in ("ai_signals", "investigation_signals"))
+            if has_signals and (data.get("ai_implementability_score") is None
+                                or data.get("ai_implementability") is None):
+                problems.append(f"{path}: NULL ai_implementability score")
+    return problems
+
+
 # ---------- Transition logic ----------
 
 MAIN_SEQUENCE = ["FETCH", "DECOMPOSE", "REVIEW_DECOMP"]
@@ -298,8 +431,19 @@ def _verify_resolutions(dry_run):
 def advance(state, dry_run=False):
     """Compute and apply the next phase transition.
 
+    Leaving an agent phase freezes that phase's artifacts (see
+    _freeze_consumed) after its pipeline-side work has run.
+
     Returns (next_phase, summary_line).
     """
+    phase = state["phase"]
+    result = _transition(state, dry_run)
+    if not dry_run:
+        _freeze_consumed(phase)
+    return result
+
+
+def _transition(state, dry_run=False):
     phase = state["phase"]
 
     # --- BATCH_START: reset counters, populate active IDs ---
@@ -466,7 +610,15 @@ def advance(state, dry_run=False):
                 return ("ERROR_COLLECT",
                         f"{summary}\nBATCH_DONE → ERROR_COLLECT:"
                         f" errors={len(error_ids)}")
-        return "REPORT", f"{summary}\nBATCH_DONE → REPORT"
+        return "QUIESCE", f"{summary}\nBATCH_DONE → QUIESCE"
+
+    # --- QUIESCE → VERIFY (dispatcher stopped every background agent) ---
+    if phase == "QUIESCE":
+        return "VERIFY", "QUIESCE → VERIFY"
+
+    # --- VERIFY → REPORT (final on-disk state restored and checked) ---
+    if phase == "VERIFY":
+        return "REPORT", "VERIFY → REPORT"
 
     # --- ERROR_COLLECT → BATCH_START ---
     if phase == "ERROR_COLLECT":
@@ -529,6 +681,8 @@ def cmd_init(args):
     # a changed strategy reuse the previous run's request and result.
     for f in glob.glob(marker_path("*")):
         os.remove(f)
+    if os.path.isdir(VALIDATED_DIR):
+        shutil.rmtree(VALIDATED_DIR)
     state = {
         "phase": "INIT",
         "batch": 0,
@@ -654,8 +808,8 @@ def cmd_next_action(args):
             print(summary, file=sys.stderr)
             continue
 
-        # --- Script: check dispatch marker ---
-        if phase_type == "script":
+        # --- Script / quiesce: check dispatch marker ---
+        if phase_type in ("script", "quiesce"):
             if os.path.exists(DISPATCH_MARKER):
                 with open(DISPATCH_MARKER) as f:
                     marker_phase = f.read().strip()
@@ -668,6 +822,12 @@ def cmd_next_action(args):
                     continue
                 else:
                     os.remove(DISPATCH_MARKER)
+            if phase_type == "quiesce":
+                print(yaml.dump(
+                    {"action": "quiesce", "phase": phase,
+                     "message": QUIESCE_MESSAGE},
+                    default_flow_style=False, sort_keys=False), end="")
+                return
             print(yaml.dump(
                 {"action": "run_script", "phase": phase,
                  "message": f"{phase}: run-phase"},
@@ -838,9 +998,9 @@ def cmd_advance(args):
     phase = state["phase"]
     config = PHASE_CONFIG.get(phase, {"type": "noop"})
     phase_type = config.get("type", "noop")
-    if phase_type == "script" and not dry_run:
+    if phase_type in ("script", "quiesce") and not dry_run:
         if not os.path.exists(DISPATCH_MARKER):
-            print(f"advance: script phase {phase} was not dispatched."
+            print(f"advance: {phase_type} phase {phase} was not dispatched."
                   " Run: python3 scripts/pipeline_state.py next-action",
                   file=sys.stderr)
             sys.exit(1)
@@ -863,6 +1023,43 @@ def cmd_advance(args):
         state["phase"] = next_phase
         _save_state(state)
     print(summary)
+
+
+def cmd_quiesced(args):
+    """Dispatcher acknowledgement: no background subagent is still running."""
+    state = _load_state()
+    phase = state["phase"]
+    if PHASE_CONFIG.get(phase, {}).get("type") != "quiesce":
+        print(f"quiesced: phase {phase} is not a quiesce phase."
+              " Run: python3 scripts/pipeline_state.py next-action",
+              file=sys.stderr)
+        sys.exit(1)
+    os.makedirs(os.path.dirname(DISPATCH_MARKER), exist_ok=True)
+    with open(DISPATCH_MARKER, "w") as f:
+        f.write(phase)
+    print(f"[quiesced] {phase}: background agents stopped")
+
+
+def cmd_verify_final(args):
+    """Restore the validated artifacts over late writes, then check scores.
+
+    Runs after QUIESCE and before REPORT/DONE. Exits 1 (blocking DONE) when
+    any epic in the final on-disk state has a null AI implementability score
+    or unreadable frontmatter.
+    """
+    ids = list(dict.fromkeys(_read_ids("tmp/pipeline-all-ids.txt")))
+    changes = _restore_validated(ids)
+    for line in changes:
+        print(f"[verify] {line}", file=sys.stderr)
+    problems = _unscored_epics(ids)
+    if problems:
+        print(f"[verify] FAIL: {len(problems)} epic(s) not publishable:",
+              file=sys.stderr)
+        for line in problems:
+            print(f"  {line}", file=sys.stderr)
+        sys.exit(1)
+    print(f"[verify] {len(ids)} strategies verified,"
+          f" {len(changes)} late write(s) reverted")
 
 
 def cmd_set(args):
@@ -958,7 +1155,15 @@ Resume the dispatch loop:
   3. If action == run_script: python3 scripts/pipeline_state.py run-phase, then go to 1
   4. If action == launch_wave:
      a. For each agent in agents: launch background Agent(prompt=vars + "\\n\\nRead " + prompt_file + " and follow all instructions exactly.", subagent_type if present)
-     b. python3 scripts/pipeline_state.py wait-for-wave (re-run on exit 3), then go to 1"""
+     b. python3 scripts/pipeline_state.py wait-for-wave (re-run on exit 3)
+     c. TaskStop every agent of that wave that is still running, then go to 1
+  5. If action == quiesce: TaskStop every background agent still running, then
+     python3 scripts/pipeline_state.py quiesced, then go to 1"""
+
+QUIESCE_MESSAGE = (
+    "QUIESCE: stop every background agent still running (TaskStop each"
+    " launched agent; one that already finished is fine), then run:"
+    " python3 scripts/pipeline_state.py quiesced")
 
 
 def cmd_dispatch_context(args):
@@ -1004,6 +1209,8 @@ COMMANDS = {
     "get": cmd_get,
     "status": cmd_status,
     "diagnose": cmd_diagnose,
+    "quiesced": cmd_quiesced,
+    "verify-final": cmd_verify_final,
     "dispatch-context": cmd_dispatch_context,
     "post-compact-hook": cmd_post_compact_hook,
 }

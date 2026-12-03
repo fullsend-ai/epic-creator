@@ -155,3 +155,216 @@ class TestReviseWaveUsesReviseIds:
         assert _revise_ids(workdir) == ["RHAISTRAT-2"]
         assert (workdir / "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md").exists()
         assert not (workdir / "artifacts/epic-reviews/RHAISTRAT-2-decomp-review.md").exists()
+
+
+# ---------- Dispatcher-owned completion: quiesce, verify, then exit ----------
+
+SCORED = {"type": "Implementation", "ai_signals": {"change_specificity": 1},
+          "ai_implementability_score": 1, "ai_implementability": "Medium"}
+UNSCORED = {**SCORED, "ai_implementability_score": None,
+            "ai_implementability": None}
+
+
+def _epic(workdir, name):
+    return workdir / "artifacts/epic-tasks" / name
+
+
+def _write_epics(workdir, strat_id, n, fm=SCORED):
+    for i in range(1, n + 1):
+        _write_md(_epic(workdir, f"{strat_id}-E{i:03d}.md"),
+                  {"epic_id": f"{strat_id}-E{i:03d}", **fm})
+
+
+def _decomposed(workdir, strat_id="RHAISTRAT-1", n=3, fm=SCORED):
+    """Decompose output on disk, IDs registered, DECOMPOSE wave consumed."""
+    (workdir / "tmp/pipeline-active-ids.txt").write_text(f"{strat_id}\n")
+    (workdir / "tmp/pipeline-all-ids.txt").write_text(f"{strat_id}\n")
+    _write_md(workdir / f"artifacts/epic-tasks/{strat_id}-decomposition.md",
+              {"parent_strat": strat_id, "epic_count": n,
+               "decompose_complete": True})
+    _write_epics(workdir, strat_id, n, fm)
+    advance({"phase": "DECOMPOSE"})
+
+
+def _verify():
+    from pipeline_state import cmd_verify_final
+    cmd_verify_final([])
+
+
+def _write_state(workdir, phase):
+    (workdir / "tmp/pipeline-state.yaml").write_text(
+        yaml.dump({"phase": phase, "batch": 1, "total_batches": 1,
+                   "batch_size": 25, "retry_cycle": 0, "headless": True}))
+
+
+def _next_action(capsys):
+    from pipeline_state import cmd_next_action
+    capsys.readouterr()
+    cmd_next_action([])
+    return yaml.safe_load(capsys.readouterr().out)
+
+
+@pytest.fixture
+def no_scoring(monkeypatch):
+    """Stub the scoring subprocess (scripts/ is not under the tmp workdir)."""
+    import pipeline_state
+    monkeypatch.setattr(pipeline_state, "_compute_ai_scores", lambda _: None)
+
+
+class TestCompletionPhases:
+    def test_last_batch_goes_to_quiesce_not_report(self, workdir):
+        _setup(workdir, {"RHAISTRAT-1": CLEAN})
+        (workdir / "tmp/pipeline-all-ids.txt").write_text("RHAISTRAT-1\n")
+        nxt, _ = advance({"phase": "BATCH_DONE", "batch": 1,
+                          "total_batches": 1, "retry_cycle": 1})
+        assert nxt == "QUIESCE"
+
+    def test_quiesce_then_verify_then_report(self, workdir):
+        assert advance({"phase": "QUIESCE"})[0] == "VERIFY"
+        assert advance({"phase": "VERIFY"})[0] == "REPORT"
+
+    def test_next_action_blocks_on_quiesce_until_acknowledged(
+            self, workdir, capsys):
+        from pipeline_state import cmd_quiesced
+        _write_state(workdir, "QUIESCE")
+        out = _next_action(capsys)
+        assert out["action"] == "quiesce"
+        assert "TaskStop" in out["message"]
+        # Asking again without the acknowledgement does not advance.
+        assert _next_action(capsys)["action"] == "quiesce"
+        cmd_quiesced([])
+        out = _next_action(capsys)
+        assert out == {"action": "run_script", "phase": "VERIFY",
+                       "message": "VERIFY: run-phase"}
+
+    def test_quiesced_outside_quiesce_phase_fails(self, workdir):
+        from pipeline_state import cmd_quiesced
+        _write_state(workdir, "VERIFY")
+        with pytest.raises(SystemExit) as exc:
+            cmd_quiesced([])
+        assert exc.value.code == 1
+
+    def test_advance_requires_quiesce_acknowledgement(self, workdir):
+        from pipeline_state import cmd_advance
+        _write_state(workdir, "QUIESCE")
+        with pytest.raises(SystemExit):
+            cmd_advance([])
+
+
+class TestFreezeAndVerify:
+    def test_freeze_runs_after_pipeline_scoring(self, workdir, monkeypatch):
+        import pipeline_state
+
+        def score(_ids_file):
+            _write_epics(workdir, "RHAISTRAT-1", 1)
+        monkeypatch.setattr(pipeline_state, "_compute_ai_scores", score)
+        _decomposed(workdir, n=1, fm=UNSCORED)
+        frozen = workdir / "tmp/validated/RHAISTRAT-1/epic-tasks"
+        data, _ = read_frontmatter(str(frozen / "RHAISTRAT-1-E001.md"))
+        assert data["ai_implementability_score"] == 1
+
+    def test_late_writer_after_consumption_is_reverted(
+            self, workdir, no_scoring):
+        """The case-002 signature: deletes, body-only rewrite, null rebuild."""
+        _decomposed(workdir, n=3)
+        validated = {p.name: p.read_bytes()
+                     for p in (workdir / "artifacts/epic-tasks").iterdir()}
+        _epic(workdir, "RHAISTRAT-1-E003.md").unlink()
+        _epic(workdir, "RHAISTRAT-1-E001.md").write_text("body only\n")
+        _write_md(_epic(workdir, "RHAISTRAT-1-E002.md"),
+                  {"epic_id": "RHAISTRAT-1-E002", **UNSCORED})
+        _write_md(_epic(workdir, "RHAISTRAT-1-E004.md"),
+                  {"epic_id": "RHAISTRAT-1-E004", **UNSCORED})
+        _verify()
+        published = {p.name: p.read_bytes()
+                     for p in (workdir / "artifacts/epic-tasks").iterdir()}
+        assert published == validated
+
+    def test_late_symlink_is_replaced_not_followed(self, workdir, no_scoring):
+        _decomposed(workdir, n=1)
+        outside = workdir / "outside.md"
+        outside.write_text("untouched\n")
+        epic = _epic(workdir, "RHAISTRAT-1-E001.md")
+        epic.unlink()
+        epic.symlink_to(outside)
+        _verify()
+        assert not epic.is_symlink()
+        assert read_frontmatter(str(epic))[0]["ai_implementability_score"] == 1
+        assert outside.read_text() == "untouched\n"
+
+    def test_null_score_in_validated_state_blocks_done(
+            self, workdir, no_scoring, capsys):
+        _decomposed(workdir, n=2, fm=UNSCORED)
+        with pytest.raises(SystemExit) as exc:
+            _verify()
+        assert exc.value.code == 1
+        assert "RHAISTRAT-1-E001.md: NULL" in capsys.readouterr().err
+
+    def test_epic_without_frontmatter_blocks_done(self, workdir):
+        (workdir / "tmp/pipeline-all-ids.txt").write_text("RHAISTRAT-1\n")
+        _epic(workdir, "RHAISTRAT-1-E001.md").write_text("body only\n")
+        with pytest.raises(SystemExit):
+            _verify()
+
+    def test_branch_epics_are_checked(self, workdir):
+        (workdir / "tmp/pipeline-all-ids.txt").write_text("RHAISTRAT-1\n")
+        _write_md(_epic(workdir, "RHAISTRAT-1-BRANCH-A-E003.md"), UNSCORED)
+        with pytest.raises(SystemExit):
+            _verify()
+
+    def test_epics_without_signals_and_rationale_files_pass(self, workdir):
+        (workdir / "tmp/pipeline-all-ids.txt").write_text("RHAISTRAT-1\n")
+        _write_md(_epic(workdir, "RHAISTRAT-1-E001.md"),
+                  {"epic_id": "RHAISTRAT-1-E001", "type": "Implementation"})
+        _epic(workdir, "RHAISTRAT-1-E001-ai-signals.md").write_text("| a |\n")
+        _verify()
+
+    def test_no_ids_and_no_freeze_is_a_noop(self, workdir):
+        _verify()
+
+    def test_review_consumption_does_not_refreeze_epics(
+            self, workdir, no_scoring):
+        """A decompose writer still running during review cannot get its
+        writes frozen by the review wave's consumption."""
+        _decomposed(workdir, n=2)
+        _epic(workdir, "RHAISTRAT-1-E002.md").unlink()
+        _write_md(workdir / "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md",
+                  {"strat_id": "RHAISTRAT-1", **CLEAN})
+        advance({"phase": "REVIEW_DECOMP"})
+        _epic(workdir, "RHAISTRAT-1-E001.md").write_text("late\n")
+        (workdir / "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md"
+         ).write_text("late review\n")
+        _verify()
+        assert _epic(workdir, "RHAISTRAT-1-E002.md").exists()
+        assert read_frontmatter(
+            str(_epic(workdir, "RHAISTRAT-1-E001.md")))[0]["epic_id"]
+        review, _ = read_frontmatter(str(
+            workdir / "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md"))
+        assert review["score"] == 14
+
+    def test_revise_consumption_refreezes_epics(self, workdir, no_scoring):
+        _decomposed(workdir, n=3)
+        (workdir / "tmp/pipeline-revise-ids.txt").write_text("RHAISTRAT-1\n")
+        _epic(workdir, "RHAISTRAT-1-E003.md").unlink()  # legitimate revise
+        advance({"phase": "REVISE_DECOMP"})
+        _verify()
+        assert not _epic(workdir, "RHAISTRAT-1-E003.md").exists()
+
+    def test_other_ids_and_prefix_ids_untouched(self, workdir, no_scoring):
+        _decomposed(workdir, strat_id="RHAISTRAT-1", n=1)
+        other = _epic(workdir, "RHAISTRAT-12-E001.md")
+        _write_md(other, {"epic_id": "RHAISTRAT-12-E001", **SCORED})
+        _verify()
+        assert other.exists()
+
+    def test_dry_run_does_not_freeze(self, workdir, no_scoring):
+        (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
+        advance({"phase": "DECOMPOSE"}, dry_run=True)
+        assert not (workdir / "tmp/validated").exists()
+
+    def test_init_clears_previous_freeze(self, workdir, no_scoring):
+        from pipeline_state import cmd_init
+        _decomposed(workdir, n=1)
+        assert (workdir / "tmp/validated").is_dir()
+        cmd_init([])
+        assert not (workdir / "tmp/validated").exists()
