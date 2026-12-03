@@ -646,7 +646,8 @@ judges:
          total >= 2 and cluster == 0 and human == 0 -> High; else Medium) and
          dispatches on `type` exactly as compute_for_epic does.
       2. Null score/class. The old check tolerated None, so a mid-loop abort in
-         compute_ai_scores.py left every epic at ai_implementability: null
+         compute_ai_scores.py (its non-zero exit is discarded by
+         pipeline_state.py) left every epic at ai_implementability: null
          and still returned True. Score and class must now equal the recomputed
          values.
       3. Signal domains. ai_signals values must be +1/0/-1
