@@ -25,6 +25,7 @@ import glob
 import http.client
 import os
 import re
+import stat
 import sys
 
 import yaml
@@ -776,6 +777,27 @@ def _publish_repository_info(server, user, token, plan, id_to_jira_key):
     return errors
 
 
+def _unseal_epic_files(plan):
+    """Make this submission's epic files writable before any Jira write.
+
+    pipeline_state.py seals the validated artifact directories read-only
+    when the pipeline reaches DONE. submit.py writes jira_key into each epic
+    file right after creating its Jira issue, so a sealed file would turn
+    into a created-but-unrecorded epic. Symlinked files are not chmodded.
+    Returns an error message when a file stays unwritable, else None.
+    """
+    for entry in plan:
+        path = entry["path"]
+        try:
+            if not os.path.islink(path) and not os.access(path, os.W_OK):
+                os.chmod(path, os.stat(path).st_mode | stat.S_IWUSR)
+        except OSError:
+            pass  # reported by the access check below
+        if not os.access(path, os.W_OK):
+            return f"Epic file {path} is sealed and could not be unsealed."
+    return None
+
+
 def _submit_strategy(server, user, token, strat_id, plan, dry_run,
                      artifacts_dir="artifacts", repo_mode=False,
                      checked_fields=None):
@@ -811,16 +833,19 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
         print(f"  [DRY RUN] Would label {strat_id} with {STRAT_LABEL}")
         return len(pending), 0
 
-    failure = None
     recovery = (
         "Check Jira credentials and access, then retry the same submission with "
         "its checks enabled. Preserve the original artifacts and recorded "
         "jira_key values for partial resumes.")
+    failure = _unseal_epic_files(plan)
+    if failure:
+        recovery = "Make the epic files writable, then retry the submission."
     try:
-        verify_jira_auth(server, user, token)
+        if not failure:
+            verify_jira_auth(server, user, token)
         # A fresh breakdown must still be eligible at the actual write boundary.
         # Recorded keys identify partial submissions that this script can resume.
-        if not any(entry["jira_key"] for entry in plan):
+        if not failure and not any(entry["jira_key"] for entry in plan):
             strategy = get_issue(server, user, token, strat_id,
                                  fields=["issuelinks"])
             if not isinstance(strategy, dict) or strategy.get("key") != strat_id:

@@ -57,6 +57,9 @@ permissions:
     - Write
     - Edit
     - Agent
+    # The dispatcher stops wave agents at consumption; a denied TaskStop
+    # would leave late writers running.
+    - TaskStop
 
 # Replace the harness's project-root symlinks (scripts/, skills/, CLAUDE.md,
 # .claude/*) with real copies before each case, so pipeline writes cannot reach
