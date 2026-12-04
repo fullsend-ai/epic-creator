@@ -1,0 +1,10 @@
+schema_version: 1
+criteria:
+  HLR Coverage: {points: 2, zero_fails: true}
+  DAG Coherence: {points: 2}
+  Epic Boundaries: {points: 2}
+  Type Correctness: {points: 2}
+  AI Implementability Scoring: {points: 2}
+  Acceptance Criteria Quality: {points: 2}
+  Completeness: {points: 2}
+pass_score: 10
