@@ -9,6 +9,8 @@
 #   opendatahub-io/architecture-context architecture/rhoai-3.6/component-map.json
 #   at 9fba53d415b6399dba720aa76204eb3a00c42b09.
 #   Repositories absent from that component map are omitted (71 of 119).
+# Updated 2026-12-04: re-validated against rhoai-3.7-ea.1/component-map.json.
+#   Removed agentic-starter-kits, workload-variant-autoscaler (no longer in map).
 #
 # Hints only: Phase 2 confirms or overrides every hint with architecture
 # evidence. Every key must exist in the pinned component map; a key that
@@ -77,12 +79,9 @@ components:
   - training-operator
   Workload Orchestration:
   - distributed-workloads
-  AgentDev:
-  - agentic-starter-kits
   AutoML:
   - kserve-autogluon-server
   Llama Stack Core:
   - llama-stack-provider-trustyai-garak
   llm-d:
   - batch-gateway
-  - workload-variant-autoscaler
