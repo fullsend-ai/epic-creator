@@ -60,6 +60,7 @@ All task and review files use YAML frontmatter for structured metadata. Skills m
 # Get schema for a file type
 python3 scripts/frontmatter.py schema strat-task
 python3 scripts/frontmatter.py schema epic-task
+python3 scripts/frontmatter.py schema decomp-summary
 python3 scripts/frontmatter.py schema decomp-review
 
 # Set/update frontmatter on a file
@@ -89,11 +90,24 @@ python3 scripts/state.py timestamp                    # Print current UTC time (
 
 Read operations use the Jira REST API via `scripts/fetch_strategy.py`.
 
-### Write Operations (attach decomposition, apply labels)
+### Write Operations (create epics, link dependencies, apply labels)
 
-Write operations use `scripts/attach_decomposition.py` to:
-- Attach decomposition output as a file to the RHAISTRAT
-- Apply `decomp-ready` label
+Write operations use `scripts/submit.py`, run separately on the host after a
+decomposition (the skill itself never writes to Jira). It:
+- Creates one Epic in the `RHAI` project per epic file of the strategy
+  (`artifacts/epic-tasks/{ID}-E*.md`) and writes the new key back to that
+  file's `jira_key` (a re-run skips epics that already have one). Conditional
+  branch files (`{ID}-BRANCH-*`) are not created as Epics: each branch is
+  attached as a plan to its gating Investigation epic
+- Adds `Blocks` links for the DAG's dependencies
+- Labels the source RHAISTRAT `epic-creator-auto-decomposed`, only when all
+  of its epics were created
+
+`scripts/cleanup_epics.py` undoes a submission so the strategy can be
+decomposed again: it closes the auto-created epics as Obsolete, unlinks them
+from the strategy and removes the strategy label. It does not delete the epics
+or their `Blocks` links, and the `jira_key` values stay in the local epic files,
+so a re-submit from the same artifacts skips those epics.
 
 In repository mode, `scripts/submit.py` additionally writes, per epic — only when
 `EPIC_CREATOR_REPOSITORY_MODE=true` is set in the submit process's own environment;
@@ -119,7 +133,8 @@ JIRA_TOKEN=your-api-token
 ### RHAISTRAT Project
 - **Project**: `RHAISTRAT`
 - **Issue Type**: `Feature`
-- **Labels applied by this pipeline**: `decomp-ready`
+- **Labels applied by this pipeline**: `epic-creator-auto-decomposed` (the
+  labels set on the created epics are listed in `docs/human-review-guide.md`)
 
 ## Pipeline Execution Constraint
 
@@ -165,14 +180,18 @@ python3 eval/scripts/build_real_cases.py
 python3 eval/scripts/scan_real_pii.py
 ```
 
-`eval/.raw/` and `eval/.entity-map.yaml` are git-ignored and hold the only copies
-of the originals. The builder writes the judge-gating annotations itself
+`eval/.raw/` and `eval/.entity-map.yaml` are git-ignored and are the only copies
+of the originals the pipeline keeps. The MCP result file that step 1 reads is
+another copy of the raw description: delete it once it has been extracted.
+The builder writes the judge-gating annotations itself
 (`valid_components` from `eval/shared/real/rhai-components.txt`,
 `sme_substantive` from the meta file), so a rebuild reproduces the committed
 cases byte for byte. A missing or non-boolean `sme_substantive` or an empty
 component list aborts the build before any case file is written, also under
 `--check-only`; `tests/test_eval_dataset.py` pins both the dataset and the
-builder. Ticket keys are re-keyed into 7000-7899; `scan_real_pii.py` flags any
+builder. A strategy's own key becomes its case's `synthetic_key` (the
+`RHAISTRAT-80xx` above); every other ticket key it references is re-keyed into
+7000-7899. `scan_real_pii.py` flags any
 Jira-prefixed key outside 7000-9999, so high-numbered real keys cannot slip
 through. Two lessons already paid for: keep public vendor names (a cloud
 provider whose name is also a CRD kind was wrongly anonymized, contradicting the
