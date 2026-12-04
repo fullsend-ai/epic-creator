@@ -132,6 +132,9 @@ When `tmp/pipeline-state.yaml` exists and the phase is not DONE:
    re-run the same command.
 3. Do not wait for agent-completion notifications — the wait-for-wave command
    is unrelated to the Agent tool's notification system.
+4. When wait-for-wave exits 0, `TaskStop` that wave's agents that are still
+   running. On every exit path, stop background agents before ending the
+   session: a late write after consumption fails the run before DONE.
 
 ## Eval Dataset Anonymization
 
