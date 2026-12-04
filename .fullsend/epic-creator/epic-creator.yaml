@@ -16,6 +16,9 @@ host_files:
   - src: epic-creator/gcp-vertex.env
     dest: /sandbox/workspace/.env.d/gcp-vertex.env
     expand: true
+  - src: epic-creator/repository-mode.env
+    dest: /sandbox/workspace/.env.d/repository-mode.env
+    expand: true
   - src: ${GOOGLE_APPLICATION_CREDENTIALS}
     dest: /tmp/.gcp-credentials.json
 
@@ -43,6 +46,10 @@ env:
     JIRA_SERVER: "${JIRA_SERVER}"
     JIRA_USER: "${JIRA_USER}"
     JIRA_TOKEN: "${JIRA_TOKEN}"
+    # The host pre-script reads the repository-mode flag to decide whether
+    # to load the resolver sources before the sandbox starts. Define it in
+    # the env file (false = off) — fullsend validates that it is set.
+    EPIC_CREATOR_REPOSITORY_MODE: "${EPIC_CREATOR_REPOSITORY_MODE}"
 
 openshell:
   profiles:

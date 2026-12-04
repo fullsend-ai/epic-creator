@@ -12,6 +12,9 @@ import sys
 
 import yaml
 
+sys.path.insert(0, os.path.dirname(__file__))
+from repository_paths import RESOLUTION_DIR  # noqa: E402
+
 
 # ─── Schema Definitions ────────────────────────────────────────────────────────
 
@@ -46,6 +49,11 @@ SCHEMAS = {
             "default": "",
         },
         "labels": {
+            "type": "list",
+            "required": False,
+            "default": [],
+        },
+        "components": {
             "type": "list",
             "required": False,
             "default": [],
@@ -165,6 +173,21 @@ SCHEMAS = {
             "type": "string",
             "required": False,
             "pattern": r"^[A-Z][A-Z0-9_]*-\d+$",
+            "default": None,
+        },
+        # Repository mode (ADR-0176). `repository_key` is a key from a
+        # verified resolution result, or null for an unresolved epic;
+        # `repository_resolution` is the path of the result file that holds
+        # the evidence (or the unresolved reason and candidates).
+        "repository_key": {
+            "type": "string",
+            "required": False,
+            "default": None,
+        },
+        "repository_resolution": {
+            "type": "string",
+            "required": False,
+            "pattern": rf"^{RESOLUTION_DIR}/RHAISTRAT-\d+(-BRANCH-[A-Z]+)?(-E\d{{3}})?-result\.json$",
             "default": None,
         },
         "branch": {

@@ -511,6 +511,8 @@ def _hook_checkout(tmp_path):
     scripts = checkout / "scripts"
     scripts.mkdir(parents=True)
     shutil.copy2(ROOT / "scripts/pipeline_state.py", scripts / "pipeline_state.py")
+    shutil.copy2(ROOT / "scripts/repository_paths.py",
+                 scripts / "repository_paths.py")
     state = checkout / "tmp/pipeline-state.yaml"
     state.parent.mkdir()
     state.write_text("phase: DECOMPOSE\n")

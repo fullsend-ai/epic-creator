@@ -46,10 +46,15 @@ from jira_utils import (
     verify_jira_auth,
     has_existing_epics,
     add_attachment,
-    api_call,
+    add_comment,
+    delete_attachment,
+    delete_comment,
+    adf_to_markdown,
+    api_call_with_retry,
     create_issue,
     create_issue_link,
     add_labels,
+    get_comments,
     get_issue,
     markdown_to_adf,
     strip_metadata,
@@ -266,6 +271,7 @@ def _build_plan(epics, valid_components):
             "path": path,
             "body": body,
             "jira_key": jira_key,
+            "repository_resolution": data.get("repository_resolution"),
         })
 
     return plan
@@ -346,6 +352,14 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None):
             # Components list (empty if no mapping)
             components = [entry["component"]] if entry["component"] else []
 
+            # Repository mode (ADR-0176): the canonical URL goes into the
+            # configured URL field at create time; unresolved epics leave it
+            # empty and get a warning comment after creation.
+            repo = entry.get("repository")
+            extra_fields = None
+            if repo and repo["status"] == "resolved":
+                extra_fields = {repo["field_id"]: repo["url"]}
+
             jira_key = create_issue(
                 server, user, token,
                 project=TARGET_PROJECT,
@@ -358,6 +372,7 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None):
                 parent_key=strat_id,
                 assignee_id=assignee_id,
                 retry_ambiguous=False,
+                extra_fields=extra_fields,
             )
         except Exception as e:
             print(f"  ERROR creating {epic_id}: {e}", file=sys.stderr)
@@ -540,8 +555,7 @@ def _replace_attachment(server, user, token, jira_key, filename, content,
     to indicate what happened (skipped only on empty content).
     """
     if filename in existing:
-        api_call(server, f"/attachment/{existing[filename]}",
-                 user, token, method="DELETE")
+        delete_attachment(server, user, token, existing[filename])
     add_attachment(server, user, token, jira_key, filename, content)
     return "replaced" if filename in existing else "attached"
 
@@ -582,12 +596,202 @@ def _attach_frontmatter(server, user, token, plan, id_to_jira_key):
     return errors
 
 
+# ─── Repository mode (ADR-0176) ──────────────────────────────────────────────
+
+def _check_repository_field(server, user, token, field_id):
+    """Fail before any write unless field_id is a URL field on the Epic
+    create screen of the target project. Raises JiraReadError."""
+    def _createmeta_entries(path):
+        """Yield collection entries from a paginated createmeta endpoint."""
+        start = 0
+        pages = 0
+        while True:
+            # Retry like every other Jira read: a transient 429/503 during
+            # the pre-write check must not fail the submission.
+            page = api_call_with_retry(
+                server, f"{path}?startAt={start}&maxResults=100", user, token)
+            if not isinstance(page, dict):
+                raise JiraReadError(
+                    f"Jira metadata for {path} returned "
+                    f"{type(page).__name__} instead of an object.")
+            entries = next((page[k] for k in ("issueTypes", "fields", "values")
+                            if k in page), [])
+            if not isinstance(entries, list):
+                raise JiraReadError(
+                    f"Jira metadata for {path} returned a malformed collection.")
+            yield from entries
+            total = page.get("total")
+            start += len(entries)
+            if not entries or page.get("isLast") or \
+                    (total is not None and start >= total):
+                return
+            # A deployment whose pages never signal an end (no isLast, no
+            # total) must not loop forever.
+            pages += 1
+            if pages > 50:
+                raise JiraReadError(
+                    f"Jira metadata for {path} did not paginate to an end "
+                    f"after {pages} pages.")
+
+    epic = None
+    for entry in _createmeta_entries(
+            f"/issue/createmeta/{TARGET_PROJECT}/issuetypes"):
+        if entry.get("name") == TARGET_ISSUE_TYPE:
+            epic = entry
+            break
+    if not epic:
+        raise JiraReadError(f"{TARGET_ISSUE_TYPE} is not creatable in "
+                            f"{TARGET_PROJECT}.")
+    for field in _createmeta_entries(
+            f"/issue/createmeta/{TARGET_PROJECT}/issuetypes/{epic['id']}"):
+        if field.get("fieldId") == field_id:
+            custom = (field.get("schema") or {}).get("custom", "")
+            if not custom.endswith(":url"):
+                raise JiraReadError(
+                    f"Repository field {field_id} is not a URL field.")
+            return
+    raise JiraReadError(f"Repository field {field_id} is not on the "
+                        f"{TARGET_PROJECT} {TARGET_ISSUE_TYPE} create screen.")
+
+
+def _attach_repositories(strat_id, epics, plan, artifacts_dir="artifacts"):
+    """Check every epic's repository and attach what to publish to the plan.
+
+    Returns an error string (nothing may be written) or None. Epics are
+    validated from the directory they were scanned from, so a custom
+    --artifacts-dir is checked consistently with what is submitted.
+    """
+    from repository_resolution import (ResolutionError, SourceError,
+                                       check_epics, publication)
+    import repository_resolution
+    try:
+        problems = check_epics(
+            strat_id, epic_dir=os.path.join(artifacts_dir, "epic-tasks"),
+            artifacts_dir=artifacts_dir)
+        if problems:
+            return "; ".join(problems)
+        by_path = {path: data for path, data, _ in epics}
+        # One manifest read and one config read for every epic in the
+        # strategy, not one per epic.
+        manifest_root = repository_resolution.read_manifest(
+            repository_resolution.MANIFEST_PATH)
+        field_id = repository_resolution._jira_field_id()
+        for entry in plan:
+            entry["repository"] = publication(by_path[entry["path"]],
+                                              manifest_root=manifest_root,
+                                              artifacts_dir=artifacts_dir,
+                                              field_id=field_id)
+    except (ResolutionError, SourceError, ValueError) as e:
+        # These are this pipeline's own controlled failures (bad config,
+        # unreadable result); their text is authored here and actionable,
+        # so it is reported in full rather than reduced to a class name.
+        return f"repository check failed: {e}"
+    except Exception as e:
+        return f"repository check failed: {safe_error_message(e)}"
+    return None
+
+
+def _set_repository_url(server, user, token, issue_key, field_id, url):
+    """Set (or clear, url=None) the repository URL field on an existing epic.
+
+    Idempotent PUT, so a transient failure is safe to retry.
+    """
+    api_call_with_retry(server, f"/issue/{issue_key}", user, token,
+                        body={"fields": {field_id: url}}, method="PUT")
+
+
+def _publish_repository_info(server, user, token, plan, id_to_jira_key):
+    """Attach evidence to resolved epics; warn on unresolved ones.
+
+    Idempotent: the evidence attachment is replaced, and the warning comment
+    is only added when no earlier one is present. Epics that already existed
+    before this run (jira_key in their frontmatter) also get their URL field
+    re-synced — a retry after a changed resolution must not leave the old
+    URL beside the new evidence, nor any URL beside an unresolved warning.
+    Returns error count.
+    """
+    from repository_resolution import COMMENT_MARKER
+    errors = 0
+    for entry in plan:
+        repo = entry.get("repository")
+        jira_key = id_to_jira_key.get(entry["epic_id"])
+        if not repo or not jira_key:
+            continue
+        try:
+            if entry["jira_key"]:
+                # Pre-existing epic: created with the previous resolution's
+                # URL (or none). Freshly created epics already carry the
+                # current value, so they are left alone.
+                _set_repository_url(server, user, token, jira_key,
+                                    repo["field_id"],
+                                    repo["url"] if repo["status"] ==
+                                    "resolved" else None)
+                if repo["status"] == "resolved":
+                    # It may also still carry the unresolved warning comment
+                    # from the previous run; it is stale now that a
+                    # repository is published, so it goes. (Only pre-existing
+                    # epics can have one — a fresh epic has no history.)
+                    comments = get_comments(server, user, token, jira_key)
+                    stale = next((c.get("id") for c in comments
+                                  if COMMENT_MARKER in adf_to_markdown(
+                                      c.get("body") or {})), None)
+                    if stale is not None:
+                        delete_comment(server, user, token, jira_key, stale)
+                        print(f"  Removed stale unresolved-repository warning "
+                              f"on {jira_key}")
+            if repo["status"] == "resolved":
+                filename = f"{jira_key}-repository-evidence.md"
+                existing = _get_existing_attachments(server, user, token, jira_key)
+                action = _replace_attachment(server, user, token, jira_key,
+                                             filename, repo["evidence_md"],
+                                             existing)
+                print(f"  {action.title()} {filename} on {jira_key}")
+            else:
+                if entry["jira_key"]:
+                    # Symmetric cleanup: an epic that was resolved last run
+                    # may still carry its evidence attachment; next to a
+                    # no-repository warning it is contradictory, so it goes.
+                    filename = f"{jira_key}-repository-evidence.md"
+                    existing = _get_existing_attachments(server, user, token,
+                                                         jira_key)
+                    if filename in existing:
+                        delete_attachment(server, user, token,
+                                          existing[filename])
+                        print(f"  Removed stale {filename} on {jira_key}")
+                # Only a pre-existing epic can already carry the warning —
+                # a fresh one gets its comment without the lookup round trip.
+                if entry["jira_key"]:
+                    comments = get_comments(server, user, token, jira_key)
+                    if any(COMMENT_MARKER in adf_to_markdown(c.get("body") or {})
+                           for c in comments):
+                        print(f"  SKIP warning comment on {jira_key} (present)")
+                        continue
+                add_comment(server, user, token, jira_key,
+                            markdown_to_adf(repo["comment_md"]))
+                print(f"  Added unresolved-repository warning on {jira_key}")
+        except Exception as e:
+            print(f"  ERROR publishing repository info on {jira_key}: {e}",
+                  file=sys.stderr)
+            errors += 1
+    return errors
+
+
 def _submit_strategy(server, user, token, strat_id, plan, dry_run,
-                     artifacts_dir="artifacts"):
+                     artifacts_dir="artifacts", repo_mode=False,
+                     checked_fields=None):
     """Execute all submission phases for one strategy.
 
     Returns (created_count, error_count).
     """
+    if not repo_mode and any(e.get("repository_resolution") for e in plan):
+        # Not an error — flag-off is a legitimate configuration — but never
+        # silent: these epics were resolved in a repository-mode run, and
+        # submitting them without the flag publishes no URL, no evidence,
+        # and no unresolved warning.
+        print(f"  WARNING: {strat_id}: epics carry repository assignments, "
+              f"but EPIC_CREATOR_REPOSITORY_MODE is off — no repository "
+              f"URL, evidence, or unresolved warning will be published",
+              file=sys.stderr)
     if dry_run:
         already = [e for e in plan if e["jira_key"]]
         pending = [e for e in plan if not e["jira_key"]]
@@ -598,6 +802,11 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
         print("  [DRY RUN] Would create:")
         for entry in pending:
             print(f"    - {entry['epic_id']}: {entry['title'][:60]}")
+            repo = entry.get("repository")
+            if repo:
+                target = repo["url"] if repo["status"] == "resolved" else \
+                    "unresolved (empty field + warning comment)"
+                print(f"        repository: {target}")
         print("  [DRY RUN] Would attach frontmatter to each epic")
         print(f"  [DRY RUN] Would label {strat_id} with {STRAT_LABEL}")
         return len(pending), 0
@@ -622,6 +831,15 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
                     "Review the existing epics instead of submitting a fresh "
                     "breakdown. To resume a partial submission, use its original "
                     "artifacts with the recorded jira_key values.")
+        repo_fields = {e["repository"]["field_id"] for e in plan
+                       if e.get("repository")}
+        if not failure:
+            # The same field needs one create-screen check per run, not
+            # one per strategy.
+            checked = checked_fields if checked_fields is not None else set()
+            for field_id in repo_fields - checked:
+                _check_repository_field(server, user, token, field_id)
+                checked.add(field_id)
     except (JiraReadError, OSError, ValueError, http.client.HTTPException) as e:
         failure = safe_error_message(e)
     if failure:
@@ -654,6 +872,12 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
     print("  Phase 3: Attaching frontmatter metadata...")
     errors += _attach_frontmatter(
         server, user, token, plan, id_to_jira_key)
+
+    # Phase 3b: Repository evidence / unresolved warnings (repository mode)
+    if any(e.get("repository") for e in plan):
+        print("  Phase 3b: Publishing repository evidence...")
+        errors += _publish_repository_info(
+            server, user, token, plan, id_to_jira_key)
 
     # Phase 4: Attach conditional branch plans to investigation epics
     print("  Phase 4: Attaching branch plans...")
@@ -699,6 +923,16 @@ def main():
               file=sys.stderr)
         sys.exit(1)
 
+    # Repository mode (ADR-0176): read the flag before anything else.
+    from repository_resolution import FlagError, repository_mode
+    try:
+        repo_mode = repository_mode()
+    except FlagError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        # Exit 2 = configuration failure, the same contract
+        # pipeline_state.py and repository_resolution.py document.
+        sys.exit(2)
+
     # Load canonical component list for validation
     valid_components = _load_valid_components()
 
@@ -721,6 +955,9 @@ def main():
     total_created = 0
     total_skipped = 0
     total_errors = 0
+    # Repository field checks are identical for every strategy: remember
+    # which custom fields have passed the create-screen check this run.
+    checked_fields = set()
 
     for strat_id in strat_ids:
         print(f"\n{'='*60}")
@@ -747,12 +984,23 @@ def main():
 
         # Build submission plan
         plan = _build_plan(epics, valid_components)
+        if repo_mode:
+            problem = _attach_repositories(strat_id, epics, plan,
+                                           args.artifacts_dir)
+            if problem:
+                print(f"  ERROR: Submission blocked for {strat_id}: {problem}",
+                      file=sys.stderr)
+                print(f"  No Jira writes were made for {strat_id}.",
+                      file=sys.stderr)
+                total_errors += 1
+                continue
         _print_plan(plan, strat_id, args.dry_run)
 
         # Execute submission
         created, errors = _submit_strategy(
             server, user, token, strat_id, plan, args.dry_run,
-            artifacts_dir=args.artifacts_dir)
+            artifacts_dir=args.artifacts_dir, repo_mode=repo_mode,
+            checked_fields=checked_fields)
         total_created += created
         total_errors += errors
 

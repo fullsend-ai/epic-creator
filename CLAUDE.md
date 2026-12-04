@@ -19,8 +19,37 @@ artifacts/
   epic-reviews/               # Adversarial review of decomposition
     RHAISTRAT-1234-decomp-review.md
 
+  repo-resolution/            # Repository resolution (ADR-0176, repository mode only)
+    RHAISTRAT-1234-request.json     # Resolver input: description + components
+    RHAISTRAT-1234-result.json      # Verified result: repositories + evidence, or unresolved
+    RHAISTRAT-1234-verified.json    # Verification record (per-strategy)
+    RHAISTRAT-1234-result.invalid.json  # Result moved aside after failed verification
+    RHAISTRAT-1234-resolve-complete # Completion marker (resolver's final action)
+    RHAISTRAT-1234-E001-request.json # Per-epic slice request (decompose-agent writes it)
+    RHAISTRAT-1234-E001-result.json # Per-epic slice result (epic needs its own repo)
+
   decompose-runs/             # Pipeline run reports
     2026-05-04T12-00-00Z.yaml
+```
+
+### Repository mode (ADR-0176)
+
+Off by default. `EPIC_CREATOR_REPOSITORY_MODE=true` enables it: `config/resolver.yaml`
+(declares the pinned architecture source and the component mapping in
+`config/rhai/component-repositories.yaml`) is loaded once per run into
+`tmp/repo-resolution/sources/`, and the pipeline runs a `RESOLVE_REPOSITORIES` phase
+between FETCH and DECOMPOSE. Epic frontmatter gains `repository_key` and
+`repository_resolution` (the result file that justifies the key). The flag accepts only
+unset/empty/`true`/`false`; anything else is a hard error.
+
+```bash
+# Repository resolution helper CLI (scripts/repository_resolution.py)
+python3 scripts/repository_resolution.py flag             # print on/off for the flag
+python3 scripts/repository_resolution.py load             # validate config, snapshot sources
+python3 scripts/repository_resolution.py prepare <ID>     # write the resolver request
+python3 scripts/repository_resolution.py verify <ID> ...  # verify results (exit 1 = invalid
+                                                          #  result, 2 = config/source failure)
+python3 scripts/repository_resolution.py check-epics <ID> # validate epic repository assignments
 ```
 
 ### Frontmatter
@@ -65,6 +94,17 @@ Read operations use the Jira REST API via `scripts/fetch_strategy.py`.
 Write operations use `scripts/attach_decomposition.py` to:
 - Attach decomposition output as a file to the RHAISTRAT
 - Apply `decomp-ready` label
+
+In repository mode, `scripts/submit.py` additionally writes, per epic — only when
+`EPIC_CREATOR_REPOSITORY_MODE=true` is set in the submit process's own environment;
+with the flag unset, submit skips repository publishing and prints a loud warning
+when the epics carry repository assignments:
+- the canonical repository URL to the configured URL field (`jira.repository_url_field`
+  in `config/resolver.yaml`, currently `customfield_10933`) — resolved epics only
+- a `*-repository-evidence.md` attachment with the cited, pinned evidence
+- a warning comment on unresolved epics (no repository could be assigned with evidence)
+
+All repository checks run before any Jira write.
 
 Required environment variables:
 
@@ -159,7 +199,7 @@ strategies:
 
 ## Architecture Context
 
-The pipeline fetches architecture context from [opendatahub-io/architecture-context](https://github.com/opendatahub-io/architecture-context) into `.context/architecture-context/` at bootstrap. A component is "in the platform" if it has an architecture context file.
+The pipeline fetches architecture context from [opendatahub-io/architecture-context](https://github.com/opendatahub-io/architecture-context) into `.context/architecture-context/` at bootstrap. In repository mode, no second fetch happens: `.context/architecture-context` is a symlink to the resolver's already-loaded snapshot (`tmp/repo-resolution/sources/architecture`), so decomposition and resolution read the same commit. With the flag off, it clones the repo and auto-detects the newest `rhoai-*` folder — main's behavior. A component is "in the platform" if it has an architecture context file.
 
 Architecture context is used during decomposition to:
 - Validate component existence and dependencies

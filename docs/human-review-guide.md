@@ -40,6 +40,24 @@ how the epics depend on one another. The easiest place to see all three is the
 **Strategy Tracker** tab and find your RHAISTRAT. The same content also lives in
 `epic-tasks/RHAISTRAT-<id>-decomposition.md` in the results repo.
 
+## Repository assignments
+
+Epics created in repository mode also carry a **repository**: the GitHub URL of
+the repo the work belongs to, set in a URL field on the epic. Three things to
+know when reviewing one:
+
+- **The URL is evidence-backed.** Each resolved epic has a
+  `<key>-repository-evidence.md` attachment quoting the pinned architecture
+  context that justifies the assignment. If an assignment looks wrong, that
+  attachment shows exactly what the decision was based on.
+- **An empty repository field means unresolved, not forgotten.** The resolver
+  only assigns a repository when the architecture context supports it with a
+  verbatim citation. When it cannot, the epic gets a warning comment explaining
+  why (with candidate repos, if any) and the field is left for a human to set.
+- **Assignments come from the pinned context, not the issue text.** A repo named
+  in the strategy is only a hint; the architecture documents at the recorded
+  commit are what count.
+
 > **Coming soon:** we'll be integrating this with **Org Pulse**, so you'll be able
 > to see the decomposed epics alongside the rest of your team's work there too.
 

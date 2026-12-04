@@ -16,14 +16,25 @@ sys.path.insert(0, os.path.dirname(__file__))
 from jira_utils import (JiraReadError, require_env, get_issue, verify_jira_auth,
                         search_issues_page, has_existing_epics as _has_existing_epics,
                         adf_to_markdown, download_attachment, safe_error_message)
-
 import re
 import yaml
 
 
+def _repository_mode():
+    """Read the feature flag lazily: importing the resolver stack on every
+    flag-off fetch run is wasted work."""
+    from repository_resolution import repository_mode
+    return repository_mode()
+
+
 def _fetch_issue(server, user, token, key):
-    fields = ["summary", "description", "labels", "issuelinks", "status",
-              "priority", "attachment"]
+    # Jira components are resolution hints (ADR-0176 Phase 1) — fetched
+    # only in repository mode, so a flag-off run's Jira request and
+    # strategy file stay byte-identical to main's.
+    fields = ["summary", "description", "labels", "components", "issuelinks",
+              "status", "priority", "attachment"] if _repository_mode() else \
+        ["summary", "description", "labels", "issuelinks",
+         "status", "priority", "attachment"]
     return get_issue(server, user, token, key, fields=fields)
 
 
@@ -54,6 +65,11 @@ def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
     title = fields.get("summary", "")
     desc_raw = fields.get("description")
     labels = fields.get("labels", [])
+    # Jira components are optional resolution hints (ADR-0176 Phase 1),
+    # written only in repository mode so flag-off files match main's.
+    components = ([c["name"] for c in (fields.get("components") or [])
+                   if isinstance(c, dict) and c.get("name")]
+                  if _repository_mode() else None)
     status = fields.get("status", {}).get("name", "")
     priority = fields.get("priority", {}).get("name", "")
 
@@ -106,6 +122,8 @@ def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
         "labels": labels if labels else [],
         "links": links if links else [],
     }
+    if components is not None:
+        frontmatter["components"] = components
     if attachment_source:
         frontmatter["attachment_source"] = attachment_source
 
@@ -123,7 +141,9 @@ def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
 def _search_issues(server, user, token, jql, limit=100):
     """Search for issues using JQL with pagination via /search/jql."""
     all_issues = []
-    fields = "summary,description,labels,issuelinks,status,priority,attachment"
+    fields = ("summary,description,labels,components,issuelinks,status,"
+              "priority,attachment") if _repository_mode() else \
+        ("summary,description,labels,issuelinks,status,priority,attachment")
     next_page_token = None
     seen_tokens = set()
 

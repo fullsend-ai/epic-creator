@@ -385,16 +385,48 @@ def get_comments(server, user, token, issue_key):
 
 
 def add_comment(server, user, token, issue_key, body_adf):
-    """POST a comment with ADF body."""
+    """POST a comment with ADF body. Not retried on ambiguous failures
+    (503 after the server persisted the comment would duplicate it) —
+    the same reason create_issue passes retry_ambiguous=False."""
     path = f"/issue/{issue_key}/comment"
     return api_call_with_retry(server, path, user, token,
-                               body={"body": body_adf})
+                               body={"body": body_adf},
+                               retry_ambiguous=False)
+
+
+def delete_comment(server, user, token, issue_key, comment_id):
+    """DELETE a comment by id. A 404 — the comment was already deleted
+    elsewhere — is a no-op: the goal state (comment gone) already holds.
+    Every other failure propagates."""
+    path = f"/issue/{issue_key}/comment/{comment_id}"
+    try:
+        api_call_with_retry(server, path, user, token, method="DELETE")
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+
+
+def delete_attachment(server, user, token, attachment_id):
+    """DELETE an attachment by id, with the same semantics as
+    delete_comment: retried on transient errors, 404 (already gone) is a
+    no-op, every other failure propagates."""
+    try:
+        api_call_with_retry(server, f"/attachment/{attachment_id}",
+                            user, token, method="DELETE")
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
 
 
 def create_issue(server, user, token, project, issue_type, summary,
                  description_adf, priority, labels=None, components=None,
-                 parent_key=None, assignee_id=None, retry_ambiguous=True):
-    """POST /rest/api/3/issue — returns the created issue key."""
+                 parent_key=None, assignee_id=None, retry_ambiguous=True,
+                 extra_fields=None):
+    """POST /rest/api/3/issue — returns the created issue key.
+
+    extra_fields: optional {field_id: value} merged into the create body,
+    e.g. a configured URL custom field.
+    """
     body = {
         "fields": {
             "project": {"key": project},
@@ -412,6 +444,8 @@ def create_issue(server, user, token, project, issue_type, summary,
         body["fields"]["parent"] = {"key": parent_key}
     if assignee_id:
         body["fields"]["assignee"] = {"accountId": assignee_id}
+    for field_id, value in (extra_fields or {}).items():
+        body["fields"][field_id] = value
     result = api_call_with_retry(server, "/issue", user, token, body=body,
                                  retry_ambiguous=retry_ambiguous)
     return result["key"]

@@ -42,6 +42,14 @@ FULLSEND_TASK="/epic-decompose RHAISTRAT-1234"
 JIRA_SERVER=https://redhat.atlassian.net
 JIRA_USER="<email@example.com>"
 JIRA_TOKEN="<token>"
+
+# Repository resolution mode (ADR-0176). Required by the harness env
+# validation — set `false` for the production default (off), `true` to
+# enable. When `true`, the pre-script loads the resolution sources
+# declared in config/resolver.yaml on the host before the sandbox starts,
+# and the pipeline resolves each strategy's repositories (the
+# RESOLVE_REPOSITORIES phase) before decomposing.
+EPIC_CREATOR_REPOSITORY_MODE=false
 ```
 
 Then run it from the Epic Creator checkout root:
