@@ -499,6 +499,60 @@ def _restore_validated(ids):
     return changes, errors
 
 
+def _seal_targets():
+    """Real (non-symlinked) validated-domain directories and their files.
+
+    Returns (dirs, files). A symlinked domain directory, or one under a
+    symlinked ancestor, and any symlinked file are skipped: chmod would
+    follow the link and change a path outside the artifacts.
+    """
+    dirs, files = [], []
+    for domain in sorted(set(FREEZE_DOMAINS.values())):
+        path = os.path.join("artifacts", domain)
+        if _symlinked_component(path) or not os.path.isdir(path):
+            continue
+        dirs.append(path)
+        with os.scandir(path) as entries:
+            for entry in entries:
+                if (not entry.is_symlink()
+                        and entry.is_file(follow_symlinks=False)):
+                    files.append(entry.path)
+    return dirs, files
+
+
+def _seal_artifacts():
+    """Make the validated artifact domains read-only (seal-on-exit).
+
+    Last act of verify-final: a writer that survived QUIESCE and tries to
+    write after the check fails on a permission error instead of silently
+    changing published state. A backstop against accidental late writes
+    only; it does not defend against a deliberate or privileged writer
+    (root ignores mode bits).
+
+    Sealed directories also block deleting their contents, including
+    teardown. That is acceptable for container sandboxes, which are
+    discarded wholesale. init and every BATCH_START call _unseal_artifacts.
+    """
+    dirs, files = _seal_targets()
+    for path in files:
+        os.chmod(path, os.stat(path).st_mode & ~0o222)
+    for path in dirs:
+        os.chmod(path, os.stat(path).st_mode & ~0o222)
+
+
+def _unseal_artifacts():
+    """Undo _seal_artifacts. Idempotent; a no-op on unsealed directories.
+
+    Called from init and at every BATCH_START, because resume paths can
+    skip init. Directories are unsealed before their files are touched.
+    """
+    dirs, _ = _seal_targets()
+    for path in dirs:
+        os.chmod(path, os.stat(path).st_mode | 0o700)
+    for path in _seal_targets()[1]:
+        os.chmod(path, os.stat(path).st_mode | 0o200)
+
+
 def _unscored_epics(ids):
     """Epics with a signal block but a null score/class, or no frontmatter.
 
@@ -615,6 +669,7 @@ def _transition(state, dry_run=False):
     if phase == "BATCH_START":
         batch = state.get("batch", 0) + 1
         if not dry_run:
+            _unseal_artifacts()
             state["batch"] = batch
             batch_file = f"tmp/pipeline-batch-{batch}-ids.txt"
             _copy_ids(batch_file, "tmp/pipeline-active-ids.txt")
@@ -846,6 +901,7 @@ def cmd_init(args):
     # a changed strategy reuse the previous run's request and result.
     for f in glob.glob(marker_path("*")):
         os.remove(f)
+    _unseal_artifacts()
     if os.path.isdir(VALIDATED_DIR):
         shutil.rmtree(VALIDATED_DIR)
     for marker in (FREEZE_REFUSED_FILE, FREEZE_DONE_FILE):
@@ -876,11 +932,17 @@ def cmd_get_phase(args):
 
 
 def cmd_set_phase(args):
-    if not args or args[0] not in PHASES:
-        print(f"Usage: set-phase <PHASE>\nValid phases: {', '.join(PHASES)}",
+    # Only the pipeline entry point may be set by hand. Any other phase
+    # change goes through advance, so a phase cannot be skipped (case-002
+    # jumped to DONE with set-phase to get past a phase).
+    if not args or args[0] != "BATCH_START":
+        print("Usage: set-phase BATCH_START\n"
+              "set-phase only starts the pipeline. Every other phase change"
+              " goes through next-action / advance; never skip a phase.",
               file=sys.stderr)
         sys.exit(1)
     state = _load_state()
+    _unseal_artifacts()
     state["phase"] = args[0]
     _save_state(state)
     print(args[0])
@@ -1218,6 +1280,10 @@ def cmd_verify_final(args):
     regular file), or when a freeze was refused for the same reason. Also
     exits 1 when the strategy scope (tmp/pipeline-all-ids.txt) is missing,
     empty, holds an unsafe ID, or omits an ID with a recorded freeze.
+
+    A second restore runs after the check; if it changes anything, a writer
+    was still active and verification fails. Last, the validated artifact
+    directories are sealed read-only (see _seal_artifacts), pass or fail.
     """
     manifest = "tmp/pipeline-all-ids.txt"
     ids = list(dict.fromkeys(_read_ids(manifest)))
@@ -1233,11 +1299,27 @@ def cmd_verify_final(args):
     scope_problems += record_errors
     scope_problems += [f"{i} has a recorded freeze but is not in {manifest}"
                        for i in sorted(recorded - set(ids))]
+    # A previous verify-final may have sealed the directories.
+    _unseal_artifacts()
     changes, errors = _restore_validated(ids)
     for line in changes:
         print(f"[verify] {line}", file=sys.stderr)
     problems = (scope_problems + errors + _refused_freezes(ids)
                 + _unscored_epics(ids))
+    # Second pass: after the check, the state must still equal the snapshot.
+    # A change here means a writer was active during the restore itself.
+    late_changes, _ = _restore_validated(ids)
+    if late_changes:
+        for line in late_changes:
+            print(f"[verify] {line}", file=sys.stderr)
+        problems.append("writer still active, quiesce failed: the restore"
+                        f" was undone {len(late_changes)} more time(s)"
+                        " during verification")
+    try:
+        _seal_artifacts()
+    except OSError as exc:
+        print(f"[verify] WARNING: could not seal artifacts: {exc}",
+              file=sys.stderr)
     if problems:
         print(f"[verify] FAIL: {len(problems)} problem(s), not publishable:",
               file=sys.stderr)
@@ -1258,6 +1340,10 @@ def cmd_set(args):
             print(f"Invalid key=value: {arg}", file=sys.stderr)
             sys.exit(1)
         k, v = arg.split("=", 1)
+        if k == "phase":
+            print("set: the phase key cannot be set. Use next-action /"
+                  " advance; never skip a phase.", file=sys.stderr)
+            sys.exit(1)
         if v.isdigit():
             v = int(v)
         elif v.lower() in ("true", "false"):
@@ -1339,6 +1425,8 @@ Resume the dispatch loop:
   1. python3 scripts/pipeline_state.py next-action
   2. If action == done: exit loop, run teardown
   3. If action == run_script: python3 scripts/pipeline_state.py run-phase, then go to 1
+     If run-phase fails (VERIFY included): TaskStop every background agent,
+     report the failure, and stop. Never use set-phase, set or advance to get past it.
   4. If action == launch_wave:
      a. For each agent in agents: launch background Agent(prompt=vars + "\\n\\nRead " + prompt_file + " and follow all instructions exactly.", subagent_type if present)
      b. python3 scripts/pipeline_state.py wait-for-wave (re-run on exit 3)

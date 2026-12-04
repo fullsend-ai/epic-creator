@@ -82,6 +82,8 @@ python3 scripts/pipeline_state.py set-phase BATCH_START
 
 ## Dispatch Loop
 
+**Never end the session while a background Agent is still running, on any exit path.** That includes a `wait-for-wave` error, a `run-phase` failure (VERIFY included), any other stop-and-report path, and Teardown after `DONE`. Before you write a result or stop, `TaskStop` every background Agent you launched that is still running. Do not skip a failed phase with `set-phase`, `set` or `advance`.
+
 Repeat until action is `done`:
 
 ### Step 1: Get next action
@@ -97,6 +99,8 @@ Parse the YAML output for: `action`, `phase`, `message`, `agents`.
 **done**: Exit loop. Run teardown.
 
 **run_script**: Run `python3 scripts/pipeline_state.py run-phase`. Go to step 1.
+
+If `run-phase` fails (any phase, VERIFY included), do not continue. `TaskStop` every background Agent that is still running, report the failure, and stop. Never use `set-phase`, `set` or `advance` to get past a failed phase. A phase is only complete when its script succeeded; skipping one publishes unverified state. (`set-phase` accepts only `BATCH_START`, and `set` refuses the `phase` key.)
 
 **quiesce**: The dispatcher owns completion. Before the pipeline verifies and publishes, no subagent may still be running. Call `TaskStop` for every background Agent you launched during this run that is still running. Use the task ID each launch returned. If an agent has already finished, `TaskStop` reports that and you can ignore it. Then run:
 
@@ -119,7 +123,7 @@ python3 scripts/pipeline_state.py wait-for-wave
 
 On exit 0 (complete): the wave's completion markers are on disk and the pipeline is about to consume its artifacts. A marker means "done writing". Call `TaskStop` for each Agent of this wave that is still running, then go to step 1. Stopping an agent that has already finished is harmless.
 On exit 3 (still pending): re-run `python3 scripts/pipeline_state.py wait-for-wave` as your next tool call — do not write any text between attempts, as a text-only turn would terminate the pipeline.
-Any other exit code is an error.
+Any other exit code is an error: `TaskStop` every background Agent that is still running, then report the failure and stop.
 
 ### Example `launch_wave` output
 
@@ -135,7 +139,7 @@ agents:
 
 ## Teardown
 
-The pipeline reaches `DONE` only after `QUIESCE` and `VERIFY`. Do not write a result or end the session while a background Agent is still running. After phase reaches `DONE`:
+The pipeline reaches `DONE` only after `QUIESCE` and `VERIFY`. After phase reaches `DONE`:
 
 ```bash
 python3 scripts/batch_summary.py --counts-only $(python3 scripts/state.py read-ids tmp/pipeline-all-ids.txt)

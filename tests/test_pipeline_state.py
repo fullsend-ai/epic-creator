@@ -17,7 +17,11 @@ def workdir(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     for d in ("tmp", "artifacts/epic-reviews", "artifacts/epic-tasks"):
         (tmp_path / d).mkdir(parents=True)
-    return tmp_path
+    yield tmp_path
+    # verify-final seals the artifact directories read-only; undo it so
+    # pytest can clean up the temp directory.
+    from pipeline_state import _unseal_artifacts
+    _unseal_artifacts()
 
 
 def _write_md(path, data):
@@ -639,3 +643,149 @@ class TestFreezeAndVerify:
         assert (workdir / "tmp/validated").is_dir()
         cmd_init([])
         assert not (workdir / "tmp/validated").exists()
+
+
+class TestPhaseSkipBlocked:
+    def test_set_phase_only_accepts_batch_start(self, workdir, capsys):
+        from pipeline_state import cmd_set_phase
+        _write_state(workdir, "VERIFY")
+        for phase in ("DONE", "REPORT", "QUIESCE", "FETCH", "NOPE"):
+            with pytest.raises(SystemExit) as exc:
+                cmd_set_phase([phase])
+            assert exc.value.code == 1
+        with pytest.raises(SystemExit):
+            cmd_set_phase([])
+        state = yaml.safe_load((workdir / "tmp/pipeline-state.yaml").read_text())
+        assert state["phase"] == "VERIFY"
+        cmd_set_phase(["BATCH_START"])
+        state = yaml.safe_load((workdir / "tmp/pipeline-state.yaml").read_text())
+        assert state["phase"] == "BATCH_START"
+
+    def test_set_refuses_phase_key(self, workdir):
+        from pipeline_state import cmd_set
+        _write_state(workdir, "VERIFY")
+        with pytest.raises(SystemExit) as exc:
+            cmd_set(["total_batches=3", "phase=DONE"])
+        assert exc.value.code == 1
+        state = yaml.safe_load((workdir / "tmp/pipeline-state.yaml").read_text())
+        assert state["phase"] == "VERIFY"
+        assert state["total_batches"] == 1  # refused call saved nothing
+
+    def test_set_still_sets_other_keys(self, workdir):
+        from pipeline_state import cmd_set
+        _write_state(workdir, "VERIFY")
+        cmd_set(["total_batches=3"])
+        state = yaml.safe_load((workdir / "tmp/pipeline-state.yaml").read_text())
+        assert state["total_batches"] == 3
+
+
+class TestSecondRestoreAndSeal:
+    def test_late_writer_during_verification_fails_verify(
+            self, workdir, no_scoring, monkeypatch, capsys):
+        """A writer active during the restore is caught by the second pass."""
+        import pipeline_state
+        _decomposed(workdir, n=1)
+        real = pipeline_state._restore_validated
+        calls = []
+
+        def restore(ids):
+            result = real(ids)
+            calls.append(1)
+            if len(calls) == 1:  # writer lands right after the first restore
+                _epic(workdir, "RHAISTRAT-1-E001.md").write_text("late\n")
+            return result
+        monkeypatch.setattr(pipeline_state, "_restore_validated", restore)
+        with pytest.raises(SystemExit) as exc:
+            _verify()
+        assert exc.value.code == 1
+        assert "writer still active, quiesce failed" in capsys.readouterr().err
+        assert len(calls) == 2
+
+    def test_quiet_verification_passes_second_restore(
+            self, workdir, no_scoring, capsys):
+        _decomposed(workdir, n=2)
+        _epic(workdir, "RHAISTRAT-1-E002.md").unlink()  # late, before verify
+        _verify()
+        assert "quiesce failed" not in capsys.readouterr().err
+        assert _epic(workdir, "RHAISTRAT-1-E002.md").exists()
+
+    def test_verify_seals_validated_domains(self, workdir, no_scoring):
+        _decomposed(workdir, n=1)
+        (workdir / "artifacts/strat-tasks").mkdir()
+        (workdir / "artifacts/strat-tasks/RHAISTRAT-1.md").write_text("s\n")
+        _verify()
+        for domain in ("epic-tasks", "epic-reviews", "strat-tasks"):
+            d = workdir / "artifacts" / domain
+            assert d.stat().st_mode & 0o222 == 0, domain
+            for f in d.iterdir():
+                assert f.stat().st_mode & 0o222 == 0, f
+        assert (workdir / "tmp").stat().st_mode & 0o200  # tmp is not sealed
+
+    def test_seal_blocks_late_writer(self, workdir, no_scoring):
+        if os.geteuid() == 0:
+            pytest.skip("root ignores permission bits")
+        _decomposed(workdir, n=1)
+        _verify()
+        with pytest.raises(PermissionError):
+            _epic(workdir, "RHAISTRAT-1-E002.md").write_text("late\n")
+        with pytest.raises(PermissionError):
+            _epic(workdir, "RHAISTRAT-1-E001.md").write_text("late\n")
+
+    def test_seal_also_applies_when_verify_fails(self, workdir, no_scoring):
+        _decomposed(workdir, n=1, fm=UNSCORED)
+        with pytest.raises(SystemExit):
+            _verify()
+        assert (workdir / "artifacts/epic-tasks").stat().st_mode & 0o222 == 0
+
+    def test_seal_skips_symlinked_domain(self, workdir, no_scoring):
+        import shutil
+        import pipeline_state
+        outside = workdir / "outside"
+        outside.mkdir()
+        (outside / "keep.md").write_text("keep\n")
+        shutil.rmtree(workdir / "artifacts/epic-reviews")
+        (workdir / "artifacts/epic-reviews").symlink_to(outside)
+        pipeline_state._seal_artifacts()
+        assert outside.stat().st_mode & 0o200
+        assert (outside / "keep.md").stat().st_mode & 0o200
+
+    def test_verify_is_rerunnable_after_seal(self, workdir, no_scoring):
+        _decomposed(workdir, n=1)
+        _verify()
+        _epic(workdir, "RHAISTRAT-1-E001.md")  # sealed; restore must still work
+        _verify()
+
+    def test_unseal_is_idempotent(self, workdir, no_scoring):
+        from pipeline_state import _unseal_artifacts
+        _decomposed(workdir, n=1)
+        _unseal_artifacts()  # nothing sealed yet
+        _verify()
+        _unseal_artifacts()
+        _unseal_artifacts()
+        d = workdir / "artifacts/epic-tasks"
+        assert d.stat().st_mode & 0o200
+        assert all(f.stat().st_mode & 0o200 for f in d.iterdir())
+
+    def test_init_unseals(self, workdir, no_scoring):
+        from pipeline_state import cmd_init
+        _decomposed(workdir, n=1)
+        _verify()
+        cmd_init([])
+        assert (workdir / "artifacts/epic-tasks").stat().st_mode & 0o200
+        _epic(workdir, "RHAISTRAT-1-E009.md").write_text("ok\n")
+
+    def test_batch_start_unseals_without_init(self, workdir, no_scoring):
+        """Resume paths skip init; BATCH_START must unseal on its own."""
+        from pipeline_state import cmd_set_phase
+        _decomposed(workdir, n=1)
+        _verify()
+        _write_state(workdir, "VERIFY")
+        cmd_set_phase(["BATCH_START"])
+        assert (workdir / "artifacts/epic-tasks").stat().st_mode & 0o200
+        _verify()
+        assert (workdir / "artifacts/epic-tasks").stat().st_mode & 0o222 == 0
+        (workdir / "tmp/pipeline-batch-1-ids.txt").write_text("RHAISTRAT-1\n")
+        advance({"phase": "BATCH_START", "batch": 0})
+        assert (workdir / "artifacts/epic-tasks").stat().st_mode & 0o200
+        assert all(f.stat().st_mode & 0o200
+                   for f in (workdir / "artifacts/epic-tasks").iterdir())
