@@ -292,6 +292,80 @@ class TestFreezeAndVerify:
         assert read_frontmatter(str(epic))[0]["ai_implementability_score"] == 1
         assert outside.read_text() == "untouched\n"
 
+    def test_symlinked_artifact_dir_is_not_written_through(
+            self, workdir, no_scoring, capsys):
+        _decomposed(workdir, n=1)
+        outside = workdir / "outside"
+        outside.mkdir()
+        (outside / "RHAISTRAT-1-E999.md").write_text("late\n")
+        real = workdir / "artifacts/epic-tasks"
+        moved = workdir / "moved-epic-tasks"
+        real.rename(moved)
+        real.symlink_to(outside)
+        with pytest.raises(SystemExit) as exc:
+            _verify()
+        assert exc.value.code == 1
+        assert "is a symlink" in capsys.readouterr().err
+        # Nothing under the symlink target was removed or created.
+        assert [p.name for p in outside.iterdir()] == ["RHAISTRAT-1-E999.md"]
+
+    def test_symlinked_snapshot_dir_is_refused(
+            self, workdir, no_scoring, capsys):
+        _decomposed(workdir, n=1)
+        frozen = workdir / "tmp/validated/RHAISTRAT-1/epic-tasks"
+        decoy = workdir / "decoy"
+        frozen.rename(decoy)
+        frozen.symlink_to(decoy)
+        _epic(workdir, "RHAISTRAT-1-E001.md").write_text("late rewrite\n")
+        with pytest.raises(SystemExit) as exc:
+            _verify()
+        assert exc.value.code == 1
+        assert "is a symlink" in capsys.readouterr().err
+        assert _epic(workdir, "RHAISTRAT-1-E001.md").read_text() \
+            == "late rewrite\n"
+
+    def test_symlinked_snapshot_ancestor_is_refused(
+            self, workdir, no_scoring, capsys):
+        _decomposed(workdir, n=1)
+        snap = workdir / "tmp/validated/RHAISTRAT-1"
+        decoy = workdir / "decoy-id"
+        snap.rename(decoy)
+        snap.symlink_to(decoy)
+        with pytest.raises(SystemExit) as exc:
+            _verify()
+        assert exc.value.code == 1
+        assert "is a symlink" in capsys.readouterr().err
+
+    def test_symlinked_frozen_source_is_refused(
+            self, workdir, no_scoring, capsys):
+        _decomposed(workdir, n=1)
+        secret = workdir / "secret.txt"
+        secret.write_text("secret\n")
+        frozen = (workdir / "tmp/validated/RHAISTRAT-1/epic-tasks"
+                  / "RHAISTRAT-1-E001.md")
+        frozen.unlink()
+        frozen.symlink_to(secret)
+        epic = _epic(workdir, "RHAISTRAT-1-E001.md")
+        epic.unlink()
+        with pytest.raises(SystemExit) as exc:
+            _verify()
+        assert exc.value.code == 1
+        assert "not regular files" in capsys.readouterr().err
+        assert not epic.exists()
+
+    def test_non_regular_frozen_source_is_refused(
+            self, workdir, no_scoring, capsys):
+        _decomposed(workdir, n=1)
+        frozen = (workdir / "tmp/validated/RHAISTRAT-1/epic-tasks"
+                  / "RHAISTRAT-1-E001.md")
+        frozen.unlink()
+        frozen.mkdir()
+        _epic(workdir, "RHAISTRAT-1-E001.md").unlink()
+        with pytest.raises(SystemExit) as exc:
+            _verify()
+        assert exc.value.code == 1
+        assert "not regular files" in capsys.readouterr().err
+
     def test_null_score_in_validated_state_blocks_done(
             self, workdir, no_scoring, capsys):
         _decomposed(workdir, n=2, fm=UNSCORED)

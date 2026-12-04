@@ -301,14 +301,32 @@ def _freeze_consumed(phase):
                 shutil.copy2(path, os.path.join(dest, os.path.basename(path)))
 
 
+def _symlinked_component(path):
+    """First component of a relative path that is a symlink, else None.
+
+    Includes the final component. Used to refuse restoring through a
+    directory a late writer replaced with a symlink.
+    """
+    parts = os.path.normpath(path).split(os.sep)
+    for i in range(1, len(parts) + 1):
+        prefix = os.path.join(*parts[:i])
+        if os.path.islink(prefix):
+            return prefix
+    return None
+
+
 def _restore_validated(ids):
     """Make on-disk artifacts match the frozen state for each ID.
 
     Removes files created after the freeze and restores frozen files that
     were changed or deleted. Domains never frozen for an ID are left alone.
-    Returns a list of human-readable change lines.
+    A domain whose artifact or snapshot directory (or any ancestor) is a
+    symlink, or whose snapshot holds a non-regular file, is refused and
+    reported as an error rather than read or written through.
+    Returns (changes, errors): lists of human-readable lines.
     """
     changes = []
+    errors = []
     for strat_id in ids:
         if not _safe_id(strat_id):
             continue
@@ -316,8 +334,23 @@ def _restore_validated(ids):
             frozen_dir = os.path.join(VALIDATED_DIR, strat_id, domain)
             if not os.path.isdir(frozen_dir):
                 continue
+            artifact_dir = os.path.join("artifacts", domain)
+            bad = (_symlinked_component(frozen_dir)
+                   or _symlinked_component(artifact_dir))
+            if bad:
+                errors.append(f"refusing to restore {strat_id} {domain}:"
+                              f" {bad} is a symlink")
+                continue
             frozen = {name: os.path.join(frozen_dir, name)
                       for name in os.listdir(frozen_dir)}
+            not_regular = sorted(
+                n for n, src in frozen.items()
+                if os.path.islink(src) or not os.path.isfile(src))
+            if not_regular:
+                errors.append(f"refusing to restore {strat_id} {domain}:"
+                              f" frozen source(s) {', '.join(not_regular)}"
+                              " not regular files")
+                continue
             current = {os.path.basename(p): p
                        for p in _domain_files(domain, strat_id)}
             for name, path in current.items():
@@ -334,7 +367,7 @@ def _restore_validated(ids):
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 shutil.copy2(src, dst)
                 changes.append(f"restored validated {dst}")
-    return changes
+    return changes, errors
 
 
 def _unscored_epics(ids):
@@ -1045,15 +1078,17 @@ def cmd_verify_final(args):
 
     Runs after QUIESCE and before REPORT/DONE. Exits 1 (blocking DONE) when
     any epic in the final on-disk state has a null AI implementability score
-    or unreadable frontmatter.
+    or unreadable frontmatter, or when a restore was refused because an
+    artifact or snapshot path is a symlink (or a frozen source is not a
+    regular file).
     """
     ids = list(dict.fromkeys(_read_ids("tmp/pipeline-all-ids.txt")))
-    changes = _restore_validated(ids)
+    changes, errors = _restore_validated(ids)
     for line in changes:
         print(f"[verify] {line}", file=sys.stderr)
-    problems = _unscored_epics(ids)
+    problems = errors + _unscored_epics(ids)
     if problems:
-        print(f"[verify] FAIL: {len(problems)} epic(s) not publishable:",
+        print(f"[verify] FAIL: {len(problems)} problem(s), not publishable:",
               file=sys.stderr)
         for line in problems:
             print(f"  {line}", file=sys.stderr)
