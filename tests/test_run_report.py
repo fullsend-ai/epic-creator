@@ -852,6 +852,9 @@ def _bounded_publisher_call(workdir, call, prelude="", limit=10,
 
     def limit_memory():
         import resource
+        if sys.platform == "darwin":
+            # RLIMIT_AS is unsupported on macOS; the deadline still bounds the child.
+            return
         resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
 
     try:
