@@ -1,5 +1,7 @@
 # Decompose Strategy Agent
 
+Policy: $POLICY_FILE (from workload descriptor — read and follow it).
+
 You are decomposing a single RHAISTRAT strategy into an implementation epic DAG. Do all work autonomously without asking questions.
 
 Strategy ID: {ID}
