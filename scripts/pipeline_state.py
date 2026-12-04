@@ -400,12 +400,16 @@ def _null_score_epics(ids):
     return found
 
 
+def _load_manifest():
+    with open(STATE_MANIFEST_FILE) as f:
+        return json.load(f)
+
+
 def _verify_validated_state():
     """Compare, null-score check, compare again. Returns a list of problems."""
     if not os.path.exists(STATE_MANIFEST_FILE):
         return [f"no validated-state manifest at {STATE_MANIFEST_FILE}"]
-    with open(STATE_MANIFEST_FILE) as f:
-        manifest = json.load(f)
+    manifest = _load_manifest()
     first = _manifest_mismatches(manifest)
     nulls = [f"{path} has a signal block but a null AI implementability"
              " score or class" for path in _null_score_epics(manifest)]
@@ -708,6 +712,12 @@ def _transition(state, dry_run):
         if not dry_run:
             _verify_run_report(state)
             problems = _verify_validated_state()
+            if not problems:
+                _set_sealed(True)
+                # A write landing between the last comparison and the seal
+                # went unchecked: compare once more now that it is sealed.
+                problems = [f"{p} while sealing"
+                            for p in _manifest_mismatches(_load_manifest())]
             if problems:
                 print("ERROR: late writer detected: the artifacts no longer"
                       " match the state the pipeline validated. DONE is"
@@ -719,7 +729,6 @@ def _transition(state, dry_run):
                       " run and report it. Do not restore, re-run or skip"
                       " this phase.", file=sys.stderr)
                 sys.exit(1)
-            _set_sealed(True)
             if state.get("announce_complete"):
                 _run_script("python3 scripts/finish.py")
         return "DONE", "REPORT → DONE"

@@ -55,6 +55,9 @@ cleanup_stage() {
     echo "ERROR: rollback failed or never completed; previous tmp/artifacts may be in ${STAGE}/old. Staging directory kept for manual recovery." >&2
     return 0
   fi
+  # A sealed previous artifacts/ (see below) has no write bits and would
+  # block rm -rf, so restore owner write on the staging tree first.
+  chmod -R u+w -- "${STAGE}" 2>/dev/null || true
   rm -rf -- "${STAGE}"
 }
 trap cleanup_stage EXIT
@@ -64,6 +67,10 @@ NAMES=()
 for name in tmp artifacts; do
   if [[ -d "${REPO_DIR}/${name}" ]]; then
     cp -R -p "${REPO_DIR}/${name}" "${STAGE}/new/${name}"
+    # A run that reached DONE sealed its artifact domains read-only (no write
+    # bits on files or directories), and cp -R keeps the mode bits with or
+    # without -p. Restore owner write on the copy that will be installed.
+    chmod -R u+w -- "${STAGE}/new/${name}"
     NAMES+=("${name}")
   fi
 done
@@ -106,6 +113,9 @@ trap 'on_signal 129' HUP
 for name in ${NAMES[@]+"${NAMES[@]}"}; do
   SWAPPED+=("${name}")
   if [[ -e "${TARGET_REPO_DIR}/${name}" || -L "${TARGET_REPO_DIR}/${name}" ]]; then
+    # A sealed previous copy cannot be renamed to another parent directory
+    # (that needs write on the directory itself); restore owner write first.
+    chmod -R u+w -- "${TARGET_REPO_DIR}/${name}" || { rollback; exit 1; }
     mv -- "${TARGET_REPO_DIR}/${name}" "${STAGE}/old/${name}" || { rollback; exit 1; }
   fi
   mv -- "${STAGE}/new/${name}" "${TARGET_REPO_DIR}/${name}" || { rollback; exit 1; }

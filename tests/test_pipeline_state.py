@@ -509,6 +509,21 @@ class TestVerifyBeforeDone:
         err = _report_blocked(capsys)
         assert "RHAISTRAT-2-E001.md was modified during verification" in err
 
+    def test_change_between_verification_and_seal_blocks_done(
+            self, pipeline, capsys, monkeypatch):
+        advance({"phase": "FETCH"})
+        real = pipeline_state._set_sealed
+
+        def writer_before_seal(sealed):
+            if sealed:
+                (pipeline / "artifacts/epic-tasks/RHAISTRAT-2-E001.md"
+                 ).write_text("x")
+            return real(sealed)
+
+        monkeypatch.setattr(pipeline_state, "_set_sealed", writer_before_seal)
+        err = _report_blocked(capsys)
+        assert "RHAISTRAT-2-E001.md was modified while sealing" in err
+
     def test_missing_manifest_blocks_done(self, pipeline, capsys):
         assert "no validated-state manifest" in _report_blocked(capsys)
 
