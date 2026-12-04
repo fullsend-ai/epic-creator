@@ -60,6 +60,7 @@ from jira_utils import (
     markdown_to_adf,
     strip_metadata,
 )
+from pipeline_state import symlinked_component
 
 
 # ─── Constants ────────────────────────────────────────────────────────────────
@@ -785,16 +786,18 @@ def _unseal_epic_files(plan):
     jira_key into each epic file right after creating the Jira issue, so a
     sealed file would fail that write and leave a duplicate-prone half
     submission. Only the epic files in the plan and their directories are
-    touched; symlinks are skipped so chmod cannot reach outside the
-    artifacts. Raises OSError when a file cannot be made writable.
+    touched; paths with a symlinked component — leaf or ancestor — are
+    skipped so chmod cannot reach outside the artifacts (the same walk
+    pipeline_state uses for its restore). Raises OSError when a file
+    cannot be made writable.
     """
     dirs = {os.path.dirname(entry["path"]) or "." for entry in plan}
     for path in sorted(dirs):
-        if not os.path.islink(path) and os.path.isdir(path):
+        if symlinked_component(path) is None and os.path.isdir(path):
             os.chmod(path, os.stat(path).st_mode | 0o700)
     for entry in plan:
         path = entry["path"]
-        if os.path.islink(path):
+        if symlinked_component(path) is not None:
             continue
         os.chmod(path, os.stat(path).st_mode | 0o200)
         if not os.access(path, os.W_OK):

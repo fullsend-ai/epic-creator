@@ -890,6 +890,39 @@ class TestSubmissionSafety:
         assert "No Jira writes were made for RHAISTRAT-9999" in (
             capsys.readouterr().err)
 
+    def test_unseal_skips_files_behind_a_symlinked_directory(
+            self, tmp_dir):
+        """chmod must not follow a symlinked artifacts/epic-tasks."""
+        plan = self._plan(epic_count=2)
+        outside = os.path.join(tmp_dir, "outside")
+        tasks_dir = os.path.dirname(plan[0]["path"])
+        os.rename(tasks_dir, outside)
+        os.symlink(outside, tasks_dir)
+        modes = {tasks_dir: os.stat(tasks_dir).st_mode}
+        for entry in plan:
+            os.chmod(entry["path"], 0o444)
+            modes[entry["path"]] = os.stat(entry["path"]).st_mode
+        submit_module._unseal_epic_files(plan)
+        for path, mode in modes.items():
+            assert os.stat(path).st_mode == mode
+
+    def test_unseal_skips_files_behind_a_symlinked_artifacts_root(
+            self, tmp_dir):
+        """chmod must not follow a symlinked artifacts root."""
+        plan = self._plan()
+        outside = os.path.join(tmp_dir, "outside-root")
+        os.rename("artifacts", outside)
+        os.symlink(outside, "artifacts")
+        modes = {}
+        for entry in plan:
+            os.chmod(entry["path"], 0o444)
+            modes[entry["path"]] = os.stat(entry["path"]).st_mode
+        tasks_dir = os.path.dirname(plan[0]["path"])
+        modes[tasks_dir] = os.stat(tasks_dir).st_mode
+        submit_module._unseal_epic_files(plan)
+        for path, mode in modes.items():
+            assert os.stat(path).st_mode == mode
+
     @pytest.mark.parametrize("issue_type,created", [("Epic", 0), ("Outcome", 1)])
     def test_fresh_submission_uses_actual_type_of_incorporated_issue(
             self, tmp_dir, submission_boundaries, issue_type, created):

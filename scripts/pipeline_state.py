@@ -286,7 +286,7 @@ def _domain_files(domain, strat_id):
     return sorted(p for p in paths if os.path.islink(p) or os.path.isfile(p))
 
 
-def _symlinked_component(path):
+def symlinked_component(path):
     """First component of a relative path that is a symlink, else None.
 
     Includes the final component. Used to refuse restoring through a
@@ -381,7 +381,7 @@ def _invalidate_snapshots(strat_id):
         return
     for domain in ("epic-tasks", "epic-reviews"):
         dest = os.path.join(VALIDATED_DIR, strat_id, domain)
-        bad = _symlinked_component(dest)
+        bad = symlinked_component(dest)
         if bad:
             print(f"WARNING: not invalidating {strat_id} {domain}: {bad} is"
                   " a symlink", file=sys.stderr)
@@ -414,8 +414,8 @@ def _freeze_consumed(phase):
         if not _safe_id(strat_id):
             continue
         dest = os.path.join(VALIDATED_DIR, strat_id, domain)
-        bad = (_symlinked_component(dest)
-               or _symlinked_component(os.path.join("artifacts", domain)))
+        bad = (symlinked_component(dest)
+               or symlinked_component(os.path.join("artifacts", domain)))
         if bad:
             print(f"WARNING: not freezing {strat_id} {domain}: {bad} is a"
                   " symlink", file=sys.stderr)
@@ -456,7 +456,7 @@ def _restore_validated(ids):
         for domain in sorted(set(FREEZE_DOMAINS.values())):
             frozen_dir = os.path.join(VALIDATED_DIR, strat_id, domain)
             artifact_dir = os.path.join("artifacts", domain)
-            bad = _symlinked_component(frozen_dir)
+            bad = symlinked_component(frozen_dir)
             if not bad:
                 if not os.path.isdir(frozen_dir):
                     if (strat_id, domain) in done:
@@ -465,7 +465,7 @@ def _restore_validated(ids):
                             f" snapshot {frozen_dir} is missing or not a"
                             " directory")
                     continue
-                bad = _symlinked_component(artifact_dir)
+                bad = symlinked_component(artifact_dir)
             if bad:
                 errors.append(f"refusing to restore {strat_id} {domain}:"
                               f" {bad} is a symlink")
@@ -509,7 +509,7 @@ def _seal_targets():
     dirs, files = [], []
     for domain in sorted(set(FREEZE_DOMAINS.values())):
         path = os.path.join("artifacts", domain)
-        if _symlinked_component(path) or not os.path.isdir(path):
+        if symlinked_component(path) or not os.path.isdir(path):
             continue
         dirs.append(path)
         with os.scandir(path) as entries:
