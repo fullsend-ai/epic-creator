@@ -292,6 +292,29 @@ class TestFreezeAndVerify:
         assert read_frontmatter(str(epic))[0]["ai_implementability_score"] == 1
         assert outside.read_text() == "untouched\n"
 
+    def test_freeze_does_not_follow_symlinked_snapshot_ancestor(
+            self, workdir, no_scoring, capsys):
+        outside = workdir / "outside-snap"
+        (outside / "epic-tasks").mkdir(parents=True)
+        (outside / "epic-tasks" / "keep.md").write_text("keep\n")
+        (workdir / "tmp/validated").mkdir(parents=True, exist_ok=True)
+        (workdir / "tmp/validated/RHAISTRAT-1").symlink_to(outside)
+        _decomposed(workdir, n=1)
+        assert "not freezing" in capsys.readouterr().err
+        assert [p.name for p in (outside / "epic-tasks").iterdir()] \
+            == ["keep.md"]
+        assert (outside / "epic-tasks" / "keep.md").read_text() == "keep\n"
+
+    def test_freeze_does_not_follow_symlinked_artifact_dir(
+            self, workdir, no_scoring, capsys):
+        outside = workdir / "outside-src"
+        outside.mkdir()
+        (workdir / "artifacts/epic-tasks").rmdir()
+        (workdir / "artifacts/epic-tasks").symlink_to(outside)
+        _decomposed(workdir, n=1)
+        assert "not freezing" in capsys.readouterr().err
+        assert not (workdir / "tmp/validated/RHAISTRAT-1/epic-tasks").exists()
+
     def test_symlinked_artifact_dir_is_not_written_through(
             self, workdir, no_scoring, capsys):
         _decomposed(workdir, n=1)

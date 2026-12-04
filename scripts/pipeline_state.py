@@ -279,28 +279,6 @@ def _domain_files(domain, strat_id):
     return sorted(p for p in paths if os.path.islink(p) or os.path.isfile(p))
 
 
-def _freeze_consumed(phase):
-    """Snapshot the artifacts of an agent phase the pipeline just consumed.
-
-    Runs after the phase's pipeline-side work (score computation), so the
-    snapshot is the state the next phase reviews and the run publishes.
-    """
-    config = PHASE_CONFIG.get(phase, {})
-    domain = FREEZE_DOMAINS.get(config.get("poll_phase"))
-    if config.get("type") != "agent" or not domain:
-        return
-    for strat_id in _read_ids(config.get("ids_file", "")):
-        if not _safe_id(strat_id):
-            continue
-        dest = os.path.join(VALIDATED_DIR, strat_id, domain)
-        if os.path.isdir(dest):
-            shutil.rmtree(dest)
-        os.makedirs(dest)
-        for path in _domain_files(domain, strat_id):
-            if os.path.isfile(path) and not os.path.islink(path):
-                shutil.copy2(path, os.path.join(dest, os.path.basename(path)))
-
-
 def _symlinked_component(path):
     """First component of a relative path that is a symlink, else None.
 
@@ -313,6 +291,37 @@ def _symlinked_component(path):
         if os.path.islink(prefix):
             return prefix
     return None
+
+
+def _freeze_consumed(phase):
+    """Snapshot the artifacts of an agent phase the pipeline just consumed.
+
+    Runs after the phase's pipeline-side work (score computation), so the
+    snapshot is the state the next phase reviews and the run publishes.
+    A snapshot destination or artifact source directory that is (or sits
+    under) a symlink is skipped with a warning, never deleted or written
+    through.
+    """
+    config = PHASE_CONFIG.get(phase, {})
+    domain = FREEZE_DOMAINS.get(config.get("poll_phase"))
+    if config.get("type") != "agent" or not domain:
+        return
+    for strat_id in _read_ids(config.get("ids_file", "")):
+        if not _safe_id(strat_id):
+            continue
+        dest = os.path.join(VALIDATED_DIR, strat_id, domain)
+        bad = (_symlinked_component(dest)
+               or _symlinked_component(os.path.join("artifacts", domain)))
+        if bad:
+            print(f"WARNING: not freezing {strat_id} {domain}: {bad} is a"
+                  " symlink", file=sys.stderr)
+            continue
+        if os.path.isdir(dest):
+            shutil.rmtree(dest)
+        os.makedirs(dest)
+        for path in _domain_files(domain, strat_id):
+            if os.path.isfile(path) and not os.path.islink(path):
+                shutil.copy2(path, os.path.join(dest, os.path.basename(path)))
 
 
 def _restore_validated(ids):
