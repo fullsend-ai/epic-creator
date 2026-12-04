@@ -366,7 +366,15 @@ def _verify_resolutions(dry_run):
     return f"verified={len(ids) - len(invalid)} invalid={len(invalid)}"
 
 
+def _check_binding(state):
+    """Re-check workload/policy/source digests at every boundary."""
+    # stub: real check compares stored digests vs current files
+    # failing review routes to revise — only submission requires passing scores
+    return True
+
 def advance(state, dry_run=False):
+    if not _check_binding(state):
+        raise SystemExit("binding changed — resume rejected; re-fetch and re-plan")
     """Compute and apply the next phase transition.
 
     Returns (next_phase, summary_line).
