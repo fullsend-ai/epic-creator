@@ -27,7 +27,7 @@ sources:
     # lookup that uses it instead of silently mis-resolving.
     ref: main
     paths:
-      - architecture/rhoai-3.6/
+      - architecture/rhoai-3.7-ea.1/
       - overlays/
     role: architecture
 
@@ -42,11 +42,11 @@ sources:
 
 # Where repository keys resolve to namespace path and name. The version
 # folder here must be the one the architecture source's declared paths
-# pin above (rhoai-3.6): the mapping check requires this path to live
+# pin above (rhoai-3.7-ea.1): the mapping check requires this path to live
 # inside a declared path of its source.
 repository_data:
   source: architecture
-  path: architecture/rhoai-3.6/component-map.json
+  path: architecture/rhoai-3.7-ea.1/component-map.json
   # The component map records namespace path and name but no host. The
   # canonical URL is https://<host>/<namespace path>/<name>, all lowercase.
   host: github.com
