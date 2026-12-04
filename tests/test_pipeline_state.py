@@ -314,6 +314,13 @@ class TestFreezeAndVerify:
         _decomposed(workdir, n=1)
         assert "not freezing" in capsys.readouterr().err
         assert not (workdir / "tmp/validated/RHAISTRAT-1/epic-tasks").exists()
+        # The refusal is persisted: verify-final must not publish a domain
+        # that was never frozen, even though its (symlinked) content scores.
+        with pytest.raises(SystemExit) as exc:
+            _verify()
+        assert exc.value.code == 1
+        assert "refused to freeze RHAISTRAT-1 epic-tasks" \
+            in capsys.readouterr().err
 
     def test_symlinked_artifact_dir_is_not_written_through(
             self, workdir, no_scoring, capsys):

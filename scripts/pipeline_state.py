@@ -43,6 +43,9 @@ DISPATCH_MARKER = "tmp/.dispatch-marker"
 # subagent that keeps writing after its completion marker cannot change
 # what gets published.
 VALIDATED_DIR = "tmp/validated"
+# Freezes refused because of a symlink, one line each. VERIFY fails on any
+# entry: a domain that was never frozen cannot be restored or trusted.
+FREEZE_REFUSED_FILE = "tmp/validated-refused.txt"
 
 # Artifact directory (under artifacts/) each poll phase's agent owns.
 FREEZE_DOMAINS = {
@@ -293,6 +296,26 @@ def _symlinked_component(path):
     return None
 
 
+def _record_refused_freeze(line):
+    """Persist a refused freeze for verify-final (never written through a link)."""
+    if os.path.islink(FREEZE_REFUSED_FILE):
+        os.remove(FREEZE_REFUSED_FILE)
+    with open(FREEZE_REFUSED_FILE, "a") as f:
+        f.write(line + "\n")
+
+
+def _refused_freezes(ids):
+    """Recorded refusals for the given IDs, as error lines."""
+    if os.path.islink(FREEZE_REFUSED_FILE):
+        return [f"{FREEZE_REFUSED_FILE} is a symlink"]
+    if not os.path.exists(FREEZE_REFUSED_FILE):
+        return []
+    with open(FREEZE_REFUSED_FILE) as f:
+        lines = [ln.strip() for ln in f if ln.strip()]
+    return [ln for ln in lines
+            if any(ln.startswith(f"refused to freeze {i} ") for i in ids)]
+
+
 def _freeze_consumed(phase):
     """Snapshot the artifacts of an agent phase the pipeline just consumed.
 
@@ -300,7 +323,8 @@ def _freeze_consumed(phase):
     snapshot is the state the next phase reviews and the run publishes.
     A snapshot destination or artifact source directory that is (or sits
     under) a symlink is skipped with a warning, never deleted or written
-    through.
+    through. The refusal is recorded in FREEZE_REFUSED_FILE so that
+    verify-final blocks publication of the never-frozen domain.
     """
     config = PHASE_CONFIG.get(phase, {})
     domain = FREEZE_DOMAINS.get(config.get("poll_phase"))
@@ -315,6 +339,8 @@ def _freeze_consumed(phase):
         if bad:
             print(f"WARNING: not freezing {strat_id} {domain}: {bad} is a"
                   " symlink", file=sys.stderr)
+            _record_refused_freeze(
+                f"refused to freeze {strat_id} {domain}: {bad} is a symlink")
             continue
         if os.path.isdir(dest):
             shutil.rmtree(dest)
@@ -725,6 +751,8 @@ def cmd_init(args):
         os.remove(f)
     if os.path.isdir(VALIDATED_DIR):
         shutil.rmtree(VALIDATED_DIR)
+    if os.path.lexists(FREEZE_REFUSED_FILE):
+        os.remove(FREEZE_REFUSED_FILE)
     state = {
         "phase": "INIT",
         "batch": 0,
@@ -1089,13 +1117,13 @@ def cmd_verify_final(args):
     any epic in the final on-disk state has a null AI implementability score
     or unreadable frontmatter, or when a restore was refused because an
     artifact or snapshot path is a symlink (or a frozen source is not a
-    regular file).
+    regular file), or when a freeze was refused for the same reason.
     """
     ids = list(dict.fromkeys(_read_ids("tmp/pipeline-all-ids.txt")))
     changes, errors = _restore_validated(ids)
     for line in changes:
         print(f"[verify] {line}", file=sys.stderr)
-    problems = errors + _unscored_epics(ids)
+    problems = errors + _refused_freezes(ids) + _unscored_epics(ids)
     if problems:
         print(f"[verify] FAIL: {len(problems)} problem(s), not publishable:",
               file=sys.stderr)
