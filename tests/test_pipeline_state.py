@@ -485,8 +485,113 @@ class TestFreezeAndVerify:
         _epic(workdir, "RHAISTRAT-1-E001-ai-signals.md").write_text("| a |\n")
         _verify()
 
-    def test_no_ids_and_no_freeze_is_a_noop(self, workdir):
+    def test_missing_manifest_blocks_done(self, workdir, capsys):
+        with pytest.raises(SystemExit) as exc:
+            _verify()
+        assert exc.value.code == 1
+        assert "missing or empty" in capsys.readouterr().err
+
+    def test_empty_manifest_blocks_done(self, workdir, capsys):
+        (workdir / "tmp/pipeline-all-ids.txt").write_text("\n")
+        with pytest.raises(SystemExit) as exc:
+            _verify()
+        assert exc.value.code == 1
+        assert "missing or empty" in capsys.readouterr().err
+
+    def test_removed_manifest_after_freeze_blocks_done(
+            self, workdir, no_scoring, capsys):
+        _decomposed(workdir, n=1)
+        (workdir / "tmp/pipeline-all-ids.txt").unlink()
+        _epic(workdir, "RHAISTRAT-1-E001.md").write_text("late rewrite\n")
+        with pytest.raises(SystemExit) as exc:
+            _verify()
+        assert exc.value.code == 1
+        assert "RHAISTRAT-1 has a recorded freeze" in capsys.readouterr().err
+
+    def test_truncated_manifest_blocks_done(
+            self, workdir, no_scoring, capsys):
+        _decomposed(workdir, strat_id="RHAISTRAT-1", n=1)
+        _decomposed(workdir, strat_id="RHAISTRAT-2", n=1)
+        (workdir / "tmp/pipeline-all-ids.txt").write_text("RHAISTRAT-2\n")
+        with pytest.raises(SystemExit) as exc:
+            _verify()
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        assert "RHAISTRAT-1 has a recorded freeze" in err
+        assert "RHAISTRAT-2 has a recorded freeze" not in err
+
+    def test_unsafe_manifest_id_blocks_done(self, workdir, capsys):
+        (workdir / "tmp/pipeline-all-ids.txt").write_text(
+            "RHAISTRAT-1\n../escape\n")
+        with pytest.raises(SystemExit) as exc:
+            _verify()
+        assert exc.value.code == 1
+        assert "unsafe strategy ID" in capsys.readouterr().err
+
+    def test_refused_freeze_id_missing_from_manifest_blocks_done(
+            self, workdir, capsys):
+        from pipeline_state import _record_refused_freeze
+        (workdir / "tmp/pipeline-all-ids.txt").write_text("RHAISTRAT-2\n")
+        _record_refused_freeze(
+            "refused to freeze RHAISTRAT-1 epic-tasks: x is a symlink")
+        with pytest.raises(SystemExit) as exc:
+            _verify()
+        assert exc.value.code == 1
+        assert "RHAISTRAT-1 has a recorded freeze" in capsys.readouterr().err
+
+    def test_rejected_resolution_does_not_resurrect_earlier_attempt(
+            self, workdir, no_scoring, monkeypatch):
+        """A first attempt was frozen; the retry's repository verification
+        rejects the strategy and deletes its artifacts. VERIFY must not
+        restore them from the stale snapshot."""
+        import pipeline_state
+        import repository_resolution
+        _decomposed(workdir, n=2)
+        _write_md(workdir / "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md",
+                  {"strat_id": "RHAISTRAT-1", **CLEAN})
+        advance({"phase": "REVIEW_DECOMP"})
+        monkeypatch.setattr(
+            repository_resolution, "verify_strategy",
+            lambda strat_id: {"strat_id": strat_id, "verified": False,
+                              "errors": ["rejected"]})
+        pipeline_state._verify_resolutions(dry_run=False)
+        review = workdir / "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md"
+        assert not review.exists()
+        assert not _epic(workdir, "RHAISTRAT-1-E001.md").exists()
         _verify()
+        assert not review.exists()
+        assert not _epic(workdir, "RHAISTRAT-1-decomposition.md").exists()
+        assert not _epic(workdir, "RHAISTRAT-1-E001.md").exists()
+        assert not _epic(workdir, "RHAISTRAT-1-E002.md").exists()
+
+    def test_rejected_resolution_removes_late_rewrites(
+            self, workdir, no_scoring, monkeypatch):
+        import pipeline_state
+        import repository_resolution
+        _decomposed(workdir, n=1)
+        monkeypatch.setattr(
+            repository_resolution, "verify_strategy",
+            lambda strat_id: {"strat_id": strat_id, "verified": False,
+                              "errors": ["rejected"]})
+        pipeline_state._verify_resolutions(dry_run=False)
+        _write_epics(workdir, "RHAISTRAT-1", 1, UNSCORED)  # late writer
+        _verify()
+        assert not _epic(workdir, "RHAISTRAT-1-E001.md").exists()
+
+    def test_invalidate_refuses_symlinked_snapshot(
+            self, workdir, no_scoring, capsys):
+        import pipeline_state
+        outside = workdir / "outside-snap"
+        (outside / "epic-tasks").mkdir(parents=True)
+        (outside / "epic-tasks" / "keep.md").write_text("keep\n")
+        (workdir / "tmp/validated").mkdir(parents=True, exist_ok=True)
+        (workdir / "tmp/validated/RHAISTRAT-1").symlink_to(outside)
+        pipeline_state._invalidate_snapshots("RHAISTRAT-1")
+        assert "not invalidating" in capsys.readouterr().err
+        assert (outside / "epic-tasks" / "keep.md").read_text() == "keep\n"
+        (workdir / "tmp/pipeline-all-ids.txt").write_text("RHAISTRAT-1\n")
+        with pytest.raises(SystemExit):
+            _verify()
 
     def test_review_consumption_does_not_refreeze_epics(
             self, workdir, no_scoring):

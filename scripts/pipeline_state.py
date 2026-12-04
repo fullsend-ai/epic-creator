@@ -344,6 +344,58 @@ def _refused_freezes(ids):
             if any(ln.startswith(f"refused to freeze {i} ") for i in ids)]
 
 
+def _recorded_freeze_ids():
+    """IDs named by any recorded freeze or refusal, unfiltered by scope.
+
+    Returns (ids, errors). verify-final reconciles its scope against this,
+    so an ID that was frozen (or refused) cannot drop out of the manifest.
+    """
+    ids = set()
+    errors = []
+    for path, id_index, prefix in (
+            (FREEZE_DONE_FILE, 1, ["frozen"]),
+            (FREEZE_REFUSED_FILE, 3, ["refused", "to", "freeze"])):
+        if os.path.islink(path):
+            errors.append(f"{path} is a symlink")
+            continue
+        if not os.path.exists(path):
+            continue
+        with open(path) as f:
+            for line in f:
+                parts = line.strip().split(" ")
+                if parts[:len(prefix)] == prefix and len(parts) > id_index:
+                    ids.add(parts[id_index])
+    return ids, errors
+
+
+def _invalidate_snapshots(strat_id):
+    """Empty a strategy's decomposition and review snapshots.
+
+    Used when repository verification deletes the strategy's epic and
+    review artifacts: a snapshot from an earlier attempt must not let
+    verify-final restore them. The snapshot is replaced by an empty one
+    and the frozen record kept, so VERIFY removes anything that
+    reappears for the ID instead of leaving the domain unchecked.
+    """
+    if not _safe_id(strat_id):
+        return
+    for domain in ("epic-tasks", "epic-reviews"):
+        dest = os.path.join(VALIDATED_DIR, strat_id, domain)
+        bad = _symlinked_component(dest)
+        if bad:
+            print(f"WARNING: not invalidating {strat_id} {domain}: {bad} is"
+                  " a symlink", file=sys.stderr)
+            _record_refused_freeze(
+                f"refused to freeze {strat_id} {domain}: {bad} is a symlink")
+            continue
+        if os.path.isdir(dest):
+            shutil.rmtree(dest)
+        elif os.path.lexists(dest):
+            os.remove(dest)
+        os.makedirs(dest)
+        _record_frozen(strat_id, domain)
+
+
 def _freeze_consumed(phase):
     """Snapshot the artifacts of an agent phase the pipeline just consumed.
 
@@ -535,6 +587,9 @@ def _verify_resolutions(dry_run):
                     os.remove(stale)
                     print(f"  removed stale {stale} (resolution rejected)",
                           file=sys.stderr)
+            # An earlier attempt may have frozen these artifacts; VERIFY
+            # would restore them from that snapshot.
+            _invalidate_snapshots(strat_id)
     return f"verified={len(ids) - len(invalid)} invalid={len(invalid)}"
 
 
@@ -1160,13 +1215,29 @@ def cmd_verify_final(args):
     any epic in the final on-disk state has a null AI implementability score
     or unreadable frontmatter, or when a restore was refused because an
     artifact or snapshot path is a symlink (or a frozen source is not a
-    regular file), or when a freeze was refused for the same reason.
+    regular file), or when a freeze was refused for the same reason. Also
+    exits 1 when the strategy scope (tmp/pipeline-all-ids.txt) is missing,
+    empty, holds an unsafe ID, or omits an ID with a recorded freeze.
     """
-    ids = list(dict.fromkeys(_read_ids("tmp/pipeline-all-ids.txt")))
+    manifest = "tmp/pipeline-all-ids.txt"
+    ids = list(dict.fromkeys(_read_ids(manifest)))
+    scope_problems = []
+    if os.path.islink(manifest):
+        scope_problems.append(f"{manifest} is a symlink")
+    if not ids:
+        scope_problems.append(
+            f"{manifest} is missing or empty: no strategy scope to verify")
+    scope_problems += [f"unsafe strategy ID in {manifest}: {i!r}"
+                       for i in ids if not _safe_id(i)]
+    recorded, record_errors = _recorded_freeze_ids()
+    scope_problems += record_errors
+    scope_problems += [f"{i} has a recorded freeze but is not in {manifest}"
+                       for i in sorted(recorded - set(ids))]
     changes, errors = _restore_validated(ids)
     for line in changes:
         print(f"[verify] {line}", file=sys.stderr)
-    problems = errors + _refused_freezes(ids) + _unscored_epics(ids)
+    problems = (scope_problems + errors + _refused_freezes(ids)
+                + _unscored_epics(ids))
     if problems:
         print(f"[verify] FAIL: {len(problems)} problem(s), not publishable:",
               file=sys.stderr)
