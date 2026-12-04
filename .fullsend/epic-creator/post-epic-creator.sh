@@ -26,8 +26,16 @@ if [[ -d "${REPO_DIR}/tmp" ]]; then
 fi
 
 if [[ -d "${REPO_DIR}/artifacts" ]]; then
+  # A run that reached DONE sealed its artifact domains read-only (no write
+  # bits on files or directories). A sealed previous copy would block rm -rf,
+  # and cp -R keeps the mode bits with or without -p, so restore owner write
+  # before removing and again after copying.
+  if [[ -d "${TARGET_REPO_DIR}/artifacts" ]]; then
+    chmod -R u+w "${TARGET_REPO_DIR}/artifacts"
+  fi
   rm -rf "${TARGET_REPO_DIR}/artifacts"
   cp -R -p "${REPO_DIR}/artifacts" "${TARGET_REPO_DIR}/"
+  chmod -R u+w "${TARGET_REPO_DIR}/artifacts"
 fi
 
 case "${ACTION}" in

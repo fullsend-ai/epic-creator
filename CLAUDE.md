@@ -132,6 +132,15 @@ When `tmp/pipeline-state.yaml` exists and the phase is not DONE:
    re-run the same command.
 3. Do not wait for agent-completion notifications — the wait-for-wave command
    is unrelated to the Agent tool's notification system.
+4. When wait-for-wave exits 0, `TaskStop` that wave's agents that are still
+   running. On every exit path, stop background agents before ending the
+   session: a late write after consumption fails the run before DONE.
+5. A run that reaches DONE leaves the artifact directories sealed read-only
+   (no write bits on files or directories). Consumers that copy or remove
+   `artifacts/` after DONE must restore owner write first, as
+   `post-epic-creator.sh` does (`chmod -R u+w`). The next `init` unseals them.
+   The pre-DONE backstop records baselines per consumed phase, so it does not
+   catch a late write between two consumptions, only after the last one.
 
 ## Eval Dataset Anonymization
 

@@ -6,7 +6,7 @@ Phase tracking, config, and transition logic for epic-decompose.
 Usage:
     python3 scripts/pipeline_state.py init [--batch-size N] [--headless]
     python3 scripts/pipeline_state.py get-phase
-    python3 scripts/pipeline_state.py set-phase <PHASE>
+    python3 scripts/pipeline_state.py set-phase BATCH_START
     python3 scripts/pipeline_state.py get-phase-config
     python3 scripts/pipeline_state.py run-phase
     python3 scripts/pipeline_state.py advance [--dry-run]
@@ -19,8 +19,11 @@ Usage:
 
 import argparse
 import glob
+import hashlib
+import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -29,7 +32,8 @@ import yaml
 
 # Resolver paths come from the module that owns them, so a change to the
 # manifest or artifact location is one edit, not three.
-from repository_paths import MANIFEST_PATH, marker_path, request_path, result_path
+from repository_paths import (MANIFEST_PATH, RESOLUTION_DIR, marker_path,
+                              request_path, result_path)
 
 STATE_FILE = "tmp/pipeline-state.yaml"
 WAVE_IDS_FILE = "tmp/pipeline-wave-ids.txt"
@@ -235,6 +239,146 @@ def _compute_ai_scores(ids_file):
         print(result.stderr, file=sys.stderr)
 
 
+# ---------- Validated-state integrity ----------
+#
+# Completion is a marker file, not a process exit, so a subagent can keep
+# writing after the pipeline has consumed its artifacts. The dispatcher
+# TaskStops wave agents at consumption (SKILL.md); this is the backstop that
+# makes a failure of that layer visible instead of silently published:
+# record what was validated, compare before DONE, seal on exit. A backstop
+# against accidental late writes, not a security boundary — and there is
+# deliberately no restore: a detected late writer fails the run.
+
+STATE_MANIFEST_FILE = "tmp/pipeline-manifest.json"
+VALIDATED_DOMAINS = ("artifacts/strat-tasks", "artifacts/epic-tasks",
+                     "artifacts/epic-reviews", RESOLUTION_DIR)
+_WRITE_BITS = stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH
+
+
+def _hash_ids(ids):
+    """Return {ID: {path: sha256}} for each ID's files in the validated domains."""
+    hashes = {}
+    for strat_id in ids:
+        sid = glob.escape(strat_id)
+        entry = {}
+        for domain in VALIDATED_DOMAINS:
+            for pattern in (f"{sid}.*", f"{sid}-*"):
+                for path in glob.glob(os.path.join(domain, pattern)):
+                    try:
+                        with open(path, "rb") as f:
+                            entry[path] = hashlib.sha256(f.read()).hexdigest()
+                    except (FileNotFoundError, IsADirectoryError):
+                        pass  # deleted mid-scan: absent, like any deletion
+        hashes[strat_id] = entry
+    return hashes
+
+
+def _record_manifest(ids):
+    """Record the consumed IDs' validated state, replacing their old entries.
+
+    Known limit of the backstop: the baseline is replaced for every
+    validated domain each time an agent phase is consumed, so a late write
+    that lands between two consumptions (e.g. after DECOMPOSE and before
+    REVIEW_DECOMP is consumed) becomes the new baseline, and a deleted epic
+    also passes the null-score check. The backstop covers late writes after
+    the last consumed phase. Per-phase tracking is a deliberate omission.
+    """
+    manifest = {}
+    if os.path.exists(STATE_MANIFEST_FILE):
+        with open(STATE_MANIFEST_FILE) as f:
+            manifest = json.load(f)
+    manifest.update(_hash_ids(ids))
+    os.makedirs(os.path.dirname(STATE_MANIFEST_FILE), exist_ok=True)
+    with open(STATE_MANIFEST_FILE, "w") as f:
+        json.dump(manifest, f, indent=1, sort_keys=True)
+
+
+def _manifest_mismatches(manifest):
+    current = _hash_ids(manifest)
+    problems = []
+    for strat_id, recorded in sorted(manifest.items()):
+        now = current[strat_id]
+        for path in sorted(set(recorded) | set(now)):
+            if path not in now:
+                problems.append(f"{path} was deleted")
+            elif path not in recorded:
+                problems.append(f"{path} was created")
+            elif now[path] != recorded[path]:
+                problems.append(f"{path} was modified")
+    return problems
+
+
+def _null_score_epics(ids):
+    """Epics that carry a signal block but a null score or class.
+
+    Mirrors compute_ai_scores.py: Investigation epics are scored from an
+    investigation_signals dict, every other epic from a non-empty ai_signals
+    dict; branch epics ({ID}-BRANCH-<X>-E00N.md) are included.
+    """
+    from artifact_utils import read_frontmatter
+    found = []
+    for strat_id in ids:
+        sid = glob.escape(strat_id)
+        paths = (glob.glob(f"artifacts/epic-tasks/{sid}-E*.md")
+                 + glob.glob(f"artifacts/epic-tasks/{sid}-BRANCH-*-E*.md"))
+        for path in sorted(paths):
+            try:
+                data, _ = read_frontmatter(path)
+            except (OSError, UnicodeDecodeError, yaml.YAMLError):
+                continue  # unreadable: the manifest comparison reports changes
+            if data.get("type") == "Investigation":
+                scored = isinstance(data.get("investigation_signals"), dict)
+            else:
+                signals = data.get("ai_signals")
+                scored = bool(signals) and isinstance(signals, dict)
+            if scored and (data.get("ai_implementability_score") is None
+                           or data.get("ai_implementability") is None):
+                found.append(path)
+    return found
+
+
+def _load_manifest():
+    with open(STATE_MANIFEST_FILE) as f:
+        return json.load(f)
+
+
+def _verify_validated_state():
+    """Compare, null-score check, compare again. Returns a list of problems."""
+    if not os.path.exists(STATE_MANIFEST_FILE):
+        return [f"no validated-state manifest at {STATE_MANIFEST_FILE}"]
+    manifest = _load_manifest()
+    first = _manifest_mismatches(manifest)
+    nulls = [f"{path} has a signal block but a null AI implementability"
+             " score or class" for path in _null_score_epics(manifest)]
+    # A second comparison catches a writer that is active right now.
+    second = [f"{p} during verification"
+              for p in _manifest_mismatches(manifest) if p not in first]
+    return first + nulls + second
+
+
+def _set_sealed(sealed):
+    """Make the validated domains read-only (sealed) or owner-writable again.
+
+    Symlinked domain directories are left alone so chmod never reaches
+    outside the artifacts tree; only regular files directly inside each
+    domain are touched.
+    """
+    for domain in VALIDATED_DOMAINS:
+        if os.path.islink(domain) or not os.path.isdir(domain):
+            continue
+        if not sealed:
+            os.chmod(domain, os.stat(domain).st_mode | stat.S_IWUSR)
+        with os.scandir(domain) as entries:
+            for entry in entries:
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                mode = entry.stat(follow_symlinks=False).st_mode
+                os.chmod(entry.path, (mode & ~_WRITE_BITS) if sealed
+                         else (mode | stat.S_IWUSR))
+        if sealed:
+            os.chmod(domain, os.stat(domain).st_mode & ~_WRITE_BITS)
+
+
 # ---------- Transition logic ----------
 
 MAIN_SEQUENCE = ["FETCH", "DECOMPOSE", "REVIEW_DECOMP"]
@@ -299,13 +443,31 @@ def advance(state, dry_run=False):
     """Compute and apply the next phase transition.
 
     Returns (next_phase, summary_line).
+
+    Leaving an agent phase is the moment the pipeline consumes that phase's
+    artifacts. After the transition's own writes (scoring, revised-flag
+    resets, rejected-resolution cleanup), the validated-state manifest is
+    re-recorded for every ID the phase covered, so the check before DONE
+    compares against exactly what the pipeline validated.
     """
+    config = PHASE_CONFIG.get(state["phase"], {})
+    consumed = None
+    if config.get("type") == "agent" and not dry_run:
+        consumed = _read_ids(config["ids_file"])
+    next_phase, summary = _transition(state, dry_run)
+    if consumed is not None:
+        _record_manifest(consumed)
+    return next_phase, summary
+
+
+def _transition(state, dry_run):
     phase = state["phase"]
 
     # --- BATCH_START: reset counters, populate active IDs ---
     if phase == "BATCH_START":
         batch = state.get("batch", 0) + 1
         if not dry_run:
+            _set_sealed(False)
             state["batch"] = batch
             batch_file = f"tmp/pipeline-batch-{batch}-ids.txt"
             _copy_ids(batch_file, "tmp/pipeline-active-ids.txt")
@@ -477,10 +639,29 @@ def advance(state, dry_run=False):
                 f"ERROR_COLLECT: retry batch {batch} with {n} error IDs\n"
                 f"ERROR_COLLECT → BATCH_START")
 
-    # --- REPORT → DONE (with optional announce) ---
+    # --- REPORT → DONE: verify the validated state, seal, announce ---
     if phase == "REPORT":
-        if not dry_run and state.get("announce_complete"):
-            _run_script("python3 scripts/finish.py")
+        if not dry_run:
+            problems = _verify_validated_state()
+            if not problems:
+                _set_sealed(True)
+                # A write landing between the last comparison and the seal
+                # went unchecked: compare once more now that it is sealed.
+                problems = [f"{p} while sealing"
+                            for p in _manifest_mismatches(_load_manifest())]
+            if problems:
+                print("ERROR: late writer detected: the artifacts no longer"
+                      " match the state the pipeline validated. DONE is"
+                      " blocked.", file=sys.stderr)
+                for problem in problems:
+                    print(f"  {problem}", file=sys.stderr)
+                print("An agent wrote after its wave was consumed, so"
+                      " stopping wave agents at consumption failed. Stop the"
+                      " run and report it. Do not restore, re-run or skip"
+                      " this phase.", file=sys.stderr)
+                sys.exit(1)
+            if state.get("announce_complete"):
+                _run_script("python3 scripts/finish.py")
         return "DONE", "REPORT → DONE"
 
     print(f"No transition defined for phase: {phase}", file=sys.stderr)
@@ -520,10 +701,13 @@ def cmd_init(args):
             sys.exit(2)  # configuration/source failure — as verify.py
 
     os.makedirs("tmp", exist_ok=True)
+    # A previous run's DONE sealed the validated domains read-only.
+    _set_sealed(False)
     for f in glob.glob("tmp/pipeline-batch-*-ids.txt"):
         os.remove(f)
-    if os.path.exists(DISPATCH_MARKER):
-        os.remove(DISPATCH_MARKER)
+    for f in (DISPATCH_MARKER, STATE_MANIFEST_FILE):
+        if os.path.exists(f):
+            os.remove(f)
     # Clear stale resolve-completion markers: preparation only runs for
     # strategies whose marker is absent, so a leftover marker would make
     # a changed strategy reuse the previous run's request and result.
@@ -554,8 +738,13 @@ def cmd_get_phase(args):
 
 
 def cmd_set_phase(args):
-    if not args or args[0] not in PHASES:
-        print(f"Usage: set-phase <PHASE>\nValid phases: {', '.join(PHASES)}",
+    # Only starting the pipeline is a valid jump. Every other phase is
+    # reached through next-action, so no phase (REPORT and the checks before
+    # DONE included) can be skipped.
+    if args != ["BATCH_START"]:
+        print("Usage: set-phase BATCH_START\n"
+              "set-phase only starts the pipeline. Every other phase is"
+              " reached through next-action; phases cannot be skipped.",
               file=sys.stderr)
         sys.exit(1)
     state = _load_state()
@@ -874,6 +1063,12 @@ def cmd_set(args):
         if "=" not in arg:
             print(f"Invalid key=value: {arg}", file=sys.stderr)
             sys.exit(1)
+        if arg.split("=", 1)[0] == "phase":
+            print("set: the phase key is not settable. Use"
+                  " set-phase BATCH_START to start the pipeline; every other"
+                  " phase is reached through next-action.", file=sys.stderr)
+            sys.exit(1)
+    for arg in args:
         k, v = arg.split("=", 1)
         if v.isdigit():
             v = int(v)
@@ -958,7 +1153,10 @@ Resume the dispatch loop:
   3. If action == run_script: python3 scripts/pipeline_state.py run-phase, then go to 1
   4. If action == launch_wave:
      a. For each agent in agents: launch background Agent(prompt=vars + "\\n\\nRead " + prompt_file + " and follow all instructions exactly.", subagent_type if present)
-     b. python3 scripts/pipeline_state.py wait-for-wave (re-run on exit 3), then go to 1"""
+     b. python3 scripts/pipeline_state.py wait-for-wave (re-run on exit 3)
+     c. On exit 0: TaskStop every agent of that wave still running, then go to 1
+  On any failure: TaskStop every background agent still running, report and stop.
+  Never end the session with background agents running."""
 
 
 def cmd_dispatch_context(args):
