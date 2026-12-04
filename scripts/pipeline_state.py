@@ -46,6 +46,10 @@ VALIDATED_DIR = "tmp/validated"
 # Freezes refused because of a symlink, one line each. VERIFY fails on any
 # entry: a domain that was never frozen cannot be restored or trusted.
 FREEZE_REFUSED_FILE = "tmp/validated-refused.txt"
+# Successful freezes, one "frozen <id> <domain>" line each. VERIFY requires
+# every listed snapshot to still be a real directory: a deleted or replaced
+# snapshot must not look like a domain that was never frozen.
+FREEZE_DONE_FILE = "tmp/validated-frozen.txt"
 
 # Artifact directory (under artifacts/) each poll phase's agent owns.
 FREEZE_DOMAINS = {
@@ -304,6 +308,30 @@ def _record_refused_freeze(line):
         f.write(line + "\n")
 
 
+def _record_frozen(strat_id, domain):
+    """Persist a successful freeze for verify-final (never written through a link)."""
+    line = f"frozen {strat_id} {domain}"
+    if os.path.islink(FREEZE_DONE_FILE):
+        os.remove(FREEZE_DONE_FILE)
+    if line in _read_ids(FREEZE_DONE_FILE):
+        return
+    with open(FREEZE_DONE_FILE, "a") as f:
+        f.write(line + "\n")
+
+
+def _frozen_domains(ids):
+    """Set of (id, domain) freezes recorded as successful, plus error lines."""
+    if os.path.islink(FREEZE_DONE_FILE):
+        return set(), [f"{FREEZE_DONE_FILE} is a symlink"]
+    wanted = set(ids)
+    done = set()
+    for line in _read_ids(FREEZE_DONE_FILE):
+        parts = line.split(" ")
+        if len(parts) == 3 and parts[0] == "frozen" and parts[1] in wanted:
+            done.add((parts[1], parts[2]))
+    return done, []
+
+
 def _refused_freezes(ids):
     """Recorded refusals for the given IDs, as error lines."""
     if os.path.islink(FREEZE_REFUSED_FILE):
@@ -346,32 +374,46 @@ def _freeze_consumed(phase):
             shutil.rmtree(dest)
         os.makedirs(dest)
         for path in _domain_files(domain, strat_id):
-            if os.path.isfile(path) and not os.path.islink(path):
+            if os.path.islink(path):
+                print(f"WARNING: not freezing {path}: it is a symlink",
+                      file=sys.stderr)
+                _record_refused_freeze(
+                    f"refused to freeze {strat_id} {domain}:"
+                    f" {path} is a symlink")
+            elif os.path.isfile(path):
                 shutil.copy2(path, os.path.join(dest, os.path.basename(path)))
+        _record_frozen(strat_id, domain)
 
 
 def _restore_validated(ids):
     """Make on-disk artifacts match the frozen state for each ID.
 
     Removes files created after the freeze and restores frozen files that
-    were changed or deleted. Domains never frozen for an ID are left alone.
-    A domain whose artifact or snapshot directory (or any ancestor) is a
-    symlink, or whose snapshot holds a non-regular file, is refused and
-    reported as an error rather than read or written through.
+    were changed or deleted. Domains never frozen for an ID are left alone;
+    a domain recorded as frozen whose snapshot is missing or not a directory
+    is an error. A domain whose artifact or snapshot directory (or any
+    ancestor) is a symlink, or whose snapshot holds a non-regular file, is
+    refused and reported as an error rather than read or written through.
     Returns (changes, errors): lists of human-readable lines.
     """
     changes = []
-    errors = []
+    done, errors = _frozen_domains(ids)
     for strat_id in ids:
         if not _safe_id(strat_id):
             continue
         for domain in sorted(set(FREEZE_DOMAINS.values())):
             frozen_dir = os.path.join(VALIDATED_DIR, strat_id, domain)
-            if not os.path.isdir(frozen_dir):
-                continue
             artifact_dir = os.path.join("artifacts", domain)
-            bad = (_symlinked_component(frozen_dir)
-                   or _symlinked_component(artifact_dir))
+            bad = _symlinked_component(frozen_dir)
+            if not bad:
+                if not os.path.isdir(frozen_dir):
+                    if (strat_id, domain) in done:
+                        errors.append(
+                            f"refusing to restore {strat_id} {domain}:"
+                            f" snapshot {frozen_dir} is missing or not a"
+                            " directory")
+                    continue
+                bad = _symlinked_component(artifact_dir)
             if bad:
                 errors.append(f"refusing to restore {strat_id} {domain}:"
                               f" {bad} is a symlink")
@@ -751,8 +793,9 @@ def cmd_init(args):
         os.remove(f)
     if os.path.isdir(VALIDATED_DIR):
         shutil.rmtree(VALIDATED_DIR)
-    if os.path.lexists(FREEZE_REFUSED_FILE):
-        os.remove(FREEZE_REFUSED_FILE)
+    for marker in (FREEZE_REFUSED_FILE, FREEZE_DONE_FILE):
+        if os.path.lexists(marker):
+            os.remove(marker)
     state = {
         "phase": "INIT",
         "batch": 0,

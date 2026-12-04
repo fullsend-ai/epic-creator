@@ -396,6 +396,68 @@ class TestFreezeAndVerify:
         assert exc.value.code == 1
         assert "not regular files" in capsys.readouterr().err
 
+    def test_symlinked_epic_at_freeze_time_blocks_done(
+            self, workdir, no_scoring, capsys):
+        outside = workdir / "outside.md"
+        outside.write_text("untouched\n")
+        (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
+        (workdir / "tmp/pipeline-all-ids.txt").write_text("RHAISTRAT-1\n")
+        _write_epics(workdir, "RHAISTRAT-1", 2)
+        epic = _epic(workdir, "RHAISTRAT-1-E002.md")
+        epic.unlink()
+        epic.symlink_to(outside)
+        advance({"phase": "DECOMPOSE"})
+        assert "not freezing" in capsys.readouterr().err
+        with pytest.raises(SystemExit) as exc:
+            _verify()
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        assert "refused to freeze RHAISTRAT-1 epic-tasks" in err
+        assert "RHAISTRAT-1-E002.md is a symlink" in err
+        assert outside.read_text() == "untouched\n"
+
+    def test_symlinked_strategy_at_freeze_time_blocks_done(
+            self, workdir, no_scoring, capsys):
+        outside = workdir / "outside.md"
+        outside.write_text("untouched\n")
+        (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
+        (workdir / "tmp/pipeline-all-ids.txt").write_text("RHAISTRAT-1\n")
+        strat = workdir / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        strat.parent.mkdir(parents=True, exist_ok=True)
+        strat.symlink_to(outside)
+        advance({"phase": "FETCH"})
+        assert not (workdir / "tmp/validated/RHAISTRAT-1/strat-tasks"
+                    / "RHAISTRAT-1.md").exists()
+        with pytest.raises(SystemExit) as exc:
+            _verify()
+        assert exc.value.code == 1
+        assert "refused to freeze RHAISTRAT-1 strat-tasks" \
+            in capsys.readouterr().err
+
+    def test_deleted_snapshot_blocks_done(self, workdir, no_scoring, capsys):
+        import shutil
+        _decomposed(workdir, n=1)
+        shutil.rmtree(workdir / "tmp/validated/RHAISTRAT-1")
+        _epic(workdir, "RHAISTRAT-1-E001.md").write_text("late rewrite\n")
+        with pytest.raises(SystemExit) as exc:
+            _verify()
+        assert exc.value.code == 1
+        assert "snapshot" in capsys.readouterr().err
+        assert _epic(workdir, "RHAISTRAT-1-E001.md").read_text() \
+            == "late rewrite\n"
+
+    def test_dangling_snapshot_symlink_blocks_done(
+            self, workdir, no_scoring, capsys):
+        import shutil
+        _decomposed(workdir, n=1)
+        snap = workdir / "tmp/validated/RHAISTRAT-1/epic-tasks"
+        shutil.rmtree(snap)
+        snap.symlink_to(workdir / "does-not-exist")
+        with pytest.raises(SystemExit) as exc:
+            _verify()
+        assert exc.value.code == 1
+        assert "is a symlink" in capsys.readouterr().err
+
     def test_null_score_in_validated_state_blocks_done(
             self, workdir, no_scoring, capsys):
         _decomposed(workdir, n=2, fm=UNSCORED)
