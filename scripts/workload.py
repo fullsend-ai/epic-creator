@@ -33,8 +33,16 @@ def load_registry(workloads_dir=WORKLOADS_DIR):
     schema = json.loads(SCHEMA_PATH.read_text())
     by_id: dict = {}
     bindings: dict = {}
-    for yf in sorted(workloads_dir.glob("*.yaml")):
-        data = yaml.safe_load(yf.read_text()) or {}
+    for yf in sorted(workloads_dir.glob("*.yaml")):  # top-level only, never _schema
+        raw = yaml.safe_load(yf.read_text()) or {}
+        # derivable defaults (ADR: for example, id_pattern, attachment_template)
+        src = raw.get("source", {})
+        if "id_pattern" not in src and "project" in src:
+            src["id_pattern"] = f'^{src["project"]}-\\d+$' 
+        if "attachment_template" not in src:
+            src["attachment_template"] = "{key}-strategy.md"
+        raw["source"] = src
+        data = raw
         jsonschema.validate(data, schema)
         wid = data["id"]
         if wid in by_id:
