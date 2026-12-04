@@ -21,6 +21,7 @@ Environment variables:
 """
 
 import argparse
+import errno
 import glob
 import http.client
 import os
@@ -776,6 +777,31 @@ def _publish_repository_info(server, user, token, plan, id_to_jira_key):
     return errors
 
 
+def _unseal_epic_files(plan):
+    """Make this submission's epic files writable before any Jira write.
+
+    pipeline_state.py verify-final seals the validated artifact directories
+    read-only, and the post-script copy keeps those modes. submit.py saves
+    jira_key into each epic file right after creating the Jira issue, so a
+    sealed file would fail that write and leave a duplicate-prone half
+    submission. Only the epic files in the plan and their directories are
+    touched; symlinks are skipped so chmod cannot reach outside the
+    artifacts. Raises OSError when a file cannot be made writable.
+    """
+    dirs = {os.path.dirname(entry["path"]) or "." for entry in plan}
+    for path in sorted(dirs):
+        if not os.path.islink(path) and os.path.isdir(path):
+            os.chmod(path, os.stat(path).st_mode | 0o700)
+    for entry in plan:
+        path = entry["path"]
+        if os.path.islink(path):
+            continue
+        os.chmod(path, os.stat(path).st_mode | 0o200)
+        if not os.access(path, os.W_OK):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES),
+                                  path)
+
+
 def _submit_strategy(server, user, token, strat_id, plan, dry_run,
                      artifacts_dir="artifacts", repo_mode=False,
                      checked_fields=None):
@@ -817,6 +843,7 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
         "its checks enabled. Preserve the original artifacts and recorded "
         "jira_key values for partial resumes.")
     try:
+        _unseal_epic_files(plan)
         verify_jira_auth(server, user, token)
         # A fresh breakdown must still be eligible at the actual write boundary.
         # Recorded keys identify partial submissions that this script can resume.

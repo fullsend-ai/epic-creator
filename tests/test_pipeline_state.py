@@ -789,3 +789,72 @@ class TestSecondRestoreAndSeal:
         assert (workdir / "artifacts/epic-tasks").stat().st_mode & 0o200
         assert all(f.stat().st_mode & 0o200
                    for f in (workdir / "artifacts/epic-tasks").iterdir())
+
+
+class TestVerifyFinalSecondPassAndSealErrors:
+    def test_second_restore_refusal_fails_verify(
+            self, workdir, no_scoring, monkeypatch, capsys):
+        """An artifact dir turned into a symlink between the two restores."""
+        import shutil
+        import pipeline_state
+        _decomposed(workdir, n=1)
+        outside = workdir / "outside"
+        outside.mkdir()
+        real = pipeline_state._restore_validated
+        calls = []
+
+        def restore(ids):
+            result = real(ids)
+            calls.append(1)
+            if len(calls) == 1:
+                assert result[1] == []  # the first pass was clean
+                shutil.rmtree(workdir / "artifacts/epic-tasks")
+                (workdir / "artifacts/epic-tasks").symlink_to(outside)
+            return result
+        monkeypatch.setattr(pipeline_state, "_restore_validated", restore)
+        with pytest.raises(SystemExit) as exc:
+            _verify()
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        assert "refusing to restore RHAISTRAT-1 epic-tasks" in err
+        assert len(calls) == 2
+
+    def test_second_restore_refusal_without_changes_fails_verify(
+            self, workdir, no_scoring, monkeypatch, capsys):
+        import pipeline_state
+        _decomposed(workdir, n=1)
+        real = pipeline_state._restore_validated
+        calls = []
+
+        def restore(ids):
+            calls.append(1)
+            if len(calls) == 1:
+                return real(ids)
+            return [], ["refusing to restore RHAISTRAT-1 epic-tasks: gone"]
+        monkeypatch.setattr(pipeline_state, "_restore_validated", restore)
+        with pytest.raises(SystemExit) as exc:
+            _verify()
+        assert exc.value.code == 1
+        assert "refusing to restore RHAISTRAT-1 epic-tasks" in (
+            capsys.readouterr().err)
+
+    def test_partial_seal_failure_fails_verify(
+            self, workdir, no_scoring, monkeypatch, capsys):
+        _decomposed(workdir, n=3)
+        real_chmod = os.chmod
+
+        def chmod(path, mode, *args, **kwargs):
+            if (str(path).endswith("RHAISTRAT-1-E002.md")
+                    and mode & 0o222 == 0):
+                raise PermissionError(1, "Operation not permitted", str(path))
+            return real_chmod(path, mode, *args, **kwargs)
+        monkeypatch.setattr(os, "chmod", chmod)
+        with pytest.raises(SystemExit) as exc:
+            _verify()
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        assert "could not seal artifacts" in err
+        assert "RHAISTRAT-1-E002.md" in err
+        # The other paths were still sealed despite the failure.
+        assert _epic(workdir, "RHAISTRAT-1-E001.md").stat().st_mode & 0o222 == 0
+        assert _epic(workdir, "RHAISTRAT-1-E003.md").stat().st_mode & 0o222 == 0

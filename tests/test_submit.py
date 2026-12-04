@@ -855,6 +855,41 @@ class TestSubmissionSafety:
         data, _ = read_frontmatter(plan[0]["path"])
         assert data["jira_key"] == "RHAI-9003"
 
+    def test_sealed_epic_files_are_unsealed_before_the_jira_write(
+            self, tmp_dir, submission_boundaries):
+        """verify-final seals the artifacts; submit must still save jira_key."""
+        if os.geteuid() == 0:
+            pytest.skip("root ignores permission bits")
+        import pipeline_state
+        plan = self._plan(epic_count=2)
+        try:
+            assert pipeline_state._seal_artifacts() == []
+            with pytest.raises(PermissionError):
+                open(plan[0]["path"], "w")
+            with patch("jira_utils.api_call_with_retry", side_effect=[
+                {"accountId": "test-account", "active": True},
+                {"issues": [{"key": "RHAISTRAT-9999"}], "isLast": True},
+            ]):
+                assert submit_module._submit_strategy(
+                    "s", "u", "t", "RHAISTRAT-9999", plan, False) == (2, 0)
+            for entry in plan:
+                data, _ = read_frontmatter(entry["path"])
+                assert data["jira_key"] == "RHAI-9003"
+        finally:
+            pipeline_state._unseal_artifacts()
+
+    def test_unseal_failure_blocks_all_writes(
+            self, tmp_dir, submission_boundaries, capsys):
+        plan = self._plan()
+        with patch("submit._unseal_epic_files",
+                   side_effect=PermissionError(1, "Operation not permitted")), \
+             patch("submit.verify_jira_auth"):
+            assert submit_module._submit_strategy(
+                "s", "u", "t", "RHAISTRAT-9999", plan, False) == (0, 1)
+        self._assert_no_writes(submission_boundaries)
+        assert "No Jira writes were made for RHAISTRAT-9999" in (
+            capsys.readouterr().err)
+
     @pytest.mark.parametrize("issue_type,created", [("Epic", 0), ("Outcome", 1)])
     def test_fresh_submission_uses_actual_type_of_incorporated_issue(
             self, tmp_dir, submission_boundaries, issue_type, created):

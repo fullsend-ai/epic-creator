@@ -532,12 +532,19 @@ def _seal_artifacts():
     Sealed directories also block deleting their contents, including
     teardown. That is acceptable for container sandboxes, which are
     discarded wholesale. init and every BATCH_START call _unseal_artifacts.
+    scripts/submit.py unseals the epic files it writes before any Jira write.
+
+    A path that cannot be sealed does not stop the others. Returns the list
+    of "<path>: <reason>" lines for the paths that could not be sealed.
     """
     dirs, files = _seal_targets()
-    for path in files:
-        os.chmod(path, os.stat(path).st_mode & ~0o222)
-    for path in dirs:
-        os.chmod(path, os.stat(path).st_mode & ~0o222)
+    errors = []
+    for path in files + dirs:
+        try:
+            os.chmod(path, os.stat(path).st_mode & ~0o222)
+        except OSError as exc:
+            errors.append(f"{path}: {exc}")
+    return errors
 
 
 def _unseal_artifacts():
@@ -549,7 +556,9 @@ def _unseal_artifacts():
     dirs, _ = _seal_targets()
     for path in dirs:
         os.chmod(path, os.stat(path).st_mode | 0o700)
-    for path in _seal_targets()[1]:
+    # Re-scan: a sealed directory could not be listed before it was unsealed.
+    _, files = _seal_targets()
+    for path in files:
         os.chmod(path, os.stat(path).st_mode | 0o200)
 
 
@@ -1282,8 +1291,10 @@ def cmd_verify_final(args):
     empty, holds an unsafe ID, or omits an ID with a recorded freeze.
 
     A second restore runs after the check; if it changes anything, a writer
-    was still active and verification fails. Last, the validated artifact
-    directories are sealed read-only (see _seal_artifacts), pass or fail.
+    was still active and verification fails, and a refusal it reports also
+    fails verification. Last, the validated artifact directories are sealed
+    read-only (see _seal_artifacts), pass or fail; a path that cannot be
+    sealed also fails verification.
     """
     manifest = "tmp/pipeline-all-ids.txt"
     ids = list(dict.fromkeys(_read_ids(manifest)))
@@ -1308,7 +1319,11 @@ def cmd_verify_final(args):
                 + _unscored_epics(ids))
     # Second pass: after the check, the state must still equal the snapshot.
     # A change here means a writer was active during the restore itself.
-    late_changes, _ = _restore_validated(ids)
+    late_changes, late_errors = _restore_validated(ids)
+    # A refusal on the second pass (e.g. a directory turned into a symlink
+    # after the first) means the final state was not confirmed against the
+    # snapshot. Errors repeated from the first pass are already reported.
+    problems += [e for e in late_errors if e not in problems]
     if late_changes:
         for line in late_changes:
             print(f"[verify] {line}", file=sys.stderr)
@@ -1316,10 +1331,11 @@ def cmd_verify_final(args):
                         f" was undone {len(late_changes)} more time(s)"
                         " during verification")
     try:
-        _seal_artifacts()
+        seal_errors = _seal_artifacts()
     except OSError as exc:
-        print(f"[verify] WARNING: could not seal artifacts: {exc}",
-              file=sys.stderr)
+        seal_errors = [str(exc)]
+    # An unsealed artifact weakens the late-write backstop: do not publish.
+    problems += [f"could not seal artifacts: {e}" for e in seal_errors]
     if problems:
         print(f"[verify] FAIL: {len(problems)} problem(s), not publishable:",
               file=sys.stderr)
