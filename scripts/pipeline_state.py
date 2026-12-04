@@ -274,7 +274,15 @@ def _hash_ids(ids):
 
 
 def _record_manifest(ids):
-    """Record the consumed IDs' validated state, replacing their old entries."""
+    """Record the consumed IDs' validated state, replacing their old entries.
+
+    Known limit of the backstop: the baseline is replaced for every
+    validated domain each time an agent phase is consumed, so a late write
+    that lands between two consumptions (e.g. after DECOMPOSE and before
+    REVIEW_DECOMP is consumed) becomes the new baseline, and a deleted epic
+    also passes the null-score check. The backstop covers late writes after
+    the last consumed phase. Per-phase tracking is a deliberate omission.
+    """
     manifest = {}
     if os.path.exists(STATE_MANIFEST_FILE):
         with open(STATE_MANIFEST_FILE) as f:
