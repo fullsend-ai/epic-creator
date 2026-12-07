@@ -43,8 +43,14 @@ try:
     _current_workload  # keep
     pass
 except Exception:
-    def _current_workload(): return Nonepository_mode
-    return repository_mode()
+    def _current_workload(): return None
+
+def _repository_mode():
+    try:
+        from repository_resolution import repository_mode
+        return repository_mode()
+    except Exception:
+        return False
 
 
 def _fetch_issue(server, user, token, key):

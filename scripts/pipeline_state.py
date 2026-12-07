@@ -592,7 +592,7 @@ def cmd_init(args):
             wl = select_workload(opts.workload, registry=reg)
             workload_state = {"workload_id": wl["id"], "workload_version": wl["version"], "workload_digest": wl["_digest"]}
         except Exception as e:
-            print(f"workload init failed: {e}", file=sys.stderr); import sys; sys.exit(2)
+            print(f"workload init failed: {e}", file=sys.stderr); sys.exit(2)
 
     # Feature flag (ADR-0176). Off: resolver.yaml is never read. On: the
     # declared sources are validated and loaded now (or reused when the
@@ -647,7 +647,7 @@ def cmd_init(args):
         state["resolution_manifest"] = manifest
     if workload_state:
         state.update(workload_state)
-        print(f"workload={workload_state["workload_id"]} digest={workload_state["workload_digest"][:8]}", file=sys.stderr)
+        print(f"workload={workload_state['workload_id']} digest={workload_state['workload_digest'][:8]}", file=sys.stderr)
     _save_state(state)
     print(f"Initialized pipeline state: batch_size={opts.batch_size}"
           f" repository_mode={'on' if repo_mode else 'off'}")
