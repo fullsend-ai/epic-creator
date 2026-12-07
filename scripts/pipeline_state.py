@@ -381,7 +381,7 @@ def _sha256_file(path):
     return h.hexdigest()
 
 
-def _check_binding(state):
+def check_binding(state):
     """Re-check workload/policy/source digests at every boundary (ADR 0166).
 
     A run without a bound workload (legacy invocation) has nothing to
@@ -484,7 +484,7 @@ def advance(state, dry_run=False):
     # rejected as a mid-run change.
     if state["phase"] == "FETCH" and not dry_run:
         _record_source_digests(state)
-    if not _check_binding(state):
+    if not check_binding(state):
         raise SystemExit("binding changed — resume rejected; re-fetch and re-plan")
     phase = state["phase"]
 

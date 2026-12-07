@@ -6,10 +6,11 @@ import shutil
 import sys
 
 import pytest
+import yaml
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
-from pipeline_state import _check_binding, advance
+from pipeline_state import advance, check_binding
 from workload import load_registry, policy_digests
 
 REPO = os.path.join(os.path.dirname(__file__), "..")
@@ -44,32 +45,32 @@ def _digest_bytes(data):
 class TestCheckBinding:
     def test_legacy_run_without_workload_passes(self, workdir):
         """Omission keeps today's single-workload flow (flow guarantee)."""
-        assert _check_binding({"phase": "DECOMPOSE"}) is True
+        assert check_binding({"phase": "DECOMPOSE"}) is True
 
     def test_fresh_binding_passes(self, workdir):
-        assert _check_binding(_bound_state()) is True
+        assert check_binding(_bound_state()) is True
 
     def test_changed_descriptor_refuses_resume(self, workdir):
         state = _bound_state()
         state["workload_digest"] = "0" * 64
-        assert _check_binding(state) is False
+        assert check_binding(state) is False
 
     def test_unknown_workload_refuses_resume(self, workdir):
         state = _bound_state()
         state["workload_id"] = "no-such-workload"
-        assert _check_binding(state) is False
+        assert check_binding(state) is False
 
     def test_changed_policy_refuses_resume(self, workdir):
         state = _bound_state()
         state["workload_policies"] = dict(state["workload_policies"],
                                           decompose="0" * 64)
-        assert _check_binding(state) is False
+        assert check_binding(state) is False
 
     def test_changed_policy_file_refuses_resume(self, workdir):
         state = _bound_state()
         p = workdir / "workloads/policies/rhai/v1/decompose.md"
         p.write_text(p.read_text() + "\nchanged mid-run\n")
-        assert _check_binding(state) is False
+        assert check_binding(state) is False
 
     def test_changed_source_file_refuses_resume(self, workdir):
         state = _bound_state()
@@ -77,14 +78,14 @@ class TestCheckBinding:
         src.write_text("strategy v1\n")
         state["source_digests"] = {
             "RHAISTRAT-1234": _digest_bytes(b"strategy v1\n")}
-        assert _check_binding(state) is True
+        assert check_binding(state) is True
         src.write_text("strategy v2\n")
-        assert _check_binding(state) is False
+        assert check_binding(state) is False
 
     def test_missing_source_file_refuses_resume(self, workdir):
         state = _bound_state()
         state["source_digests"] = {"RHAISTRAT-9999": "0" * 64}
-        assert _check_binding(state) is False
+        assert check_binding(state) is False
 
 
 class TestAdvanceBinding:
@@ -121,3 +122,18 @@ class TestAdvanceBinding:
         advance(state)
         assert state["source_digests"]["RHAISTRAT-1234"] == \
             _digest_bytes(b"fetched strategy\n")
+
+
+class TestInitPersistsBinding:
+    def test_init_workload_writes_full_binding(self, workdir):
+        """cmd_init --workload persists id, version, descriptor digest,
+        and every policy digest — the record the boundaries re-check."""
+        import pipeline_state as ps
+        from workload import load_registry, policy_digests
+        ps.cmd_init(["--workload", "rhai-initiative"])
+        state = yaml.safe_load(open("tmp/pipeline-state.yaml"))
+        wl = load_registry()["rhai-initiative"]
+        assert state["workload_id"] == "rhai-initiative"
+        assert state["workload_version"] == wl["version"]
+        assert state["workload_digest"] == wl["_digest"]
+        assert state["workload_policies"] == policy_digests(wl)

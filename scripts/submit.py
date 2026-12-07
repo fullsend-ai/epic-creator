@@ -818,18 +818,25 @@ def _current_workload():
 
 def _verify_binding():
     """A bound run submits under the rules it was planned with (ADR 0166):
-    re-check the state's binding digests before any Jira write."""
+    re-check the state's binding digests before any Jira write. An
+    existing but unreadable state file fails closed."""
     state_file = "tmp/pipeline-state.yaml"
     if not os.path.exists(state_file):
         return
     try:
-        state = yaml.safe_load(open(state_file)) or {}
-    except Exception:
-        state = {}
-    if not isinstance(state, dict) or not state.get("workload_id"):
+        with open(state_file) as f:
+            state = yaml.safe_load(f) or {}
+    except Exception as e:
+        raise SystemExit(
+            f"submit: cannot read pipeline state {state_file}: {e}")
+    if not isinstance(state, dict):
+        raise SystemExit(
+            f"submit: pipeline state {state_file} is not a mapping — "
+            f"refusing to submit without verifying the workload binding")
+    if not state.get("workload_id"):
         return
-    from pipeline_state import _check_binding
-    if not _check_binding(state):
+    from pipeline_state import check_binding
+    if not check_binding(state):
         raise SystemExit(
             "binding changed — submission refused; re-fetch and re-plan")
 

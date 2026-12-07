@@ -64,3 +64,20 @@ class TestCurrentWorkload:
         (workdir / "tmp/pipeline-state.yaml").write_text("{{{")
         with pytest.raises(SystemExit, match="cannot read"):
             current_workload()
+
+
+class TestStateAuthority:
+    def test_env_with_stateless_run_is_one_shot(self, workdir, monkeypatch):
+        monkeypatch.setenv("WORKLOAD_ID", "rhai-initiative")
+        assert current_workload()["id"] == "rhai-initiative"
+
+    def test_env_against_legacy_state_rejects(self, workdir, monkeypatch):
+        """Once a run has started, the state is authoritative: an ambient
+        WORKLOAD_ID must not pick a workload for fetch/submit that
+        dispatch and binding do not see (split brain)."""
+        (workdir / "tmp").mkdir(exist_ok=True)
+        with open("tmp/pipeline-state.yaml", "w") as f:
+            yaml.safe_dump({"phase": "DECOMPOSE"}, f)
+        monkeypatch.setenv("WORKLOAD_ID", "rhai-initiative")
+        with pytest.raises(SystemExit, match="chose no workload"):
+            current_workload()
