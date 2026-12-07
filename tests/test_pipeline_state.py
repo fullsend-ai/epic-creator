@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Tests for scripts/pipeline_state.py — first-revise skip on a clean review pass."""
+"""Tests for scripts/pipeline_state.py review/revise transitions.
+
+Covers the first-revise skip on a clean review pass, re-review selection after
+revision (including one re-review of an unchanged failure per batch), and
+per-batch resets.
+"""
 import os
 import sys
 
@@ -9,12 +14,15 @@ import yaml
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
 from artifact_utils import read_frontmatter
+import pipeline_state
 from pipeline_state import PHASE_CONFIG, advance
 
 
 @pytest.fixture
 def workdir(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    # Score computation shells out to scripts/ relative to cwd; not under test.
+    monkeypatch.setattr(pipeline_state, "_compute_ai_scores", lambda *_: None)
     for d in ("tmp", "artifacts/epic-reviews", "artifacts/epic-tasks"):
         (tmp_path / d).mkdir(parents=True)
     return tmp_path
@@ -155,3 +163,198 @@ class TestReviseWaveUsesReviseIds:
         assert _revise_ids(workdir) == ["RHAISTRAT-2"]
         assert (workdir / "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md").exists()
         assert not (workdir / "artifacts/epic-reviews/RHAISTRAT-2-decomp-review.md").exists()
+
+
+class TestReReviewAfterUnchangedRevision:
+    """AISDLC-172: revision made no edits, but the review still says pass: false."""
+
+    REVIEW = "artifacts/epic-reviews/{}-decomp-review.md"
+    DECOMP = "artifacts/epic-tasks/{}-decomposition.md"
+
+    def _revise(self, workdir, reviews, revised):
+        """Run REVIEW_DECOMP, then fake the revise agent setting ``revised``.
+
+        ``revised`` is a bool for every ID, or a {strat_id: bool} dict.
+        """
+        _setup(workdir, reviews)
+        advance({"phase": "REVIEW_DECOMP"})
+        for strat_id in reviews:
+            flag = revised[strat_id] if isinstance(revised, dict) else revised
+            _write_md(workdir / self.DECOMP.format(strat_id),
+                      {"parent_strat": strat_id, "epic_count": 2,
+                       "critical_path_length": 2, "revised": flag})
+
+    def _run_loop(self, workdir, state, re_review_result):
+        """Drive RE_REVIEW_CHECK onward for RHAISTRAT-1, faking agents.
+
+        Each re-review writes ``re_review_result``; each revise makes no edits.
+        Returns (re-review count, re-revise count).
+        """
+        review = workdir / self.REVIEW.format("RHAISTRAT-1")
+        decomp = workdir / self.DECOMP.format("RHAISTRAT-1")
+        re_reviews = re_revises = 0
+        for _ in range(20):
+            nxt, _ = advance(state)
+            if nxt == "RE_REVIEW":
+                re_reviews += 1
+                assert not review.exists()  # poller must wait for a fresh one
+                _write_md(review, {"strat_id": "RHAISTRAT-1", **re_review_result})
+            elif nxt == "RE_REVISE":
+                re_revises += 1
+                # REVISE_CHECK must clear the sentinel so the poller waits.
+                assert _revised_flag(workdir, "RHAISTRAT-1") == "absent"
+                _write_md(decomp, {"parent_strat": "RHAISTRAT-1", "epic_count": 2,
+                                   "critical_path_length": 2, "revised": False})
+            state["phase"] = nxt
+            if nxt == "BATCH_DONE":
+                return re_reviews, re_revises
+        raise AssertionError("revise loop did not terminate")
+
+    def test_failed_review_is_re_reviewed_without_edits(self, workdir):
+        self._revise(workdir, {"RHAISTRAT-1": FAIL}, revised=False)
+        state = {"phase": "RE_REVIEW_CHECK", "revise_cycle": 0}
+        nxt, _ = advance(state)
+        assert nxt == "RE_REVIEW"
+        assert _revise_ids(workdir) == ["RHAISTRAT-1"]
+        assert state["no_edit_re_reviewed"] == ["RHAISTRAT-1"]
+        # Stale pass: false is removed so the poller waits for a fresh review.
+        assert not (workdir / self.REVIEW.format("RHAISTRAT-1")).exists()
+
+    def test_pass_with_minor_issues_not_re_reviewed_without_edits(self, workdir):
+        self._revise(workdir, {"RHAISTRAT-1": MINOR}, revised=False)
+        nxt, _ = advance({"phase": "RE_REVIEW_CHECK", "revise_cycle": 0})
+        assert nxt == "BATCH_DONE"
+        assert (workdir / self.REVIEW.format("RHAISTRAT-1")).exists()
+
+    def test_revised_decomposition_is_re_reviewed_even_if_review_passed(self, workdir):
+        self._revise(workdir, {"RHAISTRAT-1": MINOR}, revised=True)
+        state = {"phase": "RE_REVIEW_CHECK", "revise_cycle": 0}
+        nxt, _ = advance(state)
+        assert nxt == "RE_REVIEW"
+        assert _revise_ids(workdir) == ["RHAISTRAT-1"]
+        # Edited artifacts don't use the once-per-batch no-edit allowance.
+        assert state["no_edit_re_reviewed"] == []
+
+    @pytest.mark.parametrize("review", [
+        {**CLEAN, "score": 9},
+        {**CLEAN, "score": None},
+        {**CLEAN, "recommendation": "revise"},
+        {**CLEAN, "error": "agent crashed"},
+        {k: v for k, v in CLEAN.items() if k != "pass"},
+        {**FAIL, "pass": True},
+        {**CLEAN, "pass": "true"},
+        {**CLEAN, "pass": 1},
+    ], ids=["low-score", "no-score", "revise-rec", "error", "no-pass",
+            "contradictory", "pass-string", "pass-int"])
+    def test_non_approving_review_is_re_reviewed_without_edits(self, workdir, review):
+        """Each approval criterion matters: pass alone is not approval."""
+        self._revise(workdir, {"RHAISTRAT-1": review}, revised=False)
+        nxt, _ = advance({"phase": "RE_REVIEW_CHECK", "revise_cycle": 0})
+        assert nxt == "RE_REVIEW"
+
+    def test_missing_review_is_re_reviewed(self, workdir):
+        self._revise(workdir, {"RHAISTRAT-1": FAIL}, revised=False)
+        (workdir / self.REVIEW.format("RHAISTRAT-1")).unlink()
+        nxt, _ = advance({"phase": "RE_REVIEW_CHECK", "revise_cycle": 0})
+        assert nxt == "RE_REVIEW"
+
+    def test_mixed_batch_selects_and_deletes_only_re_reviewed(self, workdir):
+        reviews = {"RHAISTRAT-1": MINOR, "RHAISTRAT-2": FAIL,
+                   "RHAISTRAT-3": MINOR, "RHAISTRAT-4": CLEAN}
+        revised = {"RHAISTRAT-1": False, "RHAISTRAT-2": False,
+                   "RHAISTRAT-3": True, "RHAISTRAT-4": True}
+        self._revise(workdir, reviews, revised)
+        # The clean pass was never sent to revision, so it is never re-reviewed.
+        assert _revise_ids(workdir) == ["RHAISTRAT-1", "RHAISTRAT-2", "RHAISTRAT-3"]
+        state = {"phase": "RE_REVIEW_CHECK", "revise_cycle": 0}
+        nxt, summary = advance(state)
+        assert nxt == "RE_REVIEW"
+        assert "2 to re-review" in summary
+        assert _revise_ids(workdir) == ["RHAISTRAT-2", "RHAISTRAT-3"]
+        assert state["no_edit_re_reviewed"] == ["RHAISTRAT-2"]
+        exists = {i: (workdir / self.REVIEW.format(i)).exists() for i in reviews}
+        assert exists == {"RHAISTRAT-1": True, "RHAISTRAT-2": False,
+                          "RHAISTRAT-3": False, "RHAISTRAT-4": True}
+
+    def test_false_negative_recovers_on_re_review(self, workdir):
+        """The ticket scenario: one false rejection, then a passing re-review."""
+        self._revise(workdir, {"RHAISTRAT-1": FAIL}, revised=False)
+        state = {"phase": "RE_REVIEW_CHECK", "revise_cycle": 0}
+        assert self._run_loop(workdir, state, CLEAN) == (1, 0)
+        data, _ = read_frontmatter(str(workdir / self.REVIEW.format("RHAISTRAT-1")))
+        assert data["pass"] is True
+
+    def test_unchanged_failure_is_re_reviewed_only_once_per_batch(self, workdir):
+        """Reviewer keeps failing, revise keeps making no edits: one re-review."""
+        self._revise(workdir, {"RHAISTRAT-1": FAIL}, revised=False)
+        state = {"phase": "RE_REVIEW_CHECK", "revise_cycle": 0}
+        assert self._run_loop(workdir, state, FAIL) == (1, 1)
+        assert state["revise_cycle"] == 1
+
+    def test_edits_after_no_edit_re_review_are_re_reviewed(self, workdir):
+        self._revise(workdir, {"RHAISTRAT-1": FAIL}, revised=True)
+        state = {"phase": "RE_REVIEW_CHECK", "revise_cycle": 1,
+                 "no_edit_re_reviewed": ["RHAISTRAT-1"]}
+        nxt, _ = advance(state)
+        assert nxt == "RE_REVIEW"
+
+    def test_second_unchanged_failure_is_not_re_reviewed(self, workdir):
+        self._revise(workdir, {"RHAISTRAT-1": FAIL}, revised=False)
+        state = {"phase": "RE_REVIEW_CHECK", "revise_cycle": 1,
+                 "no_edit_re_reviewed": ["RHAISTRAT-1"]}
+        nxt, _ = advance(state)
+        assert nxt == "BATCH_DONE"
+        assert (workdir / self.REVIEW.format("RHAISTRAT-1")).exists()
+
+    @pytest.mark.parametrize("stored, expected", [
+        ("RHAISTRAT-1", "BATCH_DONE"),
+        ("RHAISTRAT-9, RHAISTRAT-1", "BATCH_DONE"),
+        ("RHAISTRAT-9", "RE_REVIEW"),
+        (1, "RE_REVIEW"),
+    ], ids=["string", "comma-list", "other-id", "non-list"])
+    def test_hand_set_allowance_is_normalised(self, workdir, stored, expected):
+        """``pipeline_state.py set`` stores strings or ints, not lists."""
+        self._revise(workdir, {"RHAISTRAT-1": FAIL}, revised=False)
+        state = {"phase": "RE_REVIEW_CHECK", "revise_cycle": 1,
+                 "no_edit_re_reviewed": stored}
+        nxt, _ = advance(state)
+        assert nxt == expected
+        if expected == "RE_REVIEW":
+            assert state["no_edit_re_reviewed"][-1] == "RHAISTRAT-1"
+
+    def test_dry_run_records_nothing(self, workdir):
+        self._revise(workdir, {"RHAISTRAT-1": FAIL}, revised=False)
+        state = {"phase": "RE_REVIEW_CHECK", "revise_cycle": 0}
+        nxt, _ = advance(state, dry_run=True)
+        assert nxt == "RE_REVIEW"
+        assert "no_edit_re_reviewed" not in state
+        assert (workdir / self.REVIEW.format("RHAISTRAT-1")).exists()
+
+    def test_re_review_missing_pass_field_is_revised_again(self, workdir):
+        _setup(workdir, {"RHAISTRAT-1": {k: v for k, v in CLEAN.items() if k != "pass"}})
+        (workdir / "tmp/pipeline-revise-ids.txt").write_text("RHAISTRAT-1\n")
+        nxt, _ = advance({"phase": "REVISE_CHECK", "revise_cycle": 0})
+        assert nxt == "RE_REVISE"
+
+    @pytest.mark.parametrize("content", [None, "---\n: [unclosed\n---\n"],
+                             ids=["missing", "unreadable"])
+    def test_re_review_missing_or_unreadable_is_revised_again(self, workdir, content):
+        _setup(workdir, {"RHAISTRAT-1": None})
+        if content is not None:
+            (workdir / self.REVIEW.format("RHAISTRAT-1")).write_text(content)
+        (workdir / "tmp/pipeline-revise-ids.txt").write_text("RHAISTRAT-1\n")
+        nxt, _ = advance({"phase": "REVISE_CHECK", "revise_cycle": 0})
+        assert nxt == "RE_REVISE"
+
+    def test_each_batch_gets_fresh_revise_allowances(self, workdir):
+        """Batch 1's revise_cycle and no-edit re-reviews must not carry over."""
+        (workdir / "tmp/pipeline-batch-2-ids.txt").write_text("RHAISTRAT-1\n")
+        state = {"phase": "BATCH_START", "batch": 1, "revise_cycle": 2,
+                 "no_edit_re_reviewed": ["RHAISTRAT-1"]}
+        nxt, _ = advance(state)
+        assert nxt == "FETCH"
+        assert state["revise_cycle"] == 0
+        assert state["no_edit_re_reviewed"] == []
+        self._revise(workdir, {"RHAISTRAT-1": FAIL}, revised=False)
+        state["phase"] = "RE_REVIEW_CHECK"
+        assert self._run_loop(workdir, state, FAIL) == (1, 1)
