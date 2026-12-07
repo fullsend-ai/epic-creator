@@ -68,7 +68,7 @@ know when reviewing one:
 
 ## Which strategies we generate epics for
 
-A strategy enters the pipeline when it is a **RHAISTRAT Feature** that is:
+A strategy enters the pipeline when it is a **RHAISTRAT Feature** — or, via the `rhai-initiative` workload (ADR 0166), an **RHAI Initiative** carrying a `RHAISTRAT-NNNN-strategy.md` attachment — that is:
 
 > labeled **`strat-creator-rubric-pass`** **and** **`strat-creator-human-sign-off`**,
 > with a **Target Version of 3.6** (any of the 3.6 EA/GA values).
