@@ -147,11 +147,25 @@ class TestPhase1:
         assert lookup.phase1_hints(manifest, root, ["Unknown Team"]) == \
             {"hints": [], "unmapped_components": ["Unknown Team"]}
 
-    def test_stale_mapping_key_is_hard_failure(self, tmp_path):
-        stale = {"components": {"AI Core Dashboard": ["odh-dashboard", "gone-repo"]}}
+    def test_stale_mapping_key_is_dropped(self, tmp_path):
+        """Hints are hints: a key the selected component map no longer has
+        is dropped (the loader reports it at load); the present key still
+        resolves and the run continues."""
+        stale = {"components": {"AI Core Dashboard": ["odh-dashboard", "gone-repo"],
+                                "Retired": ["also-gone"]}}
         manifest, root = snapshot(tmp_path, mapping=stale)
-        with pytest.raises(ResolutionError, match="gone-repo"):
-            lookup.phase1_hints(manifest, root, ["AI Core Dashboard"])
+        assert lookup.phase1_hints(manifest, root, ["AI Core Dashboard"]) == \
+            {"hints": ["odh-dashboard"], "unmapped_components": []}
+        # A component whose keys are all stale is unmapped, not mapped to
+        # nothing.
+        assert lookup.phase1_hints(manifest, root, ["Retired"]) == \
+            {"hints": [], "unmapped_components": ["Retired"]}
+        assert lookup.stale_mapping_keys(manifest, root) == ["also-gone",
+                                                             "gone-repo"]
+
+    def test_stale_mapping_keys_without_mapping_is_none(self, tmp_path):
+        manifest, root = snapshot(tmp_path)
+        assert lookup.stale_mapping_keys(manifest, root) is None
 
     @pytest.mark.parametrize("bad", [
         {"other": {}},

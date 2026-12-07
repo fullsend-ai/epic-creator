@@ -92,7 +92,11 @@ def load_sources(config=None, out=None):
     out = out or SOURCES_DIR
     if os.path.exists(out):
         shutil.rmtree(out)
-    sources.load(config, out, repo_root=str(ROOT))
+    manifest = sources.load(config, out, repo_root=str(ROOT))
+    # The selected release and any load warnings (an absent pointer, mapping
+    # keys dropped from Phase 1) go to the run log, so a run is attributable.
+    for line in sources.report_lines(manifest):
+        print(line, file=sys.stderr)
     return f"{out}/manifest.json"
 
 

@@ -11,9 +11,11 @@
 #   Repositories absent from that component map are omitted (71 of 119).
 #
 # Hints only: Phase 2 confirms or overrides every hint with architecture
-# evidence. Every key must exist in the pinned component map; a key that
-# does not fails loudly at the first Phase 1 lookup (and again at
-# verification), never silently.
+# evidence. Keys are checked against the component map of the release the
+# resolver selects (config/resolver.yaml); a key missing from it is
+# reported when the sources load and dropped from Phase 1 hints, and the
+# run continues. Edit this file when a key really changed, not for a
+# release bump.
 
 components:
   AI Core Dashboard:

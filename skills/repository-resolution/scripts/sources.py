@@ -4,12 +4,32 @@
 Usage:
     python3 sources.py validate --config config/resolver.yaml
     python3 sources.py load --config config/resolver.yaml --out <dir>
+    python3 sources.py release --git-dir <repo> --directory <dir> --prefix <p>
+                               [--pointer <name>] [--version <name>] [--rev <rev>]
 
 `validate` checks the configuration only; nothing is fetched.
 
 `load` validates the configuration, then for each declared source resolves
-`ref` to a commit SHA, snapshots the declared paths at that commit into
+`ref` to a commit SHA, selects the source's release directory when it
+declares one, snapshots the declared paths at that commit into
 `<dir>/<source id>/`, records a content hash, and writes `<dir>/manifest.json`.
+Warnings (a release pointer that is absent, mapping keys missing from the
+repository data) are recorded in the manifest and printed; they never stop
+the run.
+
+`release` prints the release directory the same selection rule picks in an
+existing git checkout, for callers that fetch the source themselves.
+
+Release selection: a source may declare `release` (the directory holding
+one subdirectory per release, the numbered-release name prefix, and an
+optional pointer and version). Its paths, and `repository_data.path` when it
+is the data source, name the selected release with the `{release}` segment.
+At the resolved commit the release is, in order: the explicit `version`
+(which must be a directory there); else the target of the `pointer` symlink
+(which must be a directory there); else, only when the pointer is absent,
+the newest numbered release, comparing the numeric parts of the names as
+numbers (`<prefix>3.10` after `<prefix>3.9`; at the same version a suffixed
+name such as `<prefix>3.7-ea.1` after `<prefix>3.7`, as a string sort has it).
 
 Loader contract (ADR-0176):
 - a source URL is credential-free HTTPS or the literal `self` (the consuming
@@ -29,19 +49,20 @@ import hashlib
 import json
 import os
 import posixpath
+import re
 import subprocess
 import sys
 import tempfile
 import urllib.parse
 from pathlib import Path
 
-import yaml
-
 MANIFEST_NAME = "manifest.json"
 SELF = "self"
 SELF_REF = "HEAD"
 ROLE_LIMITS = {"architecture": (1, 1), "mapping": (0, 1), "inventory": (0, 1)}
 _FULL_SHA_LEN = 40
+RELEASE_TOKEN = "{release}"
+_RELEASE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 class SourceError(Exception):
@@ -62,6 +83,9 @@ class SourceFetchError(SourceError):
 
 def read_config(config_path, schema_path=None):
     """Read and validate the configuration. Returns (config, raw_bytes)."""
+    # Imported here, not at the top: the `release` command needs only the
+    # standard library, so a host without PyYAML can still run it.
+    import yaml
     config_path = Path(config_path)
     try:
         raw = config_path.read_bytes()
@@ -146,6 +170,9 @@ def validate_config(config, schema_path):
     if missing_keys:
         raise SourceConfigError(
             f"repository_data is missing: {', '.join(missing_keys)}")
+    for source in config["sources"]:
+        if "release" in source:
+            _check_release_spec(source["id"], source["release"])
 
     # Rules a JSON Schema cannot express.
     ids = [s["id"] for s in config["sources"]]
@@ -164,6 +191,26 @@ def validate_config(config, schema_path):
     if data_source not in ids:
         raise SourceConfigError(
             f"repository_data.source '{data_source}' is not a declared source")
+
+    # `{release}` names the release a source selects at load: only a source
+    # declaring `release` may use it, and such a source must use it.
+    for source in config["sources"]:
+        templated = [p for p in source["paths"]
+                     if _check_template(p, f"source '{source['id']}'")]
+        if "release" in source and not templated:
+            raise SourceConfigError(
+                f"source '{source['id']}' declares a release but none of its "
+                f"paths names it with '{RELEASE_TOKEN}'")
+        if templated and "release" not in source:
+            raise SourceConfigError(
+                f"source '{source['id']}' uses '{RELEASE_TOKEN}' in its paths "
+                f"but declares no release")
+    if _check_template(config["repository_data"]["path"], "repository_data.path") \
+            and "release" not in next(s for s in config["sources"]
+                                      if s["id"] == data_source):
+        raise SourceConfigError(
+            f"repository_data.path uses '{RELEASE_TOKEN}' but source "
+            f"'{data_source}' declares no release")
     # repository_data.path must live inside its source's declared paths —
     # the snapshot only contains the declared paths, so anything else
     # passes validation but fails later in load_component_map.
@@ -187,6 +234,42 @@ def validate_config(config, schema_path):
         for path in source["paths"]:
             canonical_path(path)
     canonical_path(config["repository_data"]["path"])
+
+
+def _check_release_spec(source_id, spec):
+    """The floor for a `release` declaration, whatever the schema allowed."""
+    if not isinstance(spec, dict) or not spec.get("directory") or \
+            not spec.get("prefix"):
+        raise SourceConfigError(
+            f"source '{source_id}': release must declare 'directory' and "
+            f"'prefix'")
+    canonical_path(spec["directory"])
+    for key in ("pointer", "version"):
+        value = spec.get(key)
+        if value is not None and (not isinstance(value, str) or
+                                  not _RELEASE_NAME.match(value)):
+            raise SourceConfigError(
+                f"source '{source_id}': release {key} must be a single "
+                f"directory name, got {value!r}")
+
+
+def _check_template(path, where):
+    """Whether a declared path uses `{release}`; it must be a whole segment."""
+    uses = False
+    for segment in path.split("/"):
+        if segment == RELEASE_TOKEN:
+            uses = True
+        elif "{" in segment or "}" in segment:
+            raise SourceConfigError(
+                f"{where}: '{RELEASE_TOKEN}' must be a whole path segment, "
+                f"got {path!r}")
+    return uses
+
+
+def expand_release(path, release):
+    """A declared path with its `{release}` segment(s) replaced."""
+    return "/".join(release if segment == RELEASE_TOKEN else segment
+                    for segment in path.split("/"))
 
 
 def check_url(url):
@@ -241,11 +324,14 @@ def _git_ok(args, cwd=None, error=SourceFetchError, what="git command"):
     return result.stdout.decode("utf-8", "replace").strip()
 
 
-def fetch_remote(url, ref, paths, workdir):
+def fetch_remote(url, ref, paths, workdir, release=None):
     """Fetch `ref` of an HTTPS source into a fresh repository. Returns (git_dir, sha).
 
     Only the declared paths are materialised (sparse, partial clone), so large
-    architecture repositories are not downloaded in full.
+    architecture repositories are not downloaded in full. With a `release`
+    declaration, the `{release}` segment of the paths is the release selected
+    at the fetched commit (the loader selects it again from the same git
+    objects, so both agree).
     """
     repo = Path(workdir)
     _git_ok(["init", "--quiet", str(repo)], what="git init")
@@ -257,6 +343,9 @@ def fetch_remote(url, ref, paths, workdir):
              "origin", ref], cwd=repo, what=f"fetching {url} at {ref}")
     sha = _git_ok(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], cwd=repo,
                   what="resolving fetched ref")
+    if release is not None:
+        selected = select_release(repo, sha, release)["selected"]
+        paths = [expand_release(p, selected) for p in paths]
     _git_ok(["sparse-checkout", "set", "--no-cone", *[f"/{p}" for p in paths]],
             cwd=repo, what="git sparse-checkout")
     _git_ok(["checkout", "--quiet", "--detach", sha], cwd=repo,
@@ -269,6 +358,116 @@ def resolve_self(repo_root):
     sha = _git_ok(["rev-parse", "--verify", f"{SELF_REF}^{{commit}}"], cwd=repo_root,
                   error=SourceConfigError, what="resolving this repository's HEAD")
     return Path(repo_root), sha
+
+
+# --- release selection -------------------------------------------------------
+
+def release_sort_key(name):
+    """Compare every number in a release name as a number.
+
+    The same ordering as strat-creator's scripts/architecture_release.py, so
+    the stations agree on "newest": `x-3.10` sorts after `x-3.9`, and a
+    suffixed name sorts after the bare version it extends (`x-3.7-ea.1`
+    after `x-3.7`), the convention the former string sort established.
+    """
+    return tuple((1, int(part)) if part.isdigit() else (0, part)
+                 for part in re.split(r"([0-9]+)", name) if part)
+
+
+def newest_release(names, prefix):
+    """The newest numbered release among `names`, or None when there is none."""
+    numbered = re.compile(re.escape(prefix) +
+                          r"[0-9]+(?:\.[0-9]+)*(?:-[A-Za-z0-9._-]+)?")
+    candidates = [n for n in names if isinstance(n, str) and numbered.fullmatch(n)]
+    return max(candidates, key=release_sort_key) if candidates else None
+
+
+def _release_entries(git_dir, sha, directory):
+    """({directory names}, {symlink name: blob id}) directly inside `directory`."""
+    listing = _git(["ls-tree", "-z", "--full-tree", sha, "--", directory + "/"],
+                   cwd=git_dir)
+    if listing.returncode != 0:
+        raise SourceFetchError(f"listing release directory '{directory}' failed")
+    dirs, links = set(), {}
+    for entry in listing.stdout.decode("utf-8").split("\0"):
+        if not entry:
+            continue
+        meta, rel = entry.split("\t", 1)
+        mode, kind, obj = meta.split()
+        name = rel[len(directory) + 1:] if rel.startswith(directory + "/") else ""
+        if not name or "/" in name:
+            continue
+        if kind == "tree":
+            dirs.add(name)
+        elif kind == "blob" and mode == "120000":
+            links[name] = obj
+    return dirs, links
+
+
+def select_release(git_dir, sha, spec):
+    """Select a source's release directory at `sha` from git objects.
+
+    Returns {"directory", "selected", "selected_by", ["pointer"],
+    ["warning"]}: `selected_by` is "version" (the explicit pin), "pointer"
+    (the pointer symlink's target) or "newest" (numeric fallback, used only
+    when no pointer is declared or the declared one is absent).
+    """
+    directory = canonical_path(spec["directory"])
+    dirs, links = _release_entries(git_dir, sha, directory)
+    if not dirs and not links:
+        raise SourceConfigError(
+            f"release directory '{directory}' not found at {sha}")
+    record = {"directory": directory}
+
+    version = spec.get("version")
+    if version:
+        if version not in dirs:
+            raise SourceConfigError(
+                f"release version '{version}' is not a directory in "
+                f"'{directory}' at {sha}")
+        return {**record, "selected": version, "selected_by": "version"}
+
+    pointer = spec.get("pointer")
+    if pointer:
+        record["pointer"] = pointer
+        if pointer in links:
+            blob = _git(["cat-file", "blob", links[pointer]], cwd=git_dir)
+            if blob.returncode != 0:
+                raise SourceFetchError(
+                    f"reading release pointer '{directory}/{pointer}' failed")
+            target = posixpath.normpath(
+                blob.stdout.decode("utf-8", "replace").strip())
+            if "/" in target or target not in dirs:
+                raise SourceConfigError(
+                    f"release pointer '{directory}/{pointer}' points to "
+                    f"{target!r}, which is not a release directory in "
+                    f"'{directory}' at {sha}")
+            return {**record, "selected": target, "selected_by": "pointer"}
+        if pointer in dirs:
+            raise SourceConfigError(
+                f"release pointer '{directory}/{pointer}' is a directory, not "
+                f"a pointer, at {sha}")
+
+    selected = newest_release(dirs, spec["prefix"])
+    if selected is None:
+        raise SourceConfigError(
+            f"no numbered '{spec['prefix']}*' release directory in "
+            f"'{directory}' at {sha}")
+    record.update(selected=selected, selected_by="newest")
+    if pointer:
+        record["warning"] = (
+            f"release pointer '{directory}/{pointer}' is absent at {sha}; "
+            f"selected the newest numbered release '{selected}'")
+    return record
+
+
+def describe_release(source_id, release):
+    """One line naming a source's selected release and how it was chosen."""
+    how = {"version": "explicit version",
+           "pointer": f"pointer '{release.get('pointer')}'",
+           "newest": "newest numbered release"}[release["selected_by"]]
+    return (f"{source_id}: release {release['directory']}/"
+            f"{release['selected']} ({how})")
 
 
 def snapshot(git_dir, sha, paths, dest):
@@ -338,18 +537,33 @@ def load(config_path, out_dir, repo_root=".", fetcher=fetch_remote, schema_path=
     out_dir.mkdir(parents=True, exist_ok=True)
 
     sources = []
+    selected = {}
+    warnings = []
     for source in config["sources"]:
         paths = [canonical_path(p) for p in source["paths"]]
+        spec = source.get("release")
+        release = None
         agent_files = []
         with tempfile.TemporaryDirectory(prefix="resolver-source-") as tmp:
             if source["url"] == SELF:
                 git_dir, sha = resolve_self(repo_root)
+            elif spec is not None:
+                git_dir, sha = fetcher(source["url"], source["ref"], paths,
+                                       Path(tmp) / "repo", release=spec)
             else:
                 git_dir, sha = fetcher(source["url"], source["ref"], paths,
                                        Path(tmp) / "repo")
             if len(sha) != _FULL_SHA_LEN:
                 raise SourceFetchError(
                     f"source '{source['id']}' did not resolve to a full commit SHA")
+            if spec is not None:
+                release = select_release(git_dir, sha, spec)
+                warning = release.pop("warning", None)
+                if warning:
+                    warnings.append(f"source '{source['id']}': {warning}")
+                selected[source["id"]] = release["selected"]
+                paths = [canonical_path(expand_release(p, release["selected"]))
+                         for p in paths]
             digests = snapshot(git_dir, sha, paths, out_dir / source["id"])
             # A declared source is a repository; its root comes with it.
             # Root-level regular files are copied at the pinned SHA so the
@@ -376,7 +590,7 @@ def load(config_path, out_dir, repo_root=".", fetcher=fetch_remote, schema_path=
                     (out_dir / source["id"] / rel).write_bytes(blob.stdout)
                     agent_files.append(rel)
                 agent_files.sort()
-        sources.append({
+        entry = {
             "id": source["id"],
             "role": source["role"],
             "url": source["url"],
@@ -387,18 +601,62 @@ def load(config_path, out_dir, repo_root=".", fetcher=fetch_remote, schema_path=
             "files": len(digests),
             "root_files": agent_files,
             "content_hash": content_hash(digests),
-        })
+        }
+        if release is not None:
+            entry["release"] = release
+        sources.append(entry)
 
     data = config["repository_data"]
+    data_path = data["path"]
+    if data["source"] in selected:
+        data_path = expand_release(data_path, selected[data["source"]])
     manifest = {
         "version": 1,
         "group": config["group"],
         "config_digest": hashlib.sha256(raw).hexdigest(),
-        "repository_data": {**data, "path": canonical_path(data["path"])},
+        "repository_data": {**data, "path": canonical_path(data_path)},
         "sources": sources,
     }
+    dropped, hint_warnings = _check_hint_keys(manifest, out_dir)
+    if dropped is not None:
+        manifest["dropped_hint_keys"] = dropped
+    manifest["warnings"] = warnings + hint_warnings
     (out_dir / MANIFEST_NAME).write_text(json.dumps(manifest, indent=2) + "\n")
     return manifest
+
+
+def _check_hint_keys(manifest, out_dir):
+    """Mapping keys missing from the repository data: (dropped keys, warnings).
+
+    Hints are hints: Phase 1 drops a key the selected repository data does
+    not know (lookup.load_mapping), and this reports those keys once, at
+    load, so a stale mapping reduces recall visibly instead of stopping the
+    run. Returns (None, []) without a mapping source. A mapping or
+    repository data file that cannot be read is not judged here: it is
+    reported as a warning, and the Phase 1 lookup still fails on it.
+    """
+    if not any(s["role"] == "mapping" for s in manifest["sources"]):
+        return None, []
+    # Imported here: lookup imports this module at its top.
+    import lookup
+    try:
+        dropped = lookup.stale_mapping_keys(manifest, out_dir)
+    except (lookup.ResolutionError, lookup.SourceError) as e:
+        return None, [(f"mapping keys not checked against the repository "
+                       f"data: {e}")]
+    if not dropped:
+        return [], []
+    return dropped, [(f"mapping keys missing from the repository data "
+                      f"{manifest['repository_data']['path']} are dropped from "
+                      f"Phase 1 hints: {', '.join(dropped)}")]
+
+
+def report_lines(manifest):
+    """The release selections and warnings of a manifest, one line each."""
+    lines = [describe_release(s["id"], s["release"])
+             for s in manifest.get("sources", []) if s.get("release")]
+    lines += [f"warning: {w}" for w in manifest.get("warnings", [])]
+    return lines
 
 
 def read_manifest(path):
@@ -429,17 +687,41 @@ def main(argv=None):
     p_load.add_argument("--config", required=True)
     p_load.add_argument("--out", required=True)
     p_load.add_argument("--repo-root", default=".")
+    p_release = sub.add_parser(
+        "release", help="print the release directory selected in a checkout")
+    p_release.add_argument("--git-dir", required=True)
+    p_release.add_argument("--rev", default="HEAD")
+    p_release.add_argument("--directory", required=True)
+    p_release.add_argument("--prefix", required=True)
+    p_release.add_argument("--pointer")
+    p_release.add_argument("--version")
     args = parser.parse_args(argv)
 
     try:
         if args.command == "validate":
             read_config(args.config)
             print(f"OK: {args.config} is valid")
+        elif args.command == "release":
+            spec = {"directory": args.directory, "prefix": args.prefix,
+                    "pointer": args.pointer, "version": args.version}
+            _check_release_spec("release", spec)
+            if not Path(args.git_dir).is_dir():
+                raise SourceFetchError(f"{args.git_dir} is not a checkout")
+            sha = _git_ok(["rev-parse", "--verify", f"{args.rev}^{{commit}}"],
+                          cwd=args.git_dir, error=SourceConfigError,
+                          what=f"resolving {args.rev}")
+            release = select_release(args.git_dir, sha, spec)
+            if release.get("warning"):
+                print(f"warning: {release['warning']}", file=sys.stderr)
+            print(describe_release(args.git_dir, release), file=sys.stderr)
+            print(release["selected"])
         else:
             manifest = load(args.config, args.out, repo_root=args.repo_root)
             for s in manifest["sources"]:
                 print(f"{s['id']}: {s['url']} {s['ref']} -> {s['sha']} "
                       f"({s['files']} files)", file=sys.stderr)
+            for line in report_lines(manifest):
+                print(line, file=sys.stderr)
             print(Path(args.out) / MANIFEST_NAME)
     except SourceError as e:
         print(f"ERROR [{e.kind}]: {e}", file=sys.stderr)
