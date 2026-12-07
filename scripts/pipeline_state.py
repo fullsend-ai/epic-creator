@@ -381,7 +381,7 @@ def _sha256_file(path):
     return h.hexdigest()
 
 
-def check_binding(state):
+def check_binding(state, dry_run=False):
     """Re-check workload/policy/source digests at every boundary (ADR 0166).
 
     A run without a bound workload (legacy invocation) has nothing to
@@ -407,15 +407,29 @@ def check_binding(state):
     if state.get("workload_digest") != wl.get("_digest"):
         print(f"binding check: descriptor {wid} changed", file=sys.stderr)
         return False
-    for pk, dg in (state.get("workload_policies") or {}).items():
-        if wl.get(f"_digest_{pk}") != dg:
-            print(f"binding check: policy {pk} changed", file=sys.stderr)
-            return False
-    for sid, dg in (state.get("source_digests") or {}).items():
+    from workload import policy_digests
+    expected = policy_digests(wl)
+    if state.get("workload_policies") != expected:
+        # The recorded set must match the workload's exactly: a missing
+        # or extra entry is as much a change as an altered digest.
+        print("binding check: policy set changed", file=sys.stderr)
+        return False
+    recorded = state.get("source_digests") or {}
+    for sid, dg in recorded.items():
         src = f"artifacts/strat-tasks/{sid}.md"
         if not os.path.exists(src) or _sha256_file(src) != dg:
             print(f"binding check: bound source {sid} changed or missing",
                   file=sys.stderr)
+            return False
+    # A source file that exists for an active ID must have been bound:
+    # files cannot appear past the FETCH boundary and ride along unbound.
+    # (Dry runs record nothing by design, so the presence rule is a
+    # real-run rule.)
+    for sid in ([] if dry_run else
+                _read_ids("tmp/pipeline-active-ids.txt")):
+        src = f"artifacts/strat-tasks/{sid}.md"
+        if os.path.exists(src) and sid not in recorded:
+            print(f"binding check: unbound source {sid} present", file=sys.stderr)
             return False
     return True
 
@@ -458,10 +472,40 @@ def _record_source_digests(state):
             digests[sid] = _sha256_file(src)
 
 
+def _purge_foreign_sources(state):
+    """Remove strategy files that were not fetched under the bound
+    workload (ADR 0166).
+
+    FETCH completion is file existence, so a leftover from an earlier
+    run — legacy, or another workload — would skip FETCH entirely and
+    be bound without its intake checks ever running. Files carry the
+    fetching workload's id in their frontmatter; a mismatch (or a
+    legacy file with none) is purged so FETCH re-fetches it under the
+    bound workload's door checks. Only bound runs purge.
+    """
+    wid = state.get("workload_id")
+    if not wid:
+        return
+    from artifact_utils import read_frontmatter
+    for sid in _read_ids("tmp/pipeline-active-ids.txt"):
+        src = f"artifacts/strat-tasks/{sid}.md"
+        if not os.path.exists(src):
+            continue
+        try:
+            data, _ = read_frontmatter(src)
+        except Exception:
+            data = None
+        if not data or data.get("workload_id") != wid:
+            os.remove(src)
+            print(f"  removed stale {src} (fetched under "
+                  f"{data.get('workload_id') if data else 'no'} workload)",
+                  file=sys.stderr)
+
+
 def _gate_pass_score(state):
     """Clean-pass threshold for review routing (ADR 0166): the bound
-    workload's review_gate.pass_score, so routing and the submission
-    gate share one value. Legacy default 10."""
+    workload's scoring policy (pass_score), so routing and the
+    submission gate share one value. Legacy default 10."""
     wid = state.get("workload_id")
     if not wid:
         return 10
@@ -483,7 +527,7 @@ def advance(state, dry_run=False):
     # rejected as a mid-run change.
     if state["phase"] == "FETCH" and not dry_run:
         _record_source_digests(state)
-    if not check_binding(state):
+    if not check_binding(state, dry_run):
         raise SystemExit("binding changed — resume rejected; re-fetch and re-plan")
     phase = state["phase"]
 
@@ -496,6 +540,7 @@ def advance(state, dry_run=False):
             state["no_edit_re_reviewed"] = []
             batch_file = f"tmp/pipeline-batch-{batch}-ids.txt"
             _copy_ids(batch_file, "tmp/pipeline-active-ids.txt")
+            _purge_foreign_sources(state)
         return "FETCH", f"BATCH_START → FETCH: batch={batch}"
 
     # --- Linear main sequence ---

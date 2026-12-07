@@ -144,7 +144,7 @@ or the `WORKLOAD_ID` env var for one-shot invocations — and every
 stage resolves from it: intake door checks (`id_pattern`, project,
 issue type, approval labels, `description_fallback`), planning
 policies (`POLICY_FILE` bound from `planning.<stage>` into the agent
-vars), the review gate (`planning.review_gate`), and submission
+vars), the review gate (the scoring policy's `pass_score`), and submission
 (destination, labels, link type, processed label).
 
 The registry is the `workloads/` folder, loaded whole and validated

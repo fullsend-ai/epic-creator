@@ -872,10 +872,11 @@ def _enforce_review_gate(review_data, workload):
     if not workload:
         return None
     gate = workload.get("_scoring") or {}
-    pass_score = gate.get("pass_score")
+    # Default 10, matching review routing: a missing or misspelled
+    # pass_score must not loosen the gate.
+    pass_score = gate.get("pass_score", 10)
     score = review_data.get("score")
-    if pass_score is not None and (not isinstance(score, int)
-                                   or score < pass_score):
+    if not isinstance(score, int) or score < pass_score:
         return f"score {score!r} is below the workload's pass_score {pass_score}"
     if review_data.get("recommendation") != "accept":
         return (f"recommendation {review_data.get('recommendation')!r} "
