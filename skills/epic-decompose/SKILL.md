@@ -19,7 +19,7 @@ Parse `$ARGUMENTS` for:
 - `--workload <id>` — workload descriptor from `workloads/` (ADR 0166). Omit keeps today's Feature behavior (flow guarantee, same descriptor values via `rhaistrat-strategy`).
 - `--jql "<query>"`, `--limit N`, `--batch-size N` (default 25), `--data-dir "<path>"`
 - `--headless`, `--announce-complete`, `--reprocess`, `--skip-if-has-epics`
-- Remaining arguments: explicit RHAISTRAT IDs (or Initiative IDs when `--workload rhai-initiative`)
+- Remaining arguments: explicit source issue IDs — anything matching the selected workload's `id_pattern`
 
 Workload is chosen once at entry, validated against `workloads/_schema/workload.schema.json`, and its digest + policy digests are bound into pipeline state — a change rejects resume.
 
@@ -143,7 +143,7 @@ message: "DECOMPOSE: wave 1/2 (5 IDs)"
 agents:
   - prompt_file: skills/epic-decompose/prompts/decompose-agent.md
     vars: |
-      ID=RHAISTRAT-1234
+      ID=<source-id>
 ```
 
 ## Teardown
