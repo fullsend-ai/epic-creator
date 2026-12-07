@@ -85,19 +85,21 @@ COMPONENTS_PATH = os.path.join(".context", "rhai-components.txt")
 
 
 def _load_valid_components():
-    """Load the canonical RHAI component list from disk.
+    """Load the canonical component list from disk.
 
     Returns a set of valid component names, or None if the file
     is missing (with a warning). The distinction matters: None means
     validation is unavailable (component passthrough), whereas an
     empty set would mean no valid components exist.
     """
-    if not os.path.exists(COMPONENTS_PATH):
-        print(f"  WARNING: {COMPONENTS_PATH} not found — "
+    path = _from_workload(("planning", "components", "file"),
+                          COMPONENTS_PATH)
+    if not os.path.exists(path):
+        print(f"  WARNING: {path} not found — "
               f"run scripts/fetch_components.py to populate",
               file=sys.stderr)
         return None
-    with open(COMPONENTS_PATH) as f:
+    with open(path) as f:
         return {line.strip() for line in f if line.strip()}
 
 
@@ -208,6 +210,21 @@ def _build_plan(epics, valid_components):
     Returns list of plan entries with all fields needed for submission.
     """
     plan = []
+    # Submission label conventions resolve from the bound workload
+    # (ADR 0166); the literals are the legacy fallback.
+    label_created = _from_workload(("submission", "labels", "created"),
+                                   "epic-creator-auto-created")
+    label_investigation = _from_workload(
+        ("submission", "labels", "investigation"),
+        "epic-creator-investigation")
+    label_impl_prefix = _from_workload(
+        ("submission", "labels", "implementation_prefix"),
+        "epic-creator-impl-")
+    label_ai_prefix = _from_workload(("submission", "labels", "ai_prefix"),
+                                     "epic-creator-ai-impl-")
+    label_needs_component = _from_workload(
+        ("submission", "labels", "needs_component"),
+        "epic-creator-needs-component")
     for path, data, body in epics:
         epic_id = data["epic_id"]
         title = data["title"]
@@ -239,23 +256,23 @@ def _build_plan(epics, valid_components):
         jira_key = data.get("jira_key")
 
         # Labels — all prefixed with epic-creator- for namespace clarity
-        labels = ["epic-creator-auto-created"]
+        labels = [label_created]
         if epic_type == "Investigation":
-            labels.append("epic-creator-investigation")
+            labels.append(label_investigation)
         impl_type = data.get("implementation_type")
         if impl_type:
-            labels.append(f"epic-creator-impl-{impl_type}")
+            labels.append(f"{label_impl_prefix}{impl_type}")
         ai_impl = data.get("ai_implementability")
         if ai_impl:
             labels.append(
-                f"epic-creator-ai-impl-{ai_impl.lower()}")
+                f"{label_ai_prefix}{ai_impl.lower()}")
         if needs_component:
-            labels.append("epic-creator-needs-component")
+            labels.append(label_needs_component)
             print(f"  NOTE: {epic_id} flagged needs_component "
                   f"({raw_component!r}) — component left unset for "
                   f"human review", file=sys.stderr)
         elif valid_components is not None and not component:
-            labels.append("epic-creator-needs-component")
+            labels.append(label_needs_component)
             print(f"  WARNING: {epic_id} component "
                   f"{raw_component!r} not in RHAI component list",
                   file=sys.stderr)
@@ -329,6 +346,11 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None):
     """
     id_to_jira_key = {}
     errors = 0
+    # Submission destination resolves from the bound workload (ADR 0166);
+    # the constants are the legacy fallback.
+    project = _from_workload(("submission", "project"), TARGET_PROJECT)
+    issue_type = _from_workload(("submission", "issue_type"),
+                                TARGET_ISSUE_TYPE)
 
     # Seed with already-created epics from prior runs
     for entry in plan:
@@ -362,8 +384,8 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None):
 
             jira_key = create_issue(
                 server, user, token,
-                project=TARGET_PROJECT,
-                issue_type=TARGET_ISSUE_TYPE,
+                project=project,
+                issue_type=issue_type,
                 summary=entry["title"],
                 description_adf=desc_adf,
                 priority=entry["priority"],
@@ -433,7 +455,9 @@ def _create_dependency_links(server, user, token, plan, id_to_jira_key):
                 # outward = blocked (shows "is blocked by X")
                 create_issue_link(
                     server, user, token,
-                    type_name=DEPENDENCY_LINK_TYPE,
+                    type_name=_from_workload(
+                        ("submission", "dependency_link_type"),
+                        DEPENDENCY_LINK_TYPE),
                     inward_key=blocker_key,
                     outward_key=blocked_key,
                 )
@@ -447,13 +471,16 @@ def _create_dependency_links(server, user, token, plan, id_to_jira_key):
 
 
 def _label_strategy(server, user, token, strat_id):
-    """Apply the auto-decomposed label to the source strategy.
+    """Apply the processed label to the source strategy.
 
-    Returns True on success, False on failure.
+    The label is the bound workload's processed_label (ADR 0166); the
+    constant is the legacy fallback. Returns True on success, False on
+    failure.
     """
+    label = _from_workload(("source", "processed_label"), STRAT_LABEL)
     try:
-        add_labels(server, user, token, strat_id, [STRAT_LABEL])
-        print(f"  Labeled {strat_id} with {STRAT_LABEL}")
+        add_labels(server, user, token, strat_id, [label])
+        print(f"  Labeled {strat_id} with {label}")
         return True
     except Exception as e:
         print(f"  ERROR labeling {strat_id}: {e}", file=sys.stderr)
@@ -634,16 +661,19 @@ def _check_repository_field(server, user, token, field_id):
                     f"after {pages} pages.")
 
     epic = None
+    project = _from_workload(("submission", "project"), TARGET_PROJECT)
+    issue_type = _from_workload(("submission", "issue_type"),
+                                TARGET_ISSUE_TYPE)
     for entry in _createmeta_entries(
-            f"/issue/createmeta/{TARGET_PROJECT}/issuetypes"):
-        if entry.get("name") == TARGET_ISSUE_TYPE:
+            f"/issue/createmeta/{project}/issuetypes"):
+        if entry.get("name") == issue_type:
             epic = entry
             break
     if not epic:
-        raise JiraReadError(f"{TARGET_ISSUE_TYPE} is not creatable in "
-                            f"{TARGET_PROJECT}.")
+        raise JiraReadError(f"{issue_type} is not creatable in "
+                            f"{project}.")
     for field in _createmeta_entries(
-            f"/issue/createmeta/{TARGET_PROJECT}/issuetypes/{epic['id']}"):
+            f"/issue/createmeta/{project}/issuetypes/{epic['id']}"):
         if field.get("fieldId") == field_id:
             custom = (field.get("schema") or {}).get("custom", "")
             if not custom.endswith(":url"):
@@ -651,7 +681,7 @@ def _check_repository_field(server, user, token, field_id):
                     f"Repository field {field_id} is not a URL field.")
             return
     raise JiraReadError(f"Repository field {field_id} is not on the "
-                        f"{TARGET_PROJECT} {TARGET_ISSUE_TYPE} create screen.")
+                        f"{project} {issue_type} create screen.")
 
 
 def _attach_repositories(strat_id, epics, plan, artifacts_dir="artifacts"):
@@ -801,6 +831,22 @@ def _current_workload():
         return None
 
 
+def _from_workload(path, legacy):
+    """Resolve a value from the bound workload descriptor (ADR 0166).
+
+    path is a tuple of nested keys into the descriptor; the legacy
+    constant is the fallback, so a run without a bound workload keeps
+    today's exact behavior (flow guarantee).
+    """
+    node = _current_workload() or {}
+    for key in path:
+        if not isinstance(node, dict):
+            node = None
+            break
+        node = node.get(key)
+    return node or legacy
+
+
 def _enforce_review_gate(review_data, workload):
     """ADR 0166 review gate: only plans that clear the workload's
     configured thresholds reach Jira; a failing review routes to revise.
@@ -860,7 +906,8 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
                     "unresolved (empty field + warning comment)"
                 print(f"        repository: {target}")
         print("  [DRY RUN] Would attach frontmatter to each epic")
-        print(f"  [DRY RUN] Would label {strat_id} with {STRAT_LABEL}")
+        print(f"  [DRY RUN] Would label {strat_id} with "
+              f"{_from_workload(('source', 'processed_label'), STRAT_LABEL)}")
         return len(pending), 0
 
     failure = None

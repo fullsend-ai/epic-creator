@@ -25,6 +25,9 @@ from submit import (
     _check_review_passed,
     _enforce_review_gate,
     _find_submittable_strats,
+    _create_dependency_links,
+    _label_strategy,
+    _load_valid_components,
     validate_component,
     _load_valid_components,
     PRIORITY_MAP,
@@ -1101,3 +1104,86 @@ class TestEnforceReviewGate:
         assert _enforce_review_gate(
             {"score": 1, "pass": True, "recommendation": "accept"},
             wl) is None
+
+
+class TestWorkloadSubmissionResolution:
+    """ADR 0166: submission values resolve from the bound workload."""
+
+    WL = {
+        "id": "test-workload",
+        "source": {"processed_label": "wl-processed"},
+        "submission": {
+            "project": "TARGET",
+            "issue_type": "Story",
+            "parent": {"relation": "parent"},
+            "dependency_link_type": "Depends",
+            "labels": {
+                "created": "wl-created",
+                "investigation": "wl-inv",
+                "implementation_prefix": "wl-impl-",
+                "ai_prefix": "wl-ai-",
+                "needs_component": "wl-needs",
+            },
+        },
+        "planning": {"components": {"project": "TARGET",
+                                    "file": "wl-components.txt"}},
+    }
+
+    def test_plan_labels_resolve_from_descriptor(self, tmp_dir):
+        _setup_strategy()
+        epics = _scan_epics("artifacts", "RHAISTRAT-9999")
+        with patch("submit._current_workload", return_value=self.WL):
+            plan = _build_plan(epics, None)
+        assert plan[0]["labels"] == ["wl-created"]
+
+    def test_plan_labels_fallback_without_workload(self, tmp_dir):
+        _setup_strategy()
+        epics = _scan_epics("artifacts", "RHAISTRAT-9999")
+        with patch("submit._current_workload", return_value=None):
+            plan = _build_plan(epics, None)
+        assert plan[0]["labels"] == ["epic-creator-auto-created"]
+
+    def test_create_uses_descriptor_project_and_type(self, tmp_dir):
+        _setup_strategy(epic_count=1)
+        epics = _scan_epics("artifacts", "RHAISTRAT-9999")
+        with patch("submit._current_workload", return_value=self.WL):
+            plan = _build_plan(epics, set())
+            with patch("submit.create_issue", return_value="T-1") as ci, \
+                 patch("submit.markdown_to_adf", return_value={}):
+                _create_epics("s", "u", "t", plan, "RHAISTRAT-9999")
+        assert ci.call_args.kwargs["project"] == "TARGET"
+        assert ci.call_args.kwargs["issue_type"] == "Story"
+
+    def test_link_type_resolves_from_descriptor(self, tmp_dir):
+        _setup_strategy(epic_count=2)
+        _run_fm("set", "artifacts/epic-tasks/RHAISTRAT-9999-E001.md",
+                "dependencies=RHAISTRAT-9999-E002")
+        epics = _scan_epics("artifacts", "RHAISTRAT-9999")
+        with patch("submit._current_workload", return_value=self.WL):
+            plan = _build_plan(epics, None)
+            with patch("submit.create_issue", return_value="T-1"), \
+                 patch("submit.markdown_to_adf", return_value={}):
+                id_map, _ = _create_epics("s", "u", "t", plan,
+                                          "RHAISTRAT-9999")
+            with patch("submit.create_issue_link") as link:
+                _create_dependency_links("s", "u", "t", plan, id_map)
+        assert link.call_args.kwargs["type_name"] == "Depends"
+
+    def test_processed_label_resolves_from_descriptor(self, tmp_dir):
+        with patch("submit._current_workload", return_value=self.WL), \
+             patch("submit.add_labels") as add:
+            _label_strategy("s", "u", "t", "RHAISTRAT-9999")
+        assert add.call_args.args[4] == ["wl-processed"]
+
+    def test_processed_label_fallback_without_workload(self, tmp_dir):
+        with patch("submit._current_workload", return_value=None), \
+             patch("submit.add_labels") as add:
+            _label_strategy("s", "u", "t", "RHAISTRAT-9999")
+        assert add.call_args.args[4] == ["epic-creator-auto-decomposed"]
+
+    def test_components_path_resolves_from_descriptor(self, tmp_dir):
+        with open("wl-components.txt", "w") as f:
+            f.write("Comp A\n")
+        with patch("submit._current_workload", return_value=self.WL):
+            valid = _load_valid_components()
+        assert valid == {"Comp A"}
