@@ -66,6 +66,36 @@ def _add_minimal(workdir):
     (workdir / "workloads/minimal-workload.yaml").write_text(MINIMAL)
 
 
+# The full default set (mirrors workloads/_defaults.yaml) — tests that
+# override the file must keep every entry, or the real stripped
+# descriptors stop validating.
+FULL_DEFAULTS = """\
+version: 1
+source:
+  id_pattern: '^{project}-\\d+$'
+  attachment_template: '{key}-strategy.md'
+  ready_labels: [strat-creator-human-sign-off, strat-creator-rubric-pass]
+  processed_label: epic-creator-auto-decomposed
+submission:
+  issue_type: Epic
+  parent: {relation: parent}
+  dependency_link_type: Blocks
+  labels:
+    created: epic-creator-auto-created
+    investigation: epic-creator-investigation
+    implementation_prefix: epic-creator-impl-
+    ai_prefix: epic-creator-ai-impl-
+    needs_component: epic-creator-needs-component
+"""
+
+
+def _write_defaults(workdir, replacements):
+    content = FULL_DEFAULTS
+    for old, new in replacements.items():
+        content = content.replace(old, new)
+    (workdir / "workloads/_defaults.yaml").write_text(content)
+
+
 class TestRegistryDefaults:
     def test_defaults_file_is_not_a_descriptor(self, workdir):
         """_-prefixed files are registry metadata, never workloads."""
@@ -93,10 +123,9 @@ class TestRegistryDefaults:
         assert reg["minimal-workload"]["source"]["id_pattern"] == "^CUSTOM-\\d+$"
 
     def test_custom_defaults_file_is_honored(self, workdir):
-        (workdir / "workloads/_defaults.yaml").write_text(
-            "source:\n"
-            "  id_pattern: '^{project}-\\d+$'\n"
-            "  attachment_template: '{key}-plan.md'\n")
+        _write_defaults(workdir, replacements={
+            "attachment_template: '{key}-strategy.md'":
+            "attachment_template: '{key}-plan.md'"})
         _add_minimal(workdir)
         reg = load_registry()
         assert reg["minimal-workload"]["source"]["attachment_template"] == \
@@ -120,9 +149,94 @@ class TestRegistryDefaults:
         catches edits to _defaults.yaml like any other input."""
         _add_minimal(workdir)
         before = load_registry()["minimal-workload"]["_digest"]
-        (workdir / "workloads/_defaults.yaml").write_text(
-            "source:\n"
-            "  id_pattern: '^Z{project}-\\d+$'\n"
-            "  attachment_template: '{key}-strategy.md'\n")
+        _write_defaults(workdir, {
+            "id_pattern: '^{project}-\\d+$'": "id_pattern: '^Z{project}-\\d+$'"})
         after = load_registry()["minimal-workload"]["_digest"]
         assert before != after
+
+
+# Only identity + workload-owned keys: everything else comes from
+# _defaults.yaml. This is what a new workload looks like tomorrow.
+TOMORROW = """\
+schema_version: 1
+id: tomorrows-workload
+source:
+  project: NEWPROJ
+  issue_type: Initiative
+  description_fallback: false
+  skip_policy: processed-label
+  handoff_type: some-handoff
+  identity_fields: [strat_id]
+submission:
+  project: TARGET
+planning:
+  artifact_template: workloads/policies/rhai/v1/artifacts.md
+  scoring: workloads/policies/rhai/v1/scoring.yaml
+  decompose: workloads/policies/rhai/v1/decompose.md
+  review: workloads/policies/rhai/v1/review.md
+  revise: workloads/policies/rhai/v1/revise.md
+  components: {project: TARGET, file: f.txt}
+  review_gate:
+    criteria: [X]
+    points_per_criterion: 2
+    pass_score: 2
+    zero_fails: false
+"""
+
+
+class TestStationDefaults:
+    def test_tomorrows_minimal_workload_loads(self, workdir):
+        (workdir / "workloads/tomorrows-workload.yaml").write_text(TOMORROW)
+        reg = load_registry()
+        wl = reg["tomorrows-workload"]
+        assert wl["version"] == 1
+        assert wl["source"]["id_pattern"] == "^NEWPROJ-\\d+$"
+        assert wl["source"]["ready_labels"] == [
+            "strat-creator-human-sign-off", "strat-creator-rubric-pass"]
+        assert wl["source"]["processed_label"] == "epic-creator-auto-decomposed"
+        sub = wl["submission"]
+        assert sub["issue_type"] == "Epic"
+        assert sub["parent"] == {"relation": "parent"}
+        assert sub["dependency_link_type"] == "Blocks"
+        assert sub["labels"]["created"] == "epic-creator-auto-created"
+        assert sub["labels"]["needs_component"] == "epic-creator-needs-component"
+
+    def test_partial_labels_merge(self, workdir):
+        """Overriding one submission label keeps the other four."""
+        desc = TOMORROW.replace(
+            "submission:\n  project: TARGET\n",
+            "submission:\n  project: TARGET\n"
+            "  labels:\n    created: my-own-label\n")
+        (workdir / "workloads/tomorrows-workload.yaml").write_text(desc)
+        reg = load_registry()
+        labels = reg["tomorrows-workload"]["submission"]["labels"]
+        assert labels["created"] == "my-own-label"
+        assert labels["investigation"] == "epic-creator-investigation"
+        assert labels["needs_component"] == "epic-creator-needs-component"
+
+    def test_real_workloads_effective_form_unchanged(self, workdir):
+        """The stripped descriptors fill to exactly what they used to
+        spell out — the authoring surface changed, nothing effective."""
+        reg = load_registry()
+        for wid in ("rhaistrat-strategy", "rhai-initiative"):
+            wl = reg[wid]
+            assert wl["version"] == 1
+            src = wl["source"]
+            assert src["id_pattern"] == "^RHAISTRAT-\\d+$"
+            assert src["attachment_template"] == "{key}-strategy.md"
+            assert src["ready_labels"] == [
+                "strat-creator-human-sign-off", "strat-creator-rubric-pass"]
+            assert src["processed_label"] == "epic-creator-auto-decomposed"
+            sub = wl["submission"]
+            assert sub == {
+                "project": "RHAI", "issue_type": "Epic",
+                "parent": {"relation": "parent"},
+                "dependency_link_type": "Blocks",
+                "labels": {
+                    "created": "epic-creator-auto-created",
+                    "investigation": "epic-creator-investigation",
+                    "implementation_prefix": "epic-creator-impl-",
+                    "ai_prefix": "epic-creator-ai-impl-",
+                    "needs_component": "epic-creator-needs-component",
+                },
+            }
