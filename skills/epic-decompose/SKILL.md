@@ -16,7 +16,7 @@ In particular, after you launch a wave's Agent(s), do **not** write narration su
 ## Setup
 
 Parse `$ARGUMENTS` for:
-- `--workload <id>` — workload descriptor from `workloads/` (ADR 0166); forward it to `init`. Omission keeps today's single-workload flow unchanged (flow guarantee); the legacy workload's rules are captured in its descriptor — same values, same words.
+- `--workload <id>` — workload descriptor from `workloads/` (ADR 0166); forward it to `init`. The workload is chosen once at entry: a `WORKLOAD_ID` env var is valid only for stateless one-shot invocations, and a run whose bound workload cannot be loaded stops rather than silently running unchecked. Omission keeps today's single-workload flow unchanged (flow guarantee); the legacy workload's rules are captured in its descriptor — same values, same words.
 - `--jql "<query>"`, `--limit N`, `--batch-size N` (default 25), `--data-dir "<path>"`
 - `--headless`, `--announce-complete`, `--reprocess`, `--skip-if-has-epics`
 - Remaining arguments: explicit source issue IDs — anything matching the selected workload's `id_pattern`
