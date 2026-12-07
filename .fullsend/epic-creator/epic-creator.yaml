@@ -23,7 +23,9 @@ host_files:
     dest: /tmp/.gcp-credentials.json
 
 validation_loop:
-  preflight_check: 'python3 -c "import jsonschema, yaml"'
+  # The post-script publisher runs `python3 -I`, which ignores user site
+  # packages, so test PyYAML with that same isolated interpreter.
+  preflight_check: 'python3 -c "import jsonschema, subprocess, sys; subprocess.run([sys.executable, ''-I'', ''-c'', ''import yaml''], check=True)"'
   script: epic-creator/validate-output-schema.sh
   schema: epic-creator/result.schema.json
   max_iterations: 2

@@ -27,6 +27,7 @@ VALIDATOR = FULLSEND / HARNESS["validation_loop"]["script"]
 PRE = FULLSEND / HARNESS["pre_script"]
 POST = FULLSEND / HARNESS["post_script"]
 RUN_START = "2026-10-20T00:00:00Z"
+STRAT_ID = "RHAISTRAT-9002"
 RUN_REPORT = Path(f"artifacts/decompose-runs/{RUN_START.replace(':', '-')}.yaml")
 
 
@@ -58,8 +59,18 @@ def _fixture(iteration, *, phase="DONE", report=True):
     (repo / "tmp" / "pipeline-state.yaml").write_text(
         yaml.safe_dump({"phase": phase, "start_time": RUN_START}), encoding="utf-8"
     )
+    (repo / "tmp" / "pipeline-all-ids.txt").write_text(
+        f"{STRAT_ID}\n", encoding="utf-8")
     runs = repo / "artifacts" / "decompose-runs"
     runs.mkdir(parents=True)
+    for directory, name, data in (
+        ("epic-tasks", f"{STRAT_ID}-decomposition.md", {"epic_count": 7}),
+        ("epic-reviews", f"{STRAT_ID}-decomp-review.md",
+         {"score": 12, "pass": False}),
+    ):
+        (repo / "artifacts" / directory).mkdir()
+        (repo / "artifacts" / directory / name).write_text(
+            "---\n" + yaml.safe_dump(data) + "---\nbody\n", encoding="utf-8")
     if report:
         (repo / RUN_REPORT).write_text(
             "review:\n  pass: false\n", encoding="utf-8"
@@ -120,6 +131,20 @@ def test_package_configuration():
         if provider.get("type") == jira_profile["id"]
     )
     assert "JIRA_TOKEN" in jira_provider["credentials"]
+
+
+def test_preflight_checks_yaml_with_the_isolated_publisher_interpreter(tmp_path):
+    """The post-script publisher runs `python3 -I`; preflight must match it."""
+    command = HARNESS["validation_loop"]["preflight_check"]
+    assert "'-I'" in command or " -I " in command
+    # A PYTHONPATH-only yaml is invisible to `python3 -I`, so it must not
+    # satisfy (or break) the preflight either: the real PyYAML is what counts.
+    (tmp_path / "yaml.py").write_text("raise ImportError('poisoned')\n")
+    env = _environment(tmp_path, PYTHONPATH=str(tmp_path))
+    env["PATH"] = f"{Path(sys.executable).parent}:{env['PATH']}"
+    result = subprocess.run(command, shell=True, env=env, cwd=tmp_path,
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
 
 
 def test_validator_accepts_completed_run_with_failed_business_review(tmp_path):
@@ -299,8 +324,12 @@ def test_post_copies_validated_repository_trees_to_disposable_target(tmp_path):
     assert result.returncode == 0, result.stderr + result.stdout
     report = RUN_REPORT
     state = Path("tmp/pipeline-state.yaml")
-    for relative in (report, state):
-        assert (target / relative).read_bytes() == (repo / relative).read_bytes()
+    assert (target / state).read_bytes() == (repo / state).read_bytes()
+    # The post-script regenerates the report from the copied artifacts.
+    published = yaml.safe_load((target / report).read_text(encoding="utf-8"))
+    assert published["results"] == [
+        {"strat_id": STRAT_ID, "status": "failed", "epic_count": 7, "score": 12}
+    ]
     assert not (target / "artifacts" / "old.txt").exists()
     assert not (target / "tmp" / "old.txt").exists()
     assert (target / "keep.txt").read_text(encoding="utf-8") == "preserve\n"
@@ -328,12 +357,12 @@ def test_post_copy_failure_propagates_without_claiming_rollback(tmp_path):
     assert (repo / RUN_REPORT).is_file()
 
 
-def test_post_removal_failure_stops_copyback(tmp_path):
+def test_post_swap_failure_stops_copyback(tmp_path):
     iteration = tmp_path / "iteration-1"
     output, repo = _fixture(iteration)
     target = _disposable_target(tmp_path / "target")
     result = subprocess.run(
-        ["bash", "-c", 'rm() { return 1; }; source "$1"', "_", str(POST)],
+        ["bash", "-c", 'mv() { return 1; }; source "$1"', "_", str(POST)],
         cwd=iteration,
         env=_environment(
             tmp_path, FULLSEND_VALIDATED_ITERATION_DIR=output,
@@ -345,6 +374,53 @@ def test_post_removal_failure_stops_copyback(tmp_path):
     assert (target / "tmp/old.txt").read_text() == "replace\n"
     assert (target / "artifacts/old.txt").read_text() == "replace\n"
     assert not (target / RUN_REPORT).exists()
+
+
+def _run_post_with_mv(tmp_path, mv_function):
+    iteration = tmp_path / "iteration-1"
+    output, repo = _fixture(iteration)
+    target = _disposable_target(tmp_path / "target")
+    result = subprocess.run(
+        ["bash", "-c", f'{mv_function}; source "$1"', "_", str(POST)],
+        cwd=iteration,
+        env=_environment(
+            tmp_path, FULLSEND_VALIDATED_ITERATION_DIR=output,
+            REPO_DIR=repo, TARGET_REPO_DIR=target,
+        ),
+        capture_output=True, text=True, timeout=10,
+    )
+    return target, result
+
+
+def test_post_failed_rollback_keeps_previous_trees_for_recovery(tmp_path):
+    # Allow the first rename (moving tmp/ aside), then fail installation and
+    # the restoring rename. The only copy of the old tmp/ must survive.
+    target, result = _run_post_with_mv(
+        tmp_path,
+        'MV_CALLS=0; mv() { MV_CALLS=$((MV_CALLS+1)); '
+        'if [ "$MV_CALLS" -le 1 ]; then command mv "$@"; '
+        'else return 1; fi; }',
+    )
+    assert result.returncode != 0
+    assert "rollback failed" in result.stderr
+    backups = list(target.glob(".epic-creator-stage.*/old/tmp/old.txt"))
+    assert len(backups) == 1
+    assert backups[0].read_text() == "replace\n"
+
+
+def test_post_successful_rollback_removes_staging_directory(tmp_path):
+    # Fail only the installation rename: rollback restores the old trees and
+    # the staging directory is then deleted.
+    target, result = _run_post_with_mv(
+        tmp_path,
+        'mv() { case "$1" in -- ) case "$2" in */new/*) return 1;; esac;; esac; '
+        'command mv "$@"; }',
+    )
+    assert result.returncode != 0
+    assert "rollback failed" not in result.stderr
+    assert (target / "tmp/old.txt").read_text() == "replace\n"
+    assert (target / "artifacts/old.txt").read_text() == "replace\n"
+    assert not list(target.glob(".epic-creator-stage.*"))
 
 
 @pytest.mark.parametrize("variable", [
