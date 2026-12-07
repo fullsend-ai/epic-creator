@@ -761,3 +761,119 @@ class TestStrategyComponents:
         path = _write_strategy(issue, output_dir=str(tmp_path / "strat-tasks"))
         data, _ = read_frontmatter_validated(path, "strat-task")
         assert data["components"] == ["AI Core Dashboard"]
+
+
+class TestWorkloadIntake:
+    """ADR 0166 door checks and attachment rules for a bound workload."""
+
+    READY_LABELS = ["strat-creator-human-sign-off", "strat-creator-rubric-pass"]
+
+    @pytest.fixture
+    def workload_run(self, tmp_path, monkeypatch):
+        """Bind the rhai-initiative workload (attachment-only, fallback off)."""
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        monkeypatch.setenv("WORKLOAD_ID", "rhai-initiative")
+        return tmp_path
+
+    def _make_issue(self, key="RHAISTRAT-1234", description="Owner's desc",
+                    attachments=None, labels=None, project="RHAISTRAT",
+                    issuetype="Initiative"):
+        return {
+            "key": key,
+            "fields": {
+                "summary": "Test Strategy",
+                "description": description,
+                "labels": self.READY_LABELS if labels is None else labels,
+                "issuelinks": [],
+                "status": {"name": "Refined"},
+                "priority": {"name": "Major"},
+                "attachment": attachments or [],
+                "project": {"key": project},
+                "issuetype": {"name": issuetype},
+            },
+        }
+
+    def _attach(self, key="RHAISTRAT-1234"):
+        return {"filename": f"{key}-strategy.md",
+                "content": "https://jira.example.com/att/1", "size": 100,
+                "created": "2026-01-01T00:00:00Z"}
+
+    def test_passing_intake_uses_attachment(self, workload_run):
+        issue = self._make_issue(attachments=[self._attach()])
+        with patch("fetch_strategy.download_attachment",
+                   return_value=b"# Strategy\n\nattachment body"):
+            path = _write_strategy(issue, server="https://jira.example.com",
+                                   user="u", token="t")
+        assert "attachment body" in open(path).read()
+        assert "Owner's desc" not in open(path).read()
+
+    def test_missing_attachment_rejects_without_description_leak(
+            self, workload_run):
+        issue = self._make_issue(attachments=[])
+        with pytest.raises(SystemExit, match="attachment missing"):
+            _write_strategy(issue, server="https://jira.example.com",
+                            user="u", token="t")
+
+    def test_failed_download_rejects_without_description_leak(
+            self, workload_run):
+        issue = self._make_issue(attachments=[self._attach()])
+        with patch("fetch_strategy.download_attachment",
+                   side_effect=urllib.error.URLError("boom")):
+            with pytest.raises(SystemExit, match="failed to download"):
+                _write_strategy(issue, server="https://jira.example.com",
+                                user="u", token="t")
+
+    def test_wrong_project_rejects(self, workload_run):
+        issue = self._make_issue(project="RHAI")
+        with pytest.raises(SystemExit, match="does not match workload"):
+            _write_strategy(issue)
+
+    def test_wrong_issue_type_rejects(self, workload_run):
+        issue = self._make_issue(issuetype="Feature")
+        with pytest.raises(SystemExit, match="does not match workload"):
+            _write_strategy(issue)
+
+    def test_key_outside_pattern_rejects(self, workload_run):
+        issue = self._make_issue(key="AISDLC-1")
+        with pytest.raises(SystemExit, match="id_pattern"):
+            _write_strategy(issue)
+
+    def test_missing_approval_labels_reject(self, workload_run):
+        issue = self._make_issue(labels=["some-other-label"])
+        with pytest.raises(SystemExit, match="approval labels"):
+            _write_strategy(issue)
+
+    def test_legacy_run_keeps_description_fallback(self, tmp_path,
+                                                   monkeypatch):
+        """No bound workload: missing attachment still uses the description."""
+        monkeypatch.chdir(tmp_path)
+        issue = self._make_issue(attachments=[])
+        path = _write_strategy(issue)
+        assert "Owner's desc" in open(path).read()
+
+    def test_attachment_template_decides_match(self):
+        import re
+        from fetch_strategy import _attachment_name_pattern
+        wl = {"source": {"attachment_template": "{key}-initiative-strategy.md"}}
+        pattern = _attachment_name_pattern("RHAISTRAT-77", wl)
+        assert pattern != _attachment_name_pattern("RHAISTRAT-77", None)
+        assert re.match(pattern, "RHAISTRAT-77-initiative-strategy.md")
+        assert not re.match(pattern, "RHAISTRAT-77-strategy.md")
+
+    def test_default_template_matches_legacy_convention(self):
+        import re
+        from fetch_strategy import _attachment_name_pattern
+        pattern = _attachment_name_pattern("RHAISTRAT-1234", None)
+        assert re.match(pattern, "RHAISTRAT-1234-strategy.md")
+        assert not re.match(pattern, "RHAISTRAT-1234.md")
+
+    def test_bound_workload_requests_project_and_issuetype(
+            self, workload_run):
+        with patch("fetch_strategy.get_issue", return_value=None) as gi:
+            from fetch_strategy import _fetch_issue
+            _fetch_issue("s", "u", "t", "RHAISTRAT-9001")
+        fields = gi.call_args.kwargs["fields"]
+        assert "project" in fields and "issuetype" in fields
