@@ -13,7 +13,6 @@ import yaml
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
-import pipeline_state
 from artifact_utils import read_frontmatter
 import pipeline_state
 from pipeline_state import PHASE_CONFIG, advance
@@ -370,8 +369,11 @@ EPIC_SCORED = {"epic_id": "E001", "type": "Implementation",
 
 
 @pytest.fixture
-def pipeline(workdir):
+def pipeline(workdir, monkeypatch):
     """A batch of two IDs, consumed at FETCH, with scored epics on disk."""
+    # Run-report consistency has its own tests (test_run_report.py); here the
+    # REPORT transition has no run report to verify.
+    monkeypatch.setattr(pipeline_state, "_verify_run_report", lambda *_: None)
     (workdir / "artifacts/strat-tasks").mkdir(parents=True)
     ids = ["RHAISTRAT-1", "RHAISTRAT-2"]
     (workdir / "tmp/pipeline-active-ids.txt").write_text(
