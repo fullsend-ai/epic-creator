@@ -14,6 +14,11 @@ The `outputs` record mirrors what skills/eval-run/scripts/score.py builds:
 Execution matches score.py exactly: the snippet is wrapped in
 `def _check(outputs, arguments)` and exec'd, so top-level `return` works.
 
+artifact_contract and dag_valid read SCHEMAS from
+$EPIC_CREATOR_DIR/scripts/artifact_utils.py. When EPIC_CREATOR_DIR is unset,
+this script points it at the epic-creator checkout it lives in; set it
+explicitly to score against a different revision's schema.
+
 Usage:
     # every check judge in eval.yaml, over every case of the latest run
     python3 eval/scripts/try_judge.py
@@ -25,11 +30,15 @@ Usage:
 
 import argparse
 import json
+import os
 import sys
 import textwrap
 from pathlib import Path
 
 import yaml
+
+# Schema-derived judges need the epic-creator checkout (eval/scripts/ -> repo).
+os.environ.setdefault("EPIC_CREATOR_DIR", str(Path(__file__).resolve().parents[2]))
 
 # Default to the newest run directory so calibration always uses current data.
 def _latest_run():
