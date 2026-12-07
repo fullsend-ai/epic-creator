@@ -15,6 +15,7 @@ import jsonschema
 
 WORKLOADS_DIR = pathlib.Path("workloads")
 SCHEMA_PATH = WORKLOADS_DIR / "_schema" / "workload.schema.json"
+DEFAULTS_PATH = WORKLOADS_DIR / "_defaults.yaml"
 
 # Planning keys whose referenced documents are digest-bound individually.
 POLICY_KEYS = ("artifact_template", "scoring", "decompose", "review", "revise")
@@ -31,20 +32,57 @@ def _policy_digest(path: str) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
+def _load_defaults(workloads_dir):
+    """Registry-level default values (ADR 0166): data, not code.
+
+    Returns {} when the file is absent — defaults are optional.
+    """
+    path = workloads_dir / "_defaults.yaml"
+    if not path.exists():
+        return {}
+    defaults = yaml.safe_load(path.read_text()) or {}
+    if not isinstance(defaults, dict) or any(
+            not isinstance(entries, dict) for entries in defaults.values()):
+        raise ValueError(f"invalid registry defaults file: {path}")
+    return defaults
+
+
+def _apply_defaults(raw, defaults):
+    """Fill absent descriptor keys from registry defaults.
+
+    Default values are templates: {name} refers to the descriptor's own
+    field of that name in the same block — the default id_pattern's
+    {project} derives from source.project. Placeholders that name no
+    field (e.g. {key} in attachment_template) stay literal and are
+    substituted per issue at fetch time.
+    """
+    for block, entries in defaults.items():
+        target = raw.setdefault(block, {})
+        if not isinstance(target, dict):
+            continue
+        for key, tmpl in entries.items():
+            if key in target:
+                continue
+            value = tmpl
+            if isinstance(tmpl, str):
+                for field, field_value in target.items():
+                    value = value.replace("{" + field + "}", str(field_value))
+            target[key] = value
+    return raw
+
+
 def load_registry(workloads_dir=WORKLOADS_DIR):
     workloads_dir = pathlib.Path(workloads_dir)
     schema = json.loads(SCHEMA_PATH.read_text())
+    defaults = _load_defaults(workloads_dir)
     by_id: dict = {}
     bindings: dict = {}
-    for yf in sorted(workloads_dir.glob("*.yaml")):  # top-level only, never _schema
+    # Top-level *.yaml only; _-prefixed files (_schema, _defaults) are
+    # registry metadata, never descriptors.
+    for yf in sorted(p for p in workloads_dir.glob("*.yaml")
+                     if not p.name.startswith("_")):
         raw = yaml.safe_load(yf.read_text()) or {}
-        # derivable defaults (ADR: for example, id_pattern, attachment_template)
-        src = raw.get("source", {})
-        if "id_pattern" not in src and "project" in src:
-            src["id_pattern"] = f'^{src["project"]}-\\d+$' 
-        if "attachment_template" not in src:
-            src["attachment_template"] = "{key}-strategy.md"
-        raw["source"] = src
+        _apply_defaults(raw, defaults)
         data = raw
         jsonschema.validate(data, schema)
         wid = data["id"]
