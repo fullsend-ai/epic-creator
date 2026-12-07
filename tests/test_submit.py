@@ -23,6 +23,7 @@ from submit import (
     _scan_branch_epics,
     _scan_epics,
     _check_review_passed,
+    _enforce_review_gate,
     _find_submittable_strats,
     validate_component,
     _load_valid_components,
@@ -1051,3 +1052,52 @@ class TestDryRun:
         assert "RHAI-100" in result.stdout
         # Only E002 is pending
         assert "1 epics created" in result.stdout
+
+
+class TestEnforceReviewGate:
+    """ADR 0166 review gate — configured thresholds decide submission."""
+
+    def _wl(self, pass_score=10):
+        return {"id": "rhai-initiative",
+                "planning": {"review_gate": {
+                    "criteria": ["HLR Coverage"], "points_per_criterion": 2,
+                    "pass_score": pass_score, "zero_fails": True}}}
+
+    def test_no_workload_keeps_legacy_behavior(self):
+        assert _enforce_review_gate(
+            {"score": 3, "pass": True, "recommendation": "accept"},
+            None) is None
+
+    def test_score_below_pass_score_rejects(self):
+        problem = _enforce_review_gate(
+            {"score": 8, "pass": True, "recommendation": "accept"},
+            self._wl())
+        assert problem and "pass_score" in problem
+
+    def test_score_meets_pass_score_passes(self):
+        assert _enforce_review_gate(
+            {"score": 10, "pass": True, "recommendation": "accept"},
+            self._wl()) is None
+
+    def test_missing_score_rejects_when_configured(self):
+        problem = _enforce_review_gate(
+            {"pass": True, "recommendation": "accept"}, self._wl())
+        assert problem
+
+    def test_inconsistent_pass_flag_rejects(self):
+        problem = _enforce_review_gate(
+            {"score": 12, "pass": False, "recommendation": "accept"},
+            self._wl())
+        assert problem
+
+    def test_revise_recommendation_rejects(self):
+        problem = _enforce_review_gate(
+            {"score": 12, "pass": True, "recommendation": "revise"},
+            self._wl())
+        assert problem
+
+    def test_workload_without_gate_config_passes(self):
+        wl = {"id": "bare", "planning": {}}
+        assert _enforce_review_gate(
+            {"score": 1, "pass": True, "recommendation": "accept"},
+            wl) is None
