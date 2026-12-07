@@ -1155,6 +1155,40 @@ class TestZeroStrategyRun:
         assert "tmp/pipeline-all-ids.txt is missing" in result.stderr
         assert not (workdir / REPORT).exists()
 
+    def _init(self, workdir):
+        # init imports the repository-resolution helpers from the skill.
+        shutil.copytree(ROOT / "skills/repository-resolution",
+                        workdir / "skills/repository-resolution",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        return _pipeline(workdir, "init")
+
+    def test_init_discards_stale_empty_ids_file(self, pipeline_dir):
+        """A stale empty ids file must not satisfy REPORT before discovery."""
+        ids = pipeline_dir / "tmp/pipeline-all-ids.txt"
+        ids.write_text("")
+        result = self._init(pipeline_dir)
+        assert result.returncode == 0, result.stderr
+        assert not ids.exists()
+        assert _pipeline(pipeline_dir, "set-phase", "REPORT").returncode == 0
+        result = _pipeline(pipeline_dir, "run-phase")
+        assert result.returncode != 0
+        assert "No IDs to report on" in result.stderr
+        assert not (pipeline_dir / "artifacts/decompose-runs").exists() or \
+            not list((pipeline_dir / "artifacts/decompose-runs").glob("*"))
+
+    def test_empty_ids_file_written_after_init_is_accepted(
+            self, pipeline_dir):
+        result = self._init(pipeline_dir)
+        assert result.returncode == 0, result.stderr
+        (pipeline_dir / "tmp/pipeline-all-ids.txt").write_text("")
+        assert _pipeline(pipeline_dir, "set-phase", "REPORT").returncode == 0
+        result = _pipeline(pipeline_dir, "run-phase")
+        assert result.returncode == 0, result.stderr
+        report = list(
+            (pipeline_dir / "artifacts/decompose-runs").glob("*.yaml"))
+        assert len(report) == 1
+        assert yaml.safe_load(report[0].read_text())["total"] == 0
+
     def test_post_script_publishes_empty_report(self, pipeline_dir, tmp_path):
         (pipeline_dir / "tmp/pipeline-all-ids.txt").write_text("")
         assert _pipeline(pipeline_dir, "run-phase").returncode == 0
