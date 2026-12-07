@@ -59,6 +59,40 @@ def _show(value, limit=60):
     return f"<{type(value).__name__}>"
 
 
+class _NoAliasLoader(yaml.SafeLoader):
+    """SafeLoader that refuses aliases and merge keys while composing.
+
+    PyYAML expands aliases and ``<<`` merges during construction, so a
+    nested-alias report costs exponential time and memory before validation
+    runs.  Deliberately duplicated from publish-run-report.py rather than
+    imported: this script is agent-writable and must not couple to the
+    trusted host package.
+    """
+
+    def compose_node(self, parent, index):
+        if self.check_event(yaml.AliasEvent):
+            raise yaml.YAMLError("YAML aliases are not allowed")
+        return super().compose_node(parent, index)
+
+    def flatten_mapping(self, node):
+        for key_node, _ in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                raise yaml.YAMLError("YAML merge keys are not allowed")
+        super().flatten_mapping(node)
+
+
+def _load_report_stream(stream):
+    """yaml.safe_load for the agent-writable report: no aliases, no merge keys.
+
+    Raises yaml.YAMLError for rejected input (parser recursion included), so
+    check_report reports it as an unparseable report.
+    """
+    try:
+        return yaml.load(stream, Loader=_NoAliasLoader)
+    except RecursionError as exc:
+        raise yaml.YAMLError("YAML nesting is too deep") from exc
+
+
 def _frontmatter(path):
     """Read frontmatter of an existing artifact, or raise ArtifactError."""
     try:
@@ -256,7 +290,7 @@ def check_report(path, ids):
         return [f"report {path} is not a regular file"]
     try:
         with open(path) as f:
-            report = yaml.safe_load(f)
+            report = _load_report_stream(f)
     except yaml.YAMLError as exc:
         return [f"report {path} is not parseable YAML: {exc}"]
     except (OSError, UnicodeDecodeError) as exc:

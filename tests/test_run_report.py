@@ -1019,12 +1019,11 @@ class TestAliasBombs:
     def test_check_report_diagnostics_do_not_repr_containers(self, workdir):
         """The standalone checker names container values by type only."""
         _summary(workdir, 7)
-        bomb = _alias_bomb()
-        text = ("results:\n- strat_id: " + SID + "\n  epic_count: *l39\n"
-                "  status: decomposed\ntotal: *l39\n")
+        text = ("results:\n- strat_id: " + SID + "\n  epic_count: [1, 2]\n"
+                "  status: decomposed\ntotal: 1\n")
         report = workdir / REPORT
         report.parent.mkdir(parents=True, exist_ok=True)
-        report.write_text("\n".join(bomb) + "\n" + text)
+        report.write_text(text)
         out = self._bounded(
             workdir, f"grr.check_report({REPORT!r}, [{SID!r}])")
         problems = out["result"]
@@ -1080,3 +1079,31 @@ class TestGeneratorHardening:
         monkeypatch.setattr("builtins.open", boom)
         problems = grr.check_report(REPORT, [SID])
         assert problems == [f"report {REPORT} is unreadable (PermissionError)"]
+
+
+class TestCheckReportBombs:
+    """The --check and REPORT->DONE path must not expand a bombed report.
+
+    check_report parses the agent-writable report in-sandbox with the
+    alias-rejecting loader, so a bomb is refused in bounded time instead of
+    being expanded while parsing.
+    """
+
+    LIMIT = 10  # seconds; an expanded depth-40 bomb would not finish
+    MEMORY = 1 << 30  # bytes of address space for the parsing subprocess
+
+    @pytest.mark.parametrize("lines", [
+        _alias_bomb() + ["total: *l39"],
+        _merge_bomb() + ["total: 1"],
+    ], ids=["alias-bomb", "merge-bomb"])
+    def test_bombed_report_is_refused_in_bounded_time(self, workdir, lines):
+        _summary(workdir, 7)
+        path = workdir / REPORT
+        path.parent.mkdir(parents=True)
+        path.write_text("\n".join(lines) + "\n")
+        out = _bounded_publisher_call(
+            workdir, "grr.check_report(%r, [%r])" % (REPORT, SID),
+            limit=self.LIMIT, memory=self.MEMORY)
+        problems = out["result"]
+        assert len(problems) == 1
+        assert "not parseable YAML" in problems[0]
