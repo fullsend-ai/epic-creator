@@ -378,6 +378,12 @@ def advance(state, dry_run=False):
         from artifact_utils import read_frontmatter
         check_ids = _read_ids("tmp/pipeline-revise-ids.txt")
         no_edit_done = state.get("no_edit_re_reviewed") or []
+        if isinstance(no_edit_done, str):
+            # ``pipeline_state.py set`` stores strings: read comma-separated IDs.
+            no_edit_done = [s.strip() for s in no_edit_done.split(",")
+                            if s.strip()]
+        elif not isinstance(no_edit_done, list):
+            no_edit_done = []
         re_review_ids = []
         no_edit_ids = []
         for strat_id in check_ids:

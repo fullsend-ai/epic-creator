@@ -242,8 +242,10 @@ class TestReReviewAfterUnchangedRevision:
         {**CLEAN, "error": "agent crashed"},
         {k: v for k, v in CLEAN.items() if k != "pass"},
         {**FAIL, "pass": True},
+        {**CLEAN, "pass": "true"},
+        {**CLEAN, "pass": 1},
     ], ids=["low-score", "no-score", "revise-rec", "error", "no-pass",
-            "contradictory"])
+            "contradictory", "pass-string", "pass-int"])
     def test_non_approving_review_is_re_reviewed_without_edits(self, workdir, review):
         """Each approval criterion matters: pass alone is not approval."""
         self._revise(workdir, {"RHAISTRAT-1": review}, revised=False)
@@ -303,6 +305,22 @@ class TestReReviewAfterUnchangedRevision:
         nxt, _ = advance(state)
         assert nxt == "BATCH_DONE"
         assert (workdir / self.REVIEW.format("RHAISTRAT-1")).exists()
+
+    @pytest.mark.parametrize("stored, expected", [
+        ("RHAISTRAT-1", "BATCH_DONE"),
+        ("RHAISTRAT-9, RHAISTRAT-1", "BATCH_DONE"),
+        ("RHAISTRAT-9", "RE_REVIEW"),
+        (1, "RE_REVIEW"),
+    ], ids=["string", "comma-list", "other-id", "non-list"])
+    def test_hand_set_allowance_is_normalised(self, workdir, stored, expected):
+        """``pipeline_state.py set`` stores strings or ints, not lists."""
+        self._revise(workdir, {"RHAISTRAT-1": FAIL}, revised=False)
+        state = {"phase": "RE_REVIEW_CHECK", "revise_cycle": 1,
+                 "no_edit_re_reviewed": stored}
+        nxt, _ = advance(state)
+        assert nxt == expected
+        if expected == "RE_REVIEW":
+            assert state["no_edit_re_reviewed"][-1] == "RHAISTRAT-1"
 
     def test_dry_run_records_nothing(self, workdir):
         self._revise(workdir, {"RHAISTRAT-1": FAIL}, revised=False)
