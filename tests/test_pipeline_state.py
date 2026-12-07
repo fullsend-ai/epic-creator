@@ -409,3 +409,65 @@ class TestPolicyFileInjection:
                              ("RE_REVIEW", "review"),
                              ("RE_REVISE", "revise")]:
             assert PHASE_CONFIG[phase]["policy_stage"] == stage
+
+
+class TestRoutingGate:
+    """ADR 0166: review routing and the submission gate share pass_score."""
+
+    def _registry_with_strict_workload(self, workdir):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        strict = (workdir / "workloads/rhai-initiative.yaml").read_text()
+        strict = strict.replace("id: rhai-initiative", "id: strict-workload")
+        strict = strict.replace("issue_type: Initiative", "issue_type: Strict")
+        strict = strict.replace("pass_score: 10", "pass_score: 12")
+        (workdir / "workloads/strict-workload.yaml").write_text(strict)
+
+    def test_legacy_routing_threshold_is_ten(self, workdir):
+        _setup(workdir, {"RHAISTRAT-1": CLEAN})  # score 14 > 10
+        nxt, _ = advance({"phase": "REVIEW_DECOMP"})
+        assert nxt == "BATCH_DONE"
+        _setup(workdir, {"RHAISTRAT-1": MINOR})  # score 13, has issues
+        nxt, _ = advance({"phase": "REVIEW_DECOMP"})
+        assert nxt == "REVISE_DECOMP"
+
+    def test_bound_workload_threshold_routes(self, workdir):
+        self._registry_with_strict_workload(workdir)
+        from workload import load_registry, policy_digests
+        wl = load_registry()["strict-workload"]
+        state = {"phase": "REVIEW_DECOMP", "workload_id": "strict-workload",
+                 "workload_digest": wl["_digest"],
+                 "workload_policies": policy_digests(wl),
+                 "source_digests": {}}
+        # score 10, pass, accept, no issues: clean only under the legacy
+        # threshold — the strict workload's pass_score is 12.
+        review = {"score": 10, "pass": True, "recommendation": "accept",
+                  "issues": []}
+        _setup(workdir, {"RHAISTRAT-1": review})
+        nxt, _ = advance(dict(state))
+        assert nxt == "REVISE_DECOMP"
+        review["score"] = 12
+        _setup(workdir, {"RHAISTRAT-1": review})
+        nxt, _ = advance(dict(state))
+        assert nxt == "BATCH_DONE"
+
+
+class TestRetryRebindsSources:
+    def test_fetch_advance_rebinds_changed_source(self, workdir):
+        """A retry that re-fetched changed content re-binds at the FETCH
+        boundary instead of being rejected as a mid-run change."""
+        import hashlib
+        (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
+        src = workdir / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_text("strategy v1\n")
+        stale = hashlib.sha256(b"strategy v1\n").hexdigest()
+        src.write_text("strategy v2 (re-fetched)\n")
+        state = {"phase": "FETCH",
+                 "source_digests": {"RHAISTRAT-1": stale}}
+        nxt, _ = advance(state)
+        assert nxt == "DECOMPOSE"
+        assert state["source_digests"]["RHAISTRAT-1"] == \
+            hashlib.sha256(b"strategy v2 (re-fetched)\n").hexdigest()

@@ -886,3 +886,87 @@ class TestWorkloadIntake:
         issue = self._make_issue(attachments=[])
         with pytest.raises(SystemExit, match="not in the registry"):
             _write_strategy(issue)
+
+
+class TestSkipPolicy:
+    """ADR 0166 skip_policy: processed-label skips already-done issues."""
+
+    @pytest.fixture
+    def workload_run(self, tmp_path, monkeypatch):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        monkeypatch.setenv("WORKLOAD_ID", "rhai-initiative")
+        return tmp_path
+
+    def _issue(self, key, labels):
+        return {"key": key,
+                "fields": {"summary": key, "description": "d",
+                           "labels": labels, "issuelinks": [],
+                           "status": {"name": "Refined"},
+                           "priority": {"name": "Major"},
+                           "attachment": [],
+                           "project": {"key": "RHAISTRAT"},
+                           "issuetype": {"name": "Initiative"}}}
+
+    READY = ["strat-creator-human-sign-off", "strat-creator-rubric-pass"]
+
+    def test_processed_label_skips_issue(self, workload_run, tmp_path):
+        issues = [self._issue("RHAISTRAT-1", self.READY),
+                  self._issue("RHAISTRAT-2", ["epic-creator-auto-decomposed"])]
+        issues[0]["fields"]["attachment"] = [{
+            "filename": "RHAISTRAT-1-strategy.md",
+            "content": "https://jira.example.com/att/1", "size": 10,
+            "created": "2026-01-01T00:00:00Z"}]
+        ids_file = str(tmp_path / "ids.txt")
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy.verify_jira_auth"), \
+             patch("fetch_strategy._search_issues", return_value=issues), \
+             patch("fetch_strategy.download_attachment", return_value=b"body"):
+            from fetch_strategy import cmd_fetch
+            cmd_fetch(["jql", "--ids-file", ids_file])
+        with open(ids_file) as f:
+            assert f.read().split() == ["RHAISTRAT-1"]
+
+    def test_legacy_run_never_skips_on_label(self, tmp_path, monkeypatch):
+        """Without a bound workload the label means nothing (flow guarantee)."""
+        monkeypatch.chdir(tmp_path)
+        issues = [self._issue("RHAISTRAT-1", ["epic-creator-auto-decomposed"])]
+        ids_file = str(tmp_path / "ids.txt")
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy.verify_jira_auth"), \
+             patch("fetch_strategy._search_issues", return_value=issues):
+            from fetch_strategy import cmd_fetch
+            cmd_fetch(["jql", "--ids-file", ids_file])
+        with open(ids_file) as f:
+            assert f.read().split() == ["RHAISTRAT-1"]
+
+
+class TestRepositoryModeFlag:
+    def test_malformed_flag_is_hard_error(self, monkeypatch):
+        """CLAUDE.md contract: anything but unset/empty/true/false is a
+        hard error — never a silent legacy fallback."""
+        from repository_resolution import FlagError
+        from fetch_strategy import _repository_mode
+        monkeypatch.setenv("EPIC_CREATOR_REPOSITORY_MODE", "banana")
+        with pytest.raises(FlagError):
+            _repository_mode()
+
+
+class TestIntakeStrictness:
+    def test_missing_project_rejects_when_bound(self, tmp_path, monkeypatch):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        monkeypatch.setenv("WORKLOAD_ID", "rhai-initiative")
+        issue = {"key": "RHAISTRAT-1",
+                 "fields": {"summary": "s", "description": "d", "labels": [],
+                            "issuelinks": [], "status": {}, "priority": {},
+                            "attachment": [],
+                            "issuetype": {"name": "Initiative"}}}
+        with pytest.raises(SystemExit, match="does not match workload"):
+            _write_strategy(issue)

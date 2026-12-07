@@ -847,7 +847,7 @@ def _from_workload(path, legacy):
             node = None
             break
         node = node.get(key)
-    return node or legacy
+    return node if node is not None else legacy
 
 
 def _enforce_review_gate(review_data, workload):

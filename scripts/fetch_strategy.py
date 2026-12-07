@@ -8,27 +8,26 @@ Usage:
 
 import http.client
 import os
+import re
 import sys
 import tempfile
 import urllib.error
+
+import yaml
 
 sys.path.insert(0, os.path.dirname(__file__))
 from jira_utils import (JiraReadError, require_env, get_issue, verify_jira_auth,
                         search_issues_page, has_existing_epics as _has_existing_epics,
                         adf_to_markdown, download_attachment, safe_error_message)
-import re
 from workload import current_workload as _current_workload
-import yaml
 
 
 def _repository_mode():
     """Read the feature flag lazily: importing the resolver stack on every
-    flag-off fetch run is wasted work."""
-    try:
-        from repository_resolution import repository_mode
-        return repository_mode()
-    except Exception:
-        return False
+    flag-off fetch run is wasted work. A malformed flag value is a hard
+    error (the documented contract), never a silent legacy fallback."""
+    from repository_resolution import repository_mode
+    return repository_mode()
 
 
 def _jira_fields():
@@ -105,14 +104,14 @@ def _check_intake(issue_data, workload):
         raise SystemExit(
             f"{key}: key does not match workload {wid} id_pattern {pattern}")
     project = fields.get("project", {}).get("key")
-    if project and project != src.get("project"):
+    if project != src.get("project"):
         raise SystemExit(
-            f"{key}: project {project} does not match workload {wid} "
+            f"{key}: project {project!r} does not match workload {wid} "
             f"project {src.get('project')}")
     itype = fields.get("issuetype", {}).get("name")
-    if itype and itype != src.get("issue_type"):
+    if itype != src.get("issue_type"):
         raise SystemExit(
-            f"{key}: issue type {itype} does not match workload {wid} "
+            f"{key}: issue type {itype!r} does not match workload {wid} "
             f"issue type {src.get('issue_type')}")
     missing = [l for l in (src.get("ready_labels") or [])
                if l not in set(fields.get("labels") or [])]
@@ -274,6 +273,18 @@ def cmd_fetch(args):
     workload = _current_workload()
     for issue in issues:
         key = issue["key"]
+        # skip_policy (ADR 0166): under processed-label, an issue already
+        # carrying the workload's processed label is done — never
+        # re-decomposed. (child-epics is the caller's --skip-if-has-epics.)
+        if workload:
+            src = workload.get("source", {})
+            if src.get("skip_policy") == "processed-label":
+                plabel = src.get("processed_label")
+                if plabel and plabel in (issue["fields"].get("labels") or []):
+                    print(f"Skipped {key}: already processed ({plabel})",
+                          file=sys.stderr)
+                    skipped += 1
+                    continue
         # Door checks (ADR 0166) run in the selection loop so a mismatch
         # fails the fetch before any strategy artifact or ID is published.
         _check_intake(issue, workload)
