@@ -3,7 +3,7 @@
 
 Usage:
     python3 scripts/fetch_strategy.py fetch "<JQL>" --ids-file <path> [--limit N]
-    python3 scripts/fetch_strategy.py fetch-one <RHAISTRAT-ID>
+    python3 scripts/fetch_strategy.py fetch-one <source-id> [--reprocess]
 """
 
 import http.client
@@ -125,6 +125,13 @@ def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
                     server=None, user=None, token=None):
     key = issue_data["key"]
     fields = issue_data["fields"]
+    # A file left over from an earlier run must never survive a failed
+    # fetch: FETCH completion is file existence, so a stale artifact
+    # would be bound and the run would proceed past the checks below.
+    # Remove it up front; success rewrites it in full.
+    stale = os.path.join(output_dir, f"{key}.md")
+    if os.path.exists(stale):
+        os.remove(stale)
     title = fields.get("summary", "")
     desc_raw = fields.get("description")
     labels = fields.get("labels", [])
@@ -159,6 +166,13 @@ def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
         raise SystemExit(
             f"{key}: strategy attachment missing and description fallback "
             f"is disabled for workload {workload.get('id')}")
+    if not fallback_ok and attach_info and not (server and user and token):
+        # Without credentials the attachment cannot be downloaded, and the
+        # owner's description must never stand in for it (ADR 0166).
+        raise SystemExit(
+            f"{key}: attachment {attach_info[0]} requires Jira credentials "
+            f"(description fallback is disabled for workload "
+            f"{workload.get('id')})")
     if attach_info and server and user and token:
         attach_fn, attach_url, attach_size = attach_info
         try:
@@ -288,6 +302,17 @@ def cmd_fetch(args):
         # Door checks (ADR 0166) run in the selection loop so a mismatch
         # fails the fetch before any strategy artifact or ID is published.
         _check_intake(issue, workload)
+        # Attachment availability too: with description_fallback disabled,
+        # a missing attachment must abort the batch before any strategy
+        # file is written, not mid-way through the write loop.
+        if workload:
+            fallback_ok = workload.get("source", {}).get(
+                "description_fallback", True)
+            if not fallback_ok and not _find_strategy_attachment(
+                    issue["fields"].get("attachment"), key, workload):
+                raise SystemExit(
+                    f"{key}: strategy attachment missing and description "
+                    f"fallback is disabled for workload {workload.get('id')}")
         if opts.skip_if_has_epics:
             try:
                 has_epics = _has_existing_epics(issue, server, user, token)
@@ -338,16 +363,30 @@ def cmd_fetch(args):
 
 
 def cmd_fetch_one(args):
-    if not args:
-        print("Usage: fetch-one <RHAISTRAT-ID>", file=sys.stderr)
-        sys.exit(1)
-    key = args[0]
+    import argparse
+    parser = argparse.ArgumentParser(prog="fetch_strategy.py fetch-one")
+    parser.add_argument("key", help="source issue ID")
+    parser.add_argument("--reprocess", action="store_true",
+                        help="fetch even though the issue carries the "
+                             "workload's processed label")
+    opts = parser.parse_args(args)
     server, user, token = require_env()
     if not all([server, user, token]):
         raise JiraReadError("JIRA_SERVER, JIRA_USER, and JIRA_TOKEN must be set.")
-    issue = _fetch_issue(server, user, token, key)
+    issue = _fetch_issue(server, user, token, opts.key)
     if not issue:
-        raise JiraReadError(f"Jira did not return strategy {key}.")
+        raise JiraReadError(f"Jira did not return strategy {opts.key}.")
+    # skip_policy (ADR 0166) applies to explicit IDs too: an already
+    # processed issue is not re-fetched unless the caller insists.
+    workload = _current_workload()
+    if workload and not opts.reprocess:
+        src = workload.get("source", {})
+        plabel = src.get("processed_label")
+        if (src.get("skip_policy") == "processed-label" and plabel
+                and plabel in (issue["fields"].get("labels") or [])):
+            raise SystemExit(
+                f"{opts.key}: already processed ({plabel}); pass --reprocess "
+                f"to fetch it again")
     path = _write_strategy(issue, server=server, user=user, token=token)
     print(path)
 

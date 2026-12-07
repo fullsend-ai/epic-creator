@@ -970,3 +970,103 @@ class TestIntakeStrictness:
                             "issuetype": {"name": "Initiative"}}}
         with pytest.raises(SystemExit, match="does not match workload"):
             _write_strategy(issue)
+
+
+class TestFetchFailClosedEdges:
+    """Round-2 fullsend review: stale artifacts and bypass paths."""
+
+    def _attach(self, key):
+        return {"filename": f"{key}-strategy.md",
+                "content": "https://jira.example.com/att/1", "size": 10,
+                "created": "2026-01-01T00:00:00Z"}
+
+    @pytest.fixture
+    def workload_run(self, tmp_path, monkeypatch):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        monkeypatch.setenv("WORKLOAD_ID", "rhai-initiative")
+        return tmp_path
+
+    def _issue(self, key, labels=None, attachments=None):
+        return {"key": key,
+                "fields": {"summary": key, "description": "owner's desc",
+                           "labels": labels or ["strat-creator-human-sign-off",
+                                                "strat-creator-rubric-pass"],
+                           "issuelinks": [], "status": {}, "priority": {},
+                           "attachment": attachments or [],
+                           "project": {"key": "RHAISTRAT"},
+                           "issuetype": {"name": "Initiative"}}}
+
+    def test_failed_check_removes_stale_artifact(self, workload_run):
+        """A leftover file must not survive a failed fetch — FETCH
+        completion is file existence."""
+        stale = workload_run / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        stale.write_text("old run\n")
+        issue = self._issue("RHAISTRAT-1", labels=["wrong-label"])
+        with pytest.raises(SystemExit, match="approval labels"):
+            _write_strategy(issue)
+        assert not stale.exists()
+
+    def test_attachment_missing_aborts_batch_before_writes(self, workload_run):
+        """The second issue's missing attachment must abort before the
+        first issue's strategy file is written."""
+        issues = [self._issue("RHAISTRAT-1",
+                              attachments=[self._attach("RHAISTRAT-1")]),
+                  self._issue("RHAISTRAT-2")]
+        ids_file = str(workload_run / "ids.txt")
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy.verify_jira_auth"), \
+             patch("fetch_strategy._search_issues", return_value=issues), \
+             patch("fetch_strategy.download_attachment", return_value=b"x"):
+            from fetch_strategy import cmd_fetch
+            with pytest.raises(SystemExit, match="attachment missing"):
+                cmd_fetch(["jql", "--ids-file", ids_file])
+        assert not (workload_run / "artifacts/strat-tasks").exists() or \
+            not list((workload_run / "artifacts/strat-tasks").iterdir())
+
+    def test_attachment_without_credentials_rejects(self, workload_run):
+        issue = self._issue("RHAISTRAT-1",
+                            attachments=[self._attach("RHAISTRAT-1")])
+        with pytest.raises(SystemExit, match="requires Jira credentials"):
+            _write_strategy(issue)  # no server/user/token
+
+    def test_fetch_one_rejects_processed_issue(self, workload_run):
+        issue = self._issue("RHAISTRAT-1",
+                            labels=["epic-creator-auto-decomposed"])
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue", return_value=issue):
+            from fetch_strategy import cmd_fetch_one
+            with pytest.raises(SystemExit, match="--reprocess"):
+                cmd_fetch_one(["RHAISTRAT-1"])
+
+    def test_fetch_one_reprocess_overrides_skip(self, workload_run):
+        issue = self._issue(
+            "RHAISTRAT-1",
+            labels=["strat-creator-human-sign-off",
+                    "strat-creator-rubric-pass",
+                    "epic-creator-auto-decomposed"],
+            attachments=[self._attach("RHAISTRAT-1")])
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue", return_value=issue), \
+             patch("fetch_strategy.download_attachment", return_value=b"body"):
+            from fetch_strategy import cmd_fetch_one
+            cmd_fetch_one(["RHAISTRAT-1", "--reprocess"])
+        assert (workload_run / "artifacts/strat-tasks/RHAISTRAT-1.md").exists()
+
+    def test_legacy_fetch_one_ignores_processed_label(self, tmp_path,
+                                                      monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        issue = self._issue("RHAISTRAT-1",
+                            labels=["epic-creator-auto-decomposed"])
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue", return_value=issue):
+            from fetch_strategy import cmd_fetch_one
+            cmd_fetch_one(["RHAISTRAT-1"])
+        assert (tmp_path / "artifacts/strat-tasks/RHAISTRAT-1.md").exists()
