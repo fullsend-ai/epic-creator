@@ -776,9 +776,57 @@ def _publish_repository_info(server, user, token, plan, id_to_jira_key):
     return errors
 
 
-def _enforce_review_gate(review_score, workload):
-    """ADR 0166: only pass can reach Jira; fail routes to revise."""
-    return review_score is None or bool(review_score)
+def _current_workload():
+    """The run's selected workload descriptor, or None (legacy flow).
+
+    ADR 0166: the workload is chosen once at entry and persisted in
+    pipeline state; WORKLOAD_ID overrides for one-shot invocations.
+    """
+    try:
+        from workload import load_registry
+    except Exception:
+        return None
+    wid = os.environ.get("WORKLOAD_ID")
+    if not wid and os.path.exists("tmp/pipeline-state.yaml"):
+        try:
+            with open("tmp/pipeline-state.yaml") as f:
+                wid = (yaml.safe_load(f) or {}).get("workload_id")
+        except Exception:
+            return None
+    if not wid:
+        return None
+    try:
+        return load_registry().get(wid)
+    except Exception:
+        return None
+
+
+def _enforce_review_gate(review_data, workload):
+    """ADR 0166 review gate: only plans that clear the workload's
+    configured thresholds reach Jira; a failing review routes to revise.
+
+    Returns None when the plan may be submitted, or a string describing
+    the failed check. Enforced from the artifact: the aggregate score
+    against the descriptor's pass_score, the recommendation, and a
+    consistent pass flag (the reviewer's zero_fails ruling is folded
+    into that flag by the review policy). A run without a bound
+    workload keeps today's behavior — the review's own pass boolean
+    decides.
+    """
+    if not workload:
+        return None
+    gate = (workload.get("planning") or {}).get("review_gate") or {}
+    pass_score = gate.get("pass_score")
+    score = review_data.get("score")
+    if pass_score is not None and (not isinstance(score, int)
+                                   or score < pass_score):
+        return f"score {score!r} is below the workload's pass_score {pass_score}"
+    if review_data.get("recommendation") != "accept":
+        return (f"recommendation {review_data.get('recommendation')!r} "
+                f"is not accept")
+    if review_data.get("pass") is not True:
+        return "review is not marked pass"
+    return None
 
 def _submit_strategy(server, user, token, strat_id, plan, dry_run,
                      artifacts_dir="artifacts", repo_mode=False,
@@ -973,6 +1021,13 @@ def main():
                                                    strat_id)
         if not passed:
             print(f"  SKIP: Review did not pass (or not found)")
+            total_skipped += 1
+            continue
+        # Workload review gate (ADR 0166): configured thresholds decide
+        # admission to submission; a failing gate routes to revise.
+        gate_problem = _enforce_review_gate(review_data, _current_workload())
+        if gate_problem:
+            print(f"  SKIP: Review gate: {gate_problem}")
             total_skipped += 1
             continue
 
