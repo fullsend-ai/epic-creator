@@ -383,12 +383,17 @@ def newest_release(names, prefix):
 
 
 def _release_entries(git_dir, sha, directory):
-    """({directory names}, {symlink name: blob id}) directly inside `directory`."""
+    """Entries directly inside `directory`.
+
+    Returns ({directory names}, {symlink name: blob id}, {other name: kind}),
+    where the last holds every entry that is neither: a regular file or a
+    submodule.
+    """
     listing = _git(["ls-tree", "-z", "--full-tree", sha, "--", directory + "/"],
                    cwd=git_dir)
     if listing.returncode != 0:
         raise SourceFetchError(f"listing release directory '{directory}' failed")
-    dirs, links = set(), {}
+    dirs, links, others = set(), {}, {}
     for entry in listing.stdout.decode("utf-8").split("\0"):
         if not entry:
             continue
@@ -401,7 +406,9 @@ def _release_entries(git_dir, sha, directory):
             dirs.add(name)
         elif kind == "blob" and mode == "120000":
             links[name] = obj
-    return dirs, links
+        else:
+            others[name] = "submodule" if kind == "commit" else "regular file"
+    return dirs, links, others
 
 
 def select_release(git_dir, sha, spec):
@@ -413,7 +420,7 @@ def select_release(git_dir, sha, spec):
     when no pointer is declared or the declared one is absent).
     """
     directory = canonical_path(spec["directory"])
-    dirs, links = _release_entries(git_dir, sha, directory)
+    dirs, links, others = _release_entries(git_dir, sha, directory)
     if not dirs and not links:
         raise SourceConfigError(
             f"release directory '{directory}' not found at {sha}")
@@ -437,15 +444,16 @@ def select_release(git_dir, sha, spec):
                     f"reading release pointer '{directory}/{pointer}' failed")
             target = posixpath.normpath(
                 blob.stdout.decode("utf-8", "replace").strip())
-            if "/" in target or target not in dirs:
+            if not _RELEASE_NAME.fullmatch(target) or target not in dirs:
                 raise SourceConfigError(
                     f"release pointer '{directory}/{pointer}' points to "
                     f"{target!r}, which is not a release directory in "
                     f"'{directory}' at {sha}")
             return {**record, "selected": target, "selected_by": "pointer"}
-        if pointer in dirs:
+        kind = "directory" if pointer in dirs else others.get(pointer)
+        if kind:
             raise SourceConfigError(
-                f"release pointer '{directory}/{pointer}' is a directory, not "
+                f"release pointer '{directory}/{pointer}' is a {kind}, not "
                 f"a pointer, at {sha}")
 
     selected = newest_release(dirs, spec["prefix"])

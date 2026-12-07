@@ -136,9 +136,11 @@ def _mapping_source(manifest):
 
 
 def read_mapping(manifest, root):
-    """Return the mapping as written, {tracker component: [repository keys]},
-    or None when no mapping source is declared. A malformed file is a hard
-    configuration failure."""
+    """Return the mapping as written, or None when no mapping source is declared.
+
+    The mapping is {tracker component: [repository keys]}. A malformed file is
+    a hard configuration failure.
+    """
     source = _mapping_source(manifest)
     if source is None:
         return None
@@ -193,8 +195,10 @@ def load_mapping(manifest, root, components_map=None):
 
 
 def stale_mapping_keys(manifest, root):
-    """Mapping keys missing from the repository data, sorted; None without a
-    mapping source."""
+    """Mapping keys missing from the repository data, sorted.
+
+    Returns None without a mapping source.
+    """
     mapping = read_mapping(manifest, root)
     if mapping is None:
         return None

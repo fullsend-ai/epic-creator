@@ -491,6 +491,19 @@ class TestSelectRelease:
         with pytest.raises(SourceConfigError, match="not a pointer"):
             sources.select_release(repo, _head(repo), RELEASE_SPEC)
 
+    def test_pointer_that_is_a_regular_file_is_config_error(self, tmp_path):
+        repo = _release_repo(tmp_path / "arch", ["rhoai-3.6"])
+        (repo / "architecture/early-access").write_text("rhoai-3.6\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "--quiet", "-m", "file at the pointer path")
+        with pytest.raises(SourceConfigError, match="regular file, not a pointer"):
+            sources.select_release(repo, _head(repo), RELEASE_SPEC)
+
+    def test_pointer_to_a_glob_named_directory_is_config_error(self, tmp_path):
+        repo = _release_repo(tmp_path / "arch", ["rhoai-3.6", "*"], pointer="*")
+        with pytest.raises(SourceConfigError, match="not a release directory"):
+            sources.select_release(repo, _head(repo), RELEASE_SPEC)
+
     def test_no_numbered_release_is_config_error(self, tmp_path):
         repo = _release_repo(tmp_path / "arch", ["odh"])
         with pytest.raises(SourceConfigError, match="no numbered"):
