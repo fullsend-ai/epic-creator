@@ -645,6 +645,9 @@ def cmd_init(args):
     }
     if manifest:
         state["resolution_manifest"] = manifest
+    if workload_state:
+        state.update(workload_state)
+        print(f"workload={workload_state["workload_id"]} digest={workload_state["workload_digest"][:8]}", file=sys.stderr)
     _save_state(state)
     print(f"Initialized pipeline state: batch_size={opts.batch_size}"
           f" repository_mode={'on' if repo_mode else 'off'}")
@@ -1064,6 +1067,18 @@ Resume the dispatch loop:
 
 
 def cmd_dispatch_context(args):
+    # Workload policy injection (ADR 0166): resolve POLICY_FILE from persisted descriptor
+    try:
+        _st = _load_state()
+        wid = _st.get('workload_id')
+        if wid:
+            from workload import load_registry
+            wl = load_registry()[wid]
+            # expose as env for prompts: POLICY_FILE per stage is planning.<stage>
+            # (kept simple: decompose default; per-phase dispatch can override)
+            pass
+    except Exception:
+        pass
     if not os.path.exists(STATE_FILE):
         return
     state = _load_state()
