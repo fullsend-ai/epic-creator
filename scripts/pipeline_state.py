@@ -19,6 +19,7 @@ Usage:
 
 import argparse
 import glob
+import hashlib
 import os
 import shutil
 import subprocess
@@ -366,11 +367,65 @@ def _verify_resolutions(dry_run):
     return f"verified={len(ids) - len(invalid)} invalid={len(invalid)}"
 
 
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def _check_binding(state):
-    """Re-check workload/policy/source digests at every boundary."""
-    # stub: real check compares stored digests vs current files
-    # failing review routes to revise — only submission requires passing scores
+    """Re-check workload/policy/source digests at every boundary (ADR 0166).
+
+    A run without a bound workload (legacy invocation) has nothing to
+    check — the flow guarantee. A failing review is not a binding failure:
+    it routes the plan into revise; only submission requires passing
+    scores. But a changed descriptor, policy document, or bound source
+    refuses resume — a half-done plan is never finished under rules it
+    was not built with.
+    """
+    wid = state.get("workload_id")
+    if not wid:
+        return True
+    try:
+        from workload import load_registry
+        reg = load_registry()
+    except Exception as e:
+        print(f"binding check: registry unusable: {e}", file=sys.stderr)
+        return False
+    wl = reg.get(wid)
+    if wl is None:
+        print(f"binding check: unknown workload: {wid}", file=sys.stderr)
+        return False
+    if state.get("workload_digest") != wl.get("_digest"):
+        print(f"binding check: descriptor {wid} changed", file=sys.stderr)
+        return False
+    for pk, dg in (state.get("workload_policies") or {}).items():
+        if wl.get(f"_digest_{pk}") != dg:
+            print(f"binding check: policy {pk} changed", file=sys.stderr)
+            return False
+    for sid, dg in (state.get("source_digests") or {}).items():
+        src = f"artifacts/strat-tasks/{sid}.md"
+        if not os.path.exists(src) or _sha256_file(src) != dg:
+            print(f"binding check: bound source {sid} changed or missing",
+                  file=sys.stderr)
+            return False
     return True
+
+
+def _record_source_digests(state):
+    """Bind fetched strategy files into state at the FETCH boundary.
+
+    The source revision is whatever FETCH produced for the active IDs;
+    a bound source that changes later refuses resume.
+    """
+    digests = state.setdefault("source_digests", {})
+    for sid in _read_ids("tmp/pipeline-active-ids.txt"):
+        src = f"artifacts/strat-tasks/{sid}.md"
+        if os.path.exists(src):
+            digests[sid] = _sha256_file(src)
+
 
 def advance(state, dry_run=False):
     if not _check_binding(state):
@@ -399,6 +454,8 @@ def advance(state, dry_run=False):
         if phase == "DECOMPOSE" and not dry_run:
             _compute_ai_scores("tmp/pipeline-active-ids.txt")
             _compute_dag_metrics("tmp/pipeline-active-ids.txt")
+        if phase == "FETCH" and not dry_run:
+            _record_source_digests(state)
         if phase == "RESOLVE_REPOSITORIES":
             return nxt, f"{phase} → {nxt}: {_verify_resolutions(dry_run)}"
         return nxt, f"{phase} → {nxt}"
@@ -587,10 +644,15 @@ def cmd_init(args):
     workload_state = {}
     if getattr(opts, 'workload', None):
         try:
-            from workload import load_registry, select_workload
+            from workload import load_registry, policy_digests, select_workload
             reg = load_registry()
             wl = select_workload(opts.workload, registry=reg)
-            workload_state = {"workload_id": wl["id"], "workload_version": wl["version"], "workload_digest": wl["_digest"]}
+            workload_state = {
+                "workload_id": wl["id"],
+                "workload_version": wl["version"],
+                "workload_digest": wl["_digest"],
+                "workload_policies": policy_digests(wl),
+            }
         except Exception as e:
             print(f"workload init failed: {e}", file=sys.stderr); sys.exit(2)
 

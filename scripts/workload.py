@@ -16,6 +16,9 @@ import jsonschema
 WORKLOADS_DIR = pathlib.Path("workloads")
 SCHEMA_PATH = WORKLOADS_DIR / "_schema" / "workload.schema.json"
 
+# Planning keys whose referenced documents are digest-bound individually.
+POLICY_KEYS = ("artifact_template", "scoring", "decompose", "review", "revise")
+
 
 def _digest(obj) -> str:
     return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -52,7 +55,7 @@ def load_registry(workloads_dir=WORKLOADS_DIR):
             raise ValueError(f"duplicate intake binding {key}: {wid} vs {bindings[key]}")
         # compute digests
         data["_digest"] = _digest(data)
-        for pk in ("artifact_template", "scoring", "decompose", "review", "revise"):
+        for pk in POLICY_KEYS:
             pp = data.get("planning", {}).get(pk)
             if pp:
                 data[f"_digest_{pk}"] = _policy_digest(pp)
@@ -61,6 +64,17 @@ def load_registry(workloads_dir=WORKLOADS_DIR):
     if not by_id:
         raise ValueError(f"no workload descriptors in {workloads_dir}")
     return by_id
+
+
+def policy_digests(wl: dict) -> dict:
+    """Per-policy digests for state binding (ADR 0166).
+
+    Every referenced policy document is bound individually, so changing
+    one policy file is caught at a stage boundary even when the
+    descriptor itself is unchanged.
+    """
+    return {pk: wl[f"_digest_{pk}"] for pk in POLICY_KEYS
+            if f"_digest_{pk}" in wl}
 
 
 def select_workload(workload_id: str | None, source_issue: dict | None = None, registry=None):
