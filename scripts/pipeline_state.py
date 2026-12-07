@@ -1198,18 +1198,9 @@ Resume the dispatch loop:
 
 
 def cmd_dispatch_context(args):
-    # Workload policy injection (ADR 0166): resolve POLICY_FILE from persisted descriptor
-    try:
-        _st = _load_state()
-        wid = _st.get('workload_id')
-        if wid:
-            from workload import load_registry
-            wl = load_registry()[wid]
-            # expose as env for prompts: POLICY_FILE per stage is planning.<stage>
-            # (kept simple: decompose default; per-phase dispatch can override)
-            pass
-    except Exception:
-        pass
+    # Workload policy injection (ADR 0166) lives in cmd_next_action,
+    # where the launch_wave agent vars are rendered (POLICY_FILE per
+    # policy-driven phase, resolved from the bound descriptor).
     if not os.path.exists(STATE_FILE):
         return
     state = _load_state()
