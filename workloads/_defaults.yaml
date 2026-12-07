@@ -1,0 +1,14 @@
+# Registry-level default values (ADR 0166): data, not code.
+#
+# A descriptor may omit any key listed here; the loader fills it from
+# this file before schema validation. Values are templates: {name}
+# refers to the descriptor's own field of that name in the same block —
+# the default id_pattern derives from source.project. Placeholders that
+# name no field (e.g. {key} in attachment_template) stay literal and
+# are substituted per issue at fetch time.
+#
+# A changed default changes the effective descriptor, so its digest —
+# and any run bound to it — changes too.
+source:
+  id_pattern: '^{project}-\d+$'
+  attachment_template: '{key}-strategy.md'
