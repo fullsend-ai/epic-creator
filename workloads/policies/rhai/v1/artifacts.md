@@ -37,9 +37,11 @@ The schemas (`strat-task`, `epic-task`, `decomp-review`) are the
 producer contract: an unknown component or a missing required field
 fails validation rather than surfacing at submission.
 
-## Sentinels
+## Completion
 
-Stage completion is signaled through frontmatter, not file existence:
-`decompose_complete=true` on the decomposition summary, `revised=true`
-on revised epics. The poller treats a sentinel's presence as the
-signal; agents reset it (via the CLI) when their output invalidates it.
+Each stage has its own completion signal, and the poller reads only
+these: FETCH completes when the strategy file exists; DECOMPOSE
+completes via the `decompose_complete=true` sentinel on the
+decomposition summary; REVISE via `revised=true` on the summary,
+written exactly once as the final action. Sentinels go through the
+frontmatter CLI, never by hand.

@@ -164,23 +164,23 @@
       "properties": {
         "artifact_template": {
           "type": "string",
-          "pattern": "^workloads/policies/"
+          "pattern": "^workloads/policies/[a-z0-9-]+/v[0-9]+/[a-z0-9._-]+\\.(md|yaml)$"
         },
         "scoring": {
           "type": "string",
-          "pattern": "^workloads/policies/"
+          "pattern": "^workloads/policies/[a-z0-9-]+/v[0-9]+/[a-z0-9._-]+\\.(md|yaml)$"
         },
         "decompose": {
           "type": "string",
-          "pattern": "^workloads/policies/"
+          "pattern": "^workloads/policies/[a-z0-9-]+/v[0-9]+/[a-z0-9._-]+\\.(md|yaml)$"
         },
         "review": {
           "type": "string",
-          "pattern": "^workloads/policies/"
+          "pattern": "^workloads/policies/[a-z0-9-]+/v[0-9]+/[a-z0-9._-]+\\.(md|yaml)$"
         },
         "revise": {
           "type": "string",
-          "pattern": "^workloads/policies/"
+          "pattern": "^workloads/policies/[a-z0-9-]+/v[0-9]+/[a-z0-9._-]+\\.(md|yaml)$"
         },
         "components": {
           "type": "object",
