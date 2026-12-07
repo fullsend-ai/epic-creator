@@ -224,18 +224,41 @@ def report_path_for(start_time):
     return f"artifacts/decompose-runs/{ts}.yaml"
 
 
+def _symlinked_component(path):
+    """Return the first symlinked directory on the way to *path*, or None.
+
+    Every ancestor component is checked, not just the final directory: a
+    symlinked ``artifacts/`` would otherwise route a write or delete outside
+    the checkout.
+    """
+    parts = path.split("/")
+    for i in range(1, len(parts)):
+        prefix = "/".join(parts[:i])
+        if os.path.islink(prefix):
+            return prefix
+    return None
+
+
+def _refuse_symlinked_component(path):
+    link = _symlinked_component(path)
+    if link is not None:
+        raise ArtifactError(f"{link} is a symlink; refusing to write {path}")
+
+
 def _write_report(path, report):
     """Write the report atomically so readers never see a partial file.
 
     The data goes to a unique, exclusively created temp file in the target
     directory (concurrent writers never share it, and ``O_EXCL`` means it can
     never be a pre-planted symlink).  Before the replace, the destination and
-    its directory are verified not to be symlinks.
+    every directory on the way to it are verified not to be symlinks.
     """
     directory = os.path.dirname(path)
+    # Check before makedirs so nothing is created through a symlinked
+    # ancestor, and again after it in case a component was swapped meanwhile.
+    _refuse_symlinked_component(path)
     os.makedirs(directory, exist_ok=True)
-    if os.path.islink(directory):
-        raise ArtifactError(f"{directory} is a symlink; refusing to write")
+    _refuse_symlinked_component(path)
     fd, tmp_path = tempfile.mkstemp(
         dir=directory, prefix=os.path.basename(path) + ".", suffix=".tmp")
     try:
@@ -262,12 +285,11 @@ def _remove_report(path):
     Like writing, never follow a symlinked directory on the way to the report:
     deleting through one could remove a file outside the checkout.
     """
-    parts = path.split("/")
-    for i in range(1, len(parts)):
-        if os.path.islink("/".join(parts[:i])):
-            print(f"Refusing to remove {path}: {'/'.join(parts[:i])} is a"
-                  " symlink", file=sys.stderr)
-            return
+    link = _symlinked_component(path)
+    if link is not None:
+        print(f"Refusing to remove {path}: {link} is a symlink",
+              file=sys.stderr)
+        return
     if os.path.lexists(path):
         os.remove(path)
 
