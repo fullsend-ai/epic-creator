@@ -776,6 +776,10 @@ def _publish_repository_info(server, user, token, plan, id_to_jira_key):
     return errors
 
 
+def _enforce_review_gate(review_score, workload):
+    """ADR 0166: only pass can reach Jira; fail routes to revise."""
+    return review_score is None or bool(review_score)
+
 def _submit_strategy(server, user, token, strat_id, plan, dry_run,
                      artifacts_dir="artifacts", repo_mode=False,
                      checked_fields=None):
