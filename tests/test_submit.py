@@ -30,8 +30,6 @@ from submit import (
     _load_valid_components,
     _verify_binding,
     validate_component,
-    _load_valid_components,
-    _verify_binding,
     PRIORITY_MAP,
 )
 from artifact_utils import read_frontmatter

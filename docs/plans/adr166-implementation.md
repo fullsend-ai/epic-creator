@@ -37,7 +37,7 @@ renaming later without a behavioral change:
 ## Deliverables
 
 1. **Registry** — `workloads/` folder on disk, loaded whole at run start. Rejects missing fields, duplicate IDs, duplicate `(project, issue_type)` bindings.
-2. **Two descriptors** — `rhai-initiative` (new) + `rhaistrat-strategy` (today's production workload, behavior-identical). They differ only in `id` + `source`.
+2. **Two descriptors** — `rhai-initiative` (new) + `rhaistrat-strategy` (today's production values; omitting `--workload` is what is behavior-identical to main — explicitly selecting it additionally enables the door checks). They differ only in `id` + `source`.
 3. **Policies** — `workloads/policies/rhai/v1/{decompose,review,revise,artifacts}.md` + `scoring.yaml` (code-enforced thresholds). Prompts become shells that read `POLICY_FILE`.
 4. **Stage wiring** — every stage resolves behavior from the selected descriptor; digests bound into state; changed descriptor/policy/source rejects resume.
 5. **Handoff record** — `source` = record from Strategy Creator (fixture-tested, copied vocab, `inputs:` stays lint-only upstream).
@@ -73,6 +73,7 @@ renaming later without a behavioral change:
 - Nothing owed to the ADR beyond what the plan's milestones build.
   The derivable-defaults principle ("optional with defaults — for
   example, `id_pattern` derives from `project`") is satisfied on day
-  one: the loader fills absent keys before validation. Discovery
-  per-workload is also this PR's work ("Discovery belongs to the
-  workload: each descriptor carries its own discovery query").
+  one: the loader fills absent keys from `workloads/_defaults.yaml`
+  before validation. Per-workload discovery is decided but deferred
+  (per the ADR: "today the caller still supplies the query, and
+  moving it into the descriptor is follow-up work").

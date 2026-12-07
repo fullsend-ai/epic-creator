@@ -14,7 +14,6 @@ import yaml
 import jsonschema
 
 WORKLOADS_DIR = pathlib.Path("workloads")
-SCHEMA_PATH = WORKLOADS_DIR / "_schema" / "workload.schema.json"
 STATE_FILE = pathlib.Path("tmp/pipeline-state.yaml")
 
 # Planning keys whose referenced documents are digest-bound individually.
