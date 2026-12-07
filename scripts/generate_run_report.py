@@ -21,14 +21,15 @@ def main():
 
     ids = opts.ids
     if not ids:
+        # An existing but empty IDs file means discovery succeeded and selected
+        # nothing (e.g. --skip-if-has-epics skipped every strategy): write an
+        # empty report. A missing file means the IDs are unavailable; fail.
         ids_file = "tmp/pipeline-all-ids.txt"
-        if os.path.exists(ids_file):
-            with open(ids_file) as f:
-                ids = [line.strip() for line in f if line.strip()]
-
-    if not ids:
-        print("No IDs to report on", file=sys.stderr)
-        sys.exit(1)
+        if not os.path.exists(ids_file):
+            print("No IDs to report on", file=sys.stderr)
+            sys.exit(1)
+        with open(ids_file) as f:
+            ids = [line.strip() for line in f if line.strip()]
 
     end_time = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
