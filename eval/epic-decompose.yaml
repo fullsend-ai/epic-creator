@@ -210,6 +210,9 @@ outputs:
       <start-timestamp>.yaml — run report from scripts/generate_run_report.py:
       {started, completed, batch_size, total, results: [{strat_id, status
       (missing|decomposed|error|passed|failed), epic_count, score, error}]}.
+      passed means the review passes pipeline_state._review_passed() (pass:
+      true, recommendation: accept, score >= 10); any other error-free review
+      is failed.
 
 traces:
   stdout: true
@@ -1339,10 +1342,13 @@ judges:
       Checks: a report exists; it carries the declared top-level keys; it has a
       results row for the case's strat_id; that row's status is in the declared
       enum; score equals the review's score; and status agrees with the review
-      (passed <=> pass: true, failed <=> pass: false, error <=> review error
-      set). A run that legitimately fails its final review is a documented valid
-      outcome, so `failed` is accepted — only *disagreement* with the artifacts
-      is a failure. When more than one report is present the newest is evaluated
+      (error <=> review error set; otherwise passed <=> pass: true AND
+      recommendation: accept AND score >= 10, the pipeline's own
+      _review_passed() gate, and failed for any other review, including a
+      self-contradictory pass: true with a revise recommendation or a score
+      below 10). A run that legitimately fails its final review is a
+      documented valid outcome, so `failed` is accepted — only *disagreement*
+      with the artifacts is a failure. When more than one report is present the newest is evaluated
       and the count is reported (a second report means the pipeline was
       re-initialized mid-run, which is pipeline_protocol's business).
 
@@ -1442,9 +1448,16 @@ judges:
               if "score" in row and row.get("score") != r.get("score"):
                   probs.append("report score=%s but review score=%s"
                                % (row.get("score"), r.get("score")))
+              # Same rule as build_row() and pipeline_state._review_passed():
+              # passed needs pass: true, recommendation: accept and an integer
+              # score >= 10; a self-contradictory review is failed.
+              rscore = r.get("score")
               if r.get("error"):
                   want = "error"
-              elif r.get("pass") is True:
+              elif (r.get("pass") is True
+                    and r.get("recommendation") == "accept"
+                    and isinstance(rscore, int)
+                    and not isinstance(rscore, bool) and rscore >= 10):
                   want = "passed"
               else:
                   want = "failed"

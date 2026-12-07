@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -51,8 +52,22 @@ def _summary(workdir, epic_count):
 
 
 def _review(workdir, **data):
+    # A real review always carries a recommendation (decomp-review schema);
+    # default it to the one consistent with ``pass`` unless a test sets it.
+    rec = "accept" if data.get("pass") is True else "revise"
     _write_md(workdir / f"artifacts/epic-reviews/{SID}-decomp-review.md",
-              {"strat_id": SID, **data})
+              {"strat_id": SID, "recommendation": rec, **data})
+
+
+def _run_report_judge():
+    """The run_report_consistent check from eval/epic-decompose.yaml."""
+    judges = yaml.safe_load(
+        (ROOT / "eval/epic-decompose.yaml").read_text())["judges"]
+    check = next(j["check"] for j in judges
+                 if j["name"] == "run_report_consistent")
+    namespace = {}
+    exec("def judge(outputs):\n" + textwrap.indent(check, "    "), namespace)
+    return namespace["judge"]
 
 
 def _run(monkeypatch, *args):
@@ -102,6 +117,31 @@ class TestRowsMatchArtifacts:
         _review(workdir, score=12, **{"pass": "yes"})
         _run(monkeypatch)
         assert _row(workdir)["status"] == "failed"
+
+    @pytest.mark.parametrize("review", [
+        {"score": 8, "recommendation": "revise", "pass": True},
+        {"score": 10, "recommendation": "revise", "pass": True},
+        {"score": 9, "recommendation": "accept", "pass": True},
+        {"score": 13, "pass": True, "recommendation": None},
+    ])
+    def test_self_contradictory_pass_is_failed(self, workdir, monkeypatch,
+                                               review):
+        """#95: pass: true alone does not make a row ``passed``.
+
+        The pipeline's gate (_review_passed) sends these reviews back for
+        revision, so the report must not label them passed.
+        """
+        _summary(workdir, 7)
+        _review(workdir, **review)
+        _run(monkeypatch)
+        row = _row(workdir)
+        assert (row["status"], row["score"]) == ("failed", review["score"])
+
+    def test_threshold_pass_is_passed(self, workdir, monkeypatch):
+        _summary(workdir, 7)
+        _review(workdir, score=10, recommendation="accept", **{"pass": True})
+        _run(monkeypatch)
+        assert _row(workdir)["status"] == "passed"
 
     def test_summary_without_epic_count_is_not_invented(self, workdir,
                                                          monkeypatch):
@@ -775,6 +815,17 @@ class TestPublisherMatchesGenerator:
         ({"epic_count": 7}, {"score": 5, "pass": "yes"}),
         (None, {"score": 0, "pass": False, "error": "no summary"}),
         (None, None),
+        # #95: self-contradictory reviews are failed in both builders.
+        ({"epic_count": 7}, {"score": 10, "pass": True,
+                             "recommendation": "accept"}),
+        ({"epic_count": 7}, {"score": 8, "pass": True,
+                             "recommendation": "revise"}),
+        ({"epic_count": 7}, {"score": 10, "pass": True,
+                             "recommendation": "revise"}),
+        ({"epic_count": 7}, {"score": 9, "pass": True,
+                             "recommendation": "accept"}),
+        ({"epic_count": 7}, {"score": 13, "pass": False,
+                             "recommendation": "accept"}),
     ]
 
     @pytest.mark.parametrize("summary,review", CASES)
@@ -785,6 +836,46 @@ class TestPublisherMatchesGenerator:
         if review is not None:
             _review(workdir, **review)
         assert publisher.build_row(str(workdir), SID) == grr.build_row(SID)
+
+    REVIEWS = [r for _, r in CASES if r is not None and not r.get("error")]
+
+    @pytest.mark.parametrize("review", REVIEWS)
+    def test_passed_iff_pipeline_gate_passes(self, workdir, review):
+        """``passed`` holds exactly when _review_passed() is True (#95)."""
+        _summary(workdir, 7)
+        _review(workdir, **review)
+        path = f"artifacts/epic-reviews/{SID}-decomp-review.md"
+        gate = pipeline_state._review_passed(path)
+        for row in (grr.build_row(SID), publisher.build_row(str(workdir), SID)):
+            assert (row["status"] == "passed") is gate
+            assert row["status"] in ("passed", "failed")
+
+    @pytest.mark.parametrize("review", REVIEWS + [
+        {"score": 0, "pass": False, "error": "timeout"}])
+    def test_eval_judge_agrees_with_builders(self, workdir, monkeypatch,
+                                             review):
+        """eval run_report_consistent accepts exactly the builders' rows."""
+        _summary(workdir, 7)
+        _review(workdir, **review)
+        _run(monkeypatch)
+        judge = _run_report_judge()
+        files = {str(p.relative_to(workdir)): p.read_text()
+                 for p in workdir.joinpath("artifacts").rglob("*")
+                 if p.is_file()}
+        outputs = {"annotations": {"strat_id": SID}, "files": files}
+        ok, detail = judge(outputs)
+        assert ok, detail
+        # Flipping passed/failed in the report must make the judge fail.
+        row = _row(workdir)
+        if row["status"] in ("passed", "failed"):
+            flipped = dict(row, status=("failed" if row["status"] == "passed"
+                                        else "passed"))
+            report = yaml.safe_load(files[REPORT])
+            report["results"] = [flipped]
+            files[REPORT] = yaml.dump(report)
+            ok, detail = judge(outputs)
+            assert not ok
+            assert "review implies" in detail
 
     @pytest.mark.parametrize("review", [{"score": "x", "pass": True},
                                         {"pass": True}])
