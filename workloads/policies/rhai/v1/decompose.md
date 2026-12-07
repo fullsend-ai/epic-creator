@@ -225,6 +225,10 @@ Each epic gets acceptance criteria derived from:
 
 ## Step 8: Generate Artifacts
 
+Layout, naming, and frontmatter tooling rules for everything this
+step writes are in `artifacts.md` (same directory, bound as
+`planning.artifact_template`) — follow them.
+
 ### Step 8a: Write decomposition summary (the plan)
 
 Write the decomposition summary **first** — this is the blueprint for all epic files.

@@ -121,6 +121,18 @@ def load_registry(workloads_dir=WORKLOADS_DIR):
         # parse the scoring policy once: code-enforced thresholds
         # (pass_score, zero_fails) read from here, not duplicated in
         # the descriptor
+        # Policy paths are followed as instructions ($POLICY_FILE) —
+        # confine them under workloads/policies no matter what the
+        # descriptor says (the schema pattern is the first line of
+        # defense; this is the second).
+        policies_root = (WORKLOADS_DIR / "policies").resolve()
+        for pk in POLICY_KEYS:
+            pp = data.get("planning", {}).get(pk)
+            if pp and pathlib.Path(pp).resolve().parents[0] != policies_root \
+                    and policies_root not in pathlib.Path(pp).resolve().parents:
+                raise ValueError(
+                    f"workload {wid}: policy path {pp!r} escapes "
+                    f"{policies_root}")
         scoring_path = data.get("planning", {}).get("scoring")
         if scoring_path:
             data["_scoring"] = yaml.safe_load(
