@@ -28,8 +28,10 @@ from submit import (
     _create_dependency_links,
     _label_strategy,
     _load_valid_components,
+    _verify_binding,
     validate_component,
     _load_valid_components,
+    _verify_binding,
     PRIORITY_MAP,
 )
 from artifact_utils import read_frontmatter
@@ -1197,3 +1199,42 @@ class TestSubmitFailsClosed:
         from submit import _current_workload
         with pytest.raises(SystemExit):
             _current_workload()
+
+
+class TestVerifyBinding:
+    """The pre-Jira-write binding check (ADR 0166)."""
+
+    def _state(self, tmp_dir, **kw):
+        os.makedirs("tmp", exist_ok=True)
+        state = {"workload_id": "rhai-initiative", **kw}
+        with open("tmp/pipeline-state.yaml", "w") as f:
+            yaml.safe_dump(state, f)
+        return state
+
+    def test_no_state_file_passes(self, tmp_dir):
+        _verify_binding()
+
+    def test_changed_descriptor_refuses(self, tmp_dir):
+        self._state(tmp_dir, workload_digest="0" * 64)
+        with pytest.raises(SystemExit, match="binding changed"):
+            _verify_binding()
+
+    def test_unreadable_state_refuses(self, tmp_dir):
+        os.makedirs("tmp", exist_ok=True)
+        with open("tmp/pipeline-state.yaml", "w") as f:
+            f.write("{{{")
+        with pytest.raises(SystemExit, match="cannot read"):
+            _verify_binding()
+
+    def test_non_mapping_state_refuses(self, tmp_dir):
+        os.makedirs("tmp", exist_ok=True)
+        with open("tmp/pipeline-state.yaml", "w") as f:
+            f.write("- just\n- a\n- list\n")
+        with pytest.raises(SystemExit, match="not a mapping"):
+            _verify_binding()
+
+    def test_legacy_state_without_workload_passes(self, tmp_dir):
+        os.makedirs("tmp", exist_ok=True)
+        with open("tmp/pipeline-state.yaml", "w") as f:
+            yaml.safe_dump({"phase": "DONE"}, f)
+        _verify_binding()

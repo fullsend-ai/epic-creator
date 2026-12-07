@@ -167,7 +167,8 @@ def current_workload(state_file=STATE_FILE):
     legacy flow) is returned only when no workload was ever requested.
     """
     state_id = None
-    if state_file.exists():
+    state_exists = state_file.exists()
+    if state_exists:
         try:
             state = yaml.safe_load(state_file.read_text()) or {}
         except Exception as e:
@@ -181,6 +182,13 @@ def current_workload(state_file=STATE_FILE):
             f"workload: WORKLOAD_ID={env_id} contradicts the state-bound "
             f"{state_id} — the workload is chosen once at entry; unset "
             f"WORKLOAD_ID or re-init the run")
+    if not state_id and env_id and state_exists:
+        # The state is authoritative once a run has started: an ambient
+        # WORKLOAD_ID must not select a workload for fetch/submit that
+        # dispatch, binding, and routing do not see (split brain).
+        raise SystemExit(
+            f"workload: WORKLOAD_ID={env_id} but the run chose no workload "
+            f"at entry — unset WORKLOAD_ID or re-init with --workload")
     wid = env_id or state_id
     if not wid:
         return None
