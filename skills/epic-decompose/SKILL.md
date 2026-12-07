@@ -1,6 +1,6 @@
 ---
 name: epic-decompose
-description: Decompose batches of RHAISTRAT strategies into implementation epic DAGs. Accepts explicit IDs or a JQL query. Non-interactive.
+description: Decompose batches of strategies into implementation epic DAGs. Accepts explicit IDs or a JQL query. Non-interactive.
 user-invocable: true
 allowed-tools: Glob, Bash, Agent
 ---
@@ -16,7 +16,7 @@ In particular, after you launch a wave's Agent(s), do **not** write narration su
 ## Setup
 
 Parse `$ARGUMENTS` for:
-- `--workload <id>` — workload descriptor from `workloads/` (ADR 0166). Omit keeps today's Feature behavior (flow guarantee, same descriptor values via `rhaistrat-strategy`).
+- `--workload <id>` — workload descriptor from `workloads/` (ADR 0166). Omission keeps today's single-workload flow unchanged (flow guarantee); the legacy workload's rules are captured in its descriptor — same values, same words.
 - `--jql "<query>"`, `--limit N`, `--batch-size N` (default 25), `--data-dir "<path>"`
 - `--headless`, `--announce-complete`, `--reprocess`, `--skip-if-has-epics`
 - Remaining arguments: explicit source issue IDs — anything matching the selected workload's `id_pattern`

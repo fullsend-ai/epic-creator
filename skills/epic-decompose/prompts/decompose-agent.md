@@ -2,7 +2,7 @@
 
 Policy: $POLICY_FILE (from workload descriptor — read and follow it).
 
-You are decomposing a single RHAISTRAT strategy into an implementation epic DAG. Do all work autonomously without asking questions.
+You are decomposing a single strategy into an implementation epic DAG. Do all work autonomously without asking questions.
 
 Strategy ID: {ID}
 Strategy file: artifacts/strat-tasks/{ID}.md
@@ -140,7 +140,7 @@ If the strategy contains a Staff Engineer Input section that is non-empty (beyon
 
 ## Step 2: Build Component Graph
 
-**Component name constraint:** Read `.context/rhai-components.txt` for the canonical list of RHAI Jira components. When assigning a component to an epic, you MUST use a name from this list. Match the strategy's Affected Components to the closest canonical name. If no reasonable match exists, use the closest parent-level component (e.g. "Model Runtimes" for a new runtime not yet in the list). Log any non-obvious mappings in the decomposition summary. Only if no canonical component — not even a parent-level one — genuinely fits, set `needs_component=true` on the epic and keep the most descriptive name in `component`; the epic is then created without a Jira component and labeled for human review. Do not use `needs_component` to avoid choosing between plausible canonical names, and do not force a misleading mapping just to avoid it. Record a one-line justification for every `needs_component` epic in the decomposition summary (epic, descriptive name, why no canonical component fits).
+The component-name constraint is workload policy — it is in `$POLICY_FILE` (Step 2 there). Follow it.
 
 For each (component, change, owner team) tuple from the Affected Components table:
 
