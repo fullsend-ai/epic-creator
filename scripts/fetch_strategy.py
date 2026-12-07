@@ -17,13 +17,33 @@ from jira_utils import (JiraReadError, require_env, get_issue, verify_jira_auth,
                         search_issues_page, has_existing_epics as _has_existing_epics,
                         adf_to_markdown, download_attachment, safe_error_message)
 import re
+try:
+    from workload import load_registry
+    def _current_workload():
+        import os, pathlib, yaml
+        wid = os.environ.get('WORKLOAD_ID') or pathlib.Path('tmp/pipeline-state.yaml').read_text().split('workload_id:')[1].split()[0] if pathlib.Path('tmp/pipeline-state.yaml').exists() and 'workload_id:' in pathlib.Path('tmp/pipeline-state.yaml').read_text() else None
+        return load_registry().get(wid) if wid else None
+    _current_workload  # keep
+    pass
+except Exception:
+    def _current_workload(): return None
 import yaml
 
 
 def _repository_mode():
     """Read the feature flag lazily: importing the resolver stack on every
     flag-off fetch run is wasted work."""
-    from repository_resolution import repository_mode
+    from repository_resolution import re
+try:
+    from workload import load_registry
+    def _current_workload():
+        import os, pathlib, yaml
+        wid = os.environ.get('WORKLOAD_ID') or pathlib.Path('tmp/pipeline-state.yaml').read_text().split('workload_id:')[1].split()[0] if pathlib.Path('tmp/pipeline-state.yaml').exists() and 'workload_id:' in pathlib.Path('tmp/pipeline-state.yaml').read_text() else None
+        return load_registry().get(wid) if wid else None
+    _current_workload  # keep
+    pass
+except Exception:
+    def _current_workload(): return Nonepository_mode
     return repository_mode()
 
 
@@ -85,6 +105,15 @@ def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
     attachment_source = None
     attachments = fields.get("attachment", [])
     attach_info = _find_strategy_attachment(attachments, key)
+    # Workload-aware fallback gate
+    try:
+        wl = _current_workload()
+        if wl and not wl.get('source', {}).get('description_fallback', True) and not attach_info:
+            raise SystemExit(f"{key}: strategy attachment missing and description fallback is disabled for workload {wl.get('id')}")
+    except SystemExit:
+        raise
+    except Exception:
+        pass
     if attach_info and server and user and token:
         attach_fn, attach_url, attach_size = attach_info
         try:
