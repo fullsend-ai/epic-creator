@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Tests for ADR 0166 workload resolution — fail-closed current_workload."""
+import os
+import shutil
+import sys
+
+import pytest
+import yaml
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
+
+from workload import current_workload
+
+REPO = os.path.join(os.path.dirname(__file__), "..")
+
+
+@pytest.fixture
+def workdir(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("WORKLOAD_ID", raising=False)
+    shutil.copytree(os.path.join(REPO, "workloads"), tmp_path / "workloads")
+    return tmp_path
+
+
+def _bind(workdir, wid):
+    (workdir / "tmp").mkdir(exist_ok=True)
+    with open("tmp/pipeline-state.yaml", "w") as f:
+        yaml.safe_dump({"workload_id": wid}, f)
+
+
+class TestCurrentWorkload:
+    def test_no_workload_requested_is_legacy(self, workdir):
+        assert current_workload() is None
+
+    def test_state_bound_workload_resolves(self, workdir):
+        _bind(workdir, "rhai-initiative")
+        assert current_workload()["id"] == "rhai-initiative"
+
+    def test_env_override_without_state_resolves(self, workdir, monkeypatch):
+        monkeypatch.setenv("WORKLOAD_ID", "rhaistrat-strategy")
+        assert current_workload()["id"] == "rhaistrat-strategy"
+
+    def test_env_state_mismatch_rejects(self, workdir, monkeypatch):
+        """The workload is chosen once at entry; a mid-run swap is refused."""
+        _bind(workdir, "rhai-initiative")
+        monkeypatch.setenv("WORKLOAD_ID", "rhaistrat-strategy")
+        with pytest.raises(SystemExit, match="contradicts"):
+            current_workload()
+
+    def test_unknown_workload_rejects(self, workdir, monkeypatch):
+        monkeypatch.setenv("WORKLOAD_ID", "no-such-workload")
+        with pytest.raises(SystemExit, match="not in the registry"):
+            current_workload()
+
+    def test_broken_registry_rejects(self, workdir):
+        """A bound run never silently degrades to the unchecked flow."""
+        _bind(workdir, "rhai-initiative")
+        (workdir / "workloads/policies/rhai/v1/decompose.md").unlink()
+        with pytest.raises(SystemExit, match="cannot be loaded"):
+            current_workload()
+
+    def test_corrupt_state_rejects(self, workdir):
+        (workdir / "tmp").mkdir(exist_ok=True)
+        (workdir / "tmp/pipeline-state.yaml").write_text("{{{")
+        with pytest.raises(SystemExit, match="cannot read"):
+            current_workload()

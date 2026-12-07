@@ -809,26 +809,29 @@ def _publish_repository_info(server, user, token, plan, id_to_jira_key):
 def _current_workload():
     """The run's selected workload descriptor, or None (legacy flow).
 
-    ADR 0166: the workload is chosen once at entry and persisted in
-    pipeline state; WORKLOAD_ID overrides for one-shot invocations.
+    Fail-closed (ADR 0166): a workload that is requested but cannot be
+    resolved stops the run — see workload.current_workload.
     """
+    from workload import current_workload
+    return current_workload()
+
+
+def _verify_binding():
+    """A bound run submits under the rules it was planned with (ADR 0166):
+    re-check the state's binding digests before any Jira write."""
+    state_file = "tmp/pipeline-state.yaml"
+    if not os.path.exists(state_file):
+        return
     try:
-        from workload import load_registry
+        state = yaml.safe_load(open(state_file)) or {}
     except Exception:
-        return None
-    wid = os.environ.get("WORKLOAD_ID")
-    if not wid and os.path.exists("tmp/pipeline-state.yaml"):
-        try:
-            with open("tmp/pipeline-state.yaml") as f:
-                wid = (yaml.safe_load(f) or {}).get("workload_id")
-        except Exception:
-            return None
-    if not wid:
-        return None
-    try:
-        return load_registry().get(wid)
-    except Exception:
-        return None
+        state = {}
+    if not isinstance(state, dict) or not state.get("workload_id"):
+        return
+    from pipeline_state import _check_binding
+    if not _check_binding(state):
+        raise SystemExit(
+            "binding changed — submission refused; re-fetch and re-plan")
 
 
 def _from_workload(path, legacy):
@@ -1013,6 +1016,12 @@ def main():
 
     if not args.strat_ids and not args.all:
         parser.error("Provide RHAISTRAT IDs or use --all")
+
+    # Before any Jira write: a bound run must still be bound to the
+    # same workload, policies, and sources it was planned with (ADR 0166).
+    _verify_binding()
+    # And its workload must resolve — fail closed, not legacy fallback.
+    _current_workload()
 
     server, user, token = require_env()
     if not args.dry_run and not all([server, user, token]):
