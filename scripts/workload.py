@@ -36,38 +36,59 @@ def _load_defaults(workloads_dir):
     """Registry-level default values (ADR 0166): data, not code.
 
     Returns {} when the file is absent — defaults are optional.
+    A dict-valued entry defaults a whole block; any other scalar value
+    defaults that exact top-level key.
     """
     path = workloads_dir / "_defaults.yaml"
     if not path.exists():
         return {}
     defaults = yaml.safe_load(path.read_text()) or {}
-    if not isinstance(defaults, dict) or any(
-            not isinstance(entries, dict) for entries in defaults.values()):
+    if not isinstance(defaults, dict):
         raise ValueError(f"invalid registry defaults file: {path}")
+    for key, value in defaults.items():
+        if not isinstance(value, (dict, str, int, float, bool)):
+            raise ValueError(f"invalid registry default for {key}: {value!r}")
     return defaults
+
+
+def _merge_block_defaults(target, entries):
+    """Merge default entries into one descriptor block, per key.
+
+    Explicit descriptor values always win. A dict-valued default merges
+    recursively, so a descriptor overriding one submission label keeps
+    the other four. String templates substitute {name} from the same
+    block's fields; unknown placeholders stay literal.
+    """
+    for key, tmpl in entries.items():
+        if key in target:
+            if isinstance(tmpl, dict) and isinstance(target[key], dict):
+                _merge_block_defaults(target[key], tmpl)
+            continue
+        value = tmpl
+        if isinstance(tmpl, str):
+            for field, field_value in target.items():
+                value = value.replace("{" + field + "}", str(field_value))
+        target[key] = value
 
 
 def _apply_defaults(raw, defaults):
     """Fill absent descriptor keys from registry defaults.
 
-    Default values are templates: {name} refers to the descriptor's own
-    field of that name in the same block — the default id_pattern's
-    {project} derives from source.project. Placeholders that name no
-    field (e.g. {key} in attachment_template) stay literal and are
-    substituted per issue at fetch time.
+    A dict-valued default applies to the same-named block; any other
+    value is a default for that exact top-level key. Default values are
+    templates: {name} refers to the descriptor's own field of that name
+    in the same block — the default id_pattern's {project} derives from
+    source.project. Placeholders that name no field (e.g. {key} in
+    attachment_template) stay literal and are substituted per issue at
+    fetch time.
     """
-    for block, entries in defaults.items():
-        target = raw.setdefault(block, {})
-        if not isinstance(target, dict):
-            continue
-        for key, tmpl in entries.items():
-            if key in target:
-                continue
-            value = tmpl
-            if isinstance(tmpl, str):
-                for field, field_value in target.items():
-                    value = value.replace("{" + field + "}", str(field_value))
-            target[key] = value
+    for key, tmpl in defaults.items():
+        if isinstance(tmpl, dict):
+            target = raw.setdefault(key, {})
+            if isinstance(target, dict):
+                _merge_block_defaults(target, tmpl)
+        elif key not in raw:
+            raw[key] = tmpl
     return raw
 
 
