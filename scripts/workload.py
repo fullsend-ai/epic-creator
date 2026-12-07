@@ -15,7 +15,6 @@ import jsonschema
 
 WORKLOADS_DIR = pathlib.Path("workloads")
 SCHEMA_PATH = WORKLOADS_DIR / "_schema" / "workload.schema.json"
-DEFAULTS_PATH = WORKLOADS_DIR / "_defaults.yaml"
 STATE_FILE = pathlib.Path("tmp/pipeline-state.yaml")
 
 # Planning keys whose referenced documents are digest-bound individually.
@@ -95,7 +94,8 @@ def _apply_defaults(raw, defaults):
 
 def load_registry(workloads_dir=WORKLOADS_DIR):
     workloads_dir = pathlib.Path(workloads_dir)
-    schema = json.loads(SCHEMA_PATH.read_text())
+    schema = json.loads(
+        (workloads_dir / "_schema" / "workload.schema.json").read_text())
     defaults = _load_defaults(workloads_dir)
     by_id: dict = {}
     bindings: dict = {}

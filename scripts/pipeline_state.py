@@ -458,13 +458,34 @@ def _record_source_digests(state):
             digests[sid] = _sha256_file(src)
 
 
+def _gate_pass_score(state):
+    """Clean-pass threshold for review routing (ADR 0166): the bound
+    workload's review_gate.pass_score, so routing and the submission
+    gate share one value. Legacy default 10."""
+    wid = state.get("workload_id")
+    if not wid:
+        return 10
+    from workload import load_registry
+    wl = load_registry().get(wid)
+    if wl is None:
+        raise SystemExit(f"routing: bound workload {wid} is not in the registry")
+    return (wl.get("planning") or {}).get("review_gate", {}).get(
+        "pass_score", 10)
+
+
 def advance(state, dry_run=False):
-    if not _check_binding(state):
-        raise SystemExit("binding changed — resume rejected; re-fetch and re-plan")
     """Compute and apply the next phase transition.
 
     Returns (next_phase, summary_line).
     """
+    # FETCH is the phase that produces the source binding: refresh the
+    # digests it just wrote before the boundary check, so a retry that
+    # legitimately re-fetched changed content re-binds instead of being
+    # rejected as a mid-run change.
+    if state["phase"] == "FETCH" and not dry_run:
+        _record_source_digests(state)
+    if not _check_binding(state):
+        raise SystemExit("binding changed — resume rejected; re-fetch and re-plan")
     phase = state["phase"]
 
     # --- BATCH_START: reset counters, populate active IDs ---
@@ -497,7 +518,20 @@ def advance(state, dry_run=False):
         revise_ids = []
         for strat_id in _read_ids("tmp/pipeline-active-ids.txt"):
             review_path = f"artifacts/epic-reviews/{strat_id}-decomp-review.md"
-            if not _review_passed(review_path, allow_issues=False):
+            clean_pass = False
+            if os.path.exists(review_path):
+                try:
+                    data, _ = read_frontmatter(review_path)
+                    score = data.get("score") if data else None
+                    clean_pass = bool(data and data.get("pass") is True
+                                      and data.get("recommendation") == "accept"
+                                      and isinstance(score, int)
+                                      and score >= _gate_pass_score(state)
+                                      and not data.get("issues")
+                                      and not data.get("error"))
+                except Exception:
+                    pass
+            if not clean_pass:
                 revise_ids.append(strat_id)
         if not revise_ids:
             return ("BATCH_DONE",
@@ -685,7 +719,8 @@ def cmd_init(args):
                 "workload_policies": policy_digests(wl),
             }
         except Exception as e:
-            print(f"workload init failed: {e}", file=sys.stderr); sys.exit(2)
+            print(f"workload init failed: {e}", file=sys.stderr)
+            sys.exit(2)
 
     # Feature flag (ADR-0176). Off: resolver.yaml is never read. On: the
     # declared sources are validated and loaded now (or reused when the
