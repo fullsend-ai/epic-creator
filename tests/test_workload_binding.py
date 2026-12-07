@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Tests for ADR 0166 workload binding — digest checks at stage boundaries."""
+import hashlib
+import os
+import shutil
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
+
+from pipeline_state import _check_binding, advance
+from workload import load_registry, policy_digests
+
+REPO = os.path.join(os.path.dirname(__file__), "..")
+
+
+@pytest.fixture
+def workdir(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for d in ("tmp", "artifacts/strat-tasks", "artifacts/epic-tasks"):
+        (tmp_path / d).mkdir(parents=True)
+    # The real registry (descriptors, schema, policies) from the repo.
+    shutil.copytree(os.path.join(REPO, "workloads"), tmp_path / "workloads")
+    return tmp_path
+
+
+def _bound_state(phase="DECOMPOSE"):
+    wl = load_registry()["rhai-initiative"]
+    return {
+        "phase": phase,
+        "workload_id": wl["id"],
+        "workload_version": wl["version"],
+        "workload_digest": wl["_digest"],
+        "workload_policies": policy_digests(wl),
+        "source_digests": {},
+    }
+
+
+def _digest_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class TestCheckBinding:
+    def test_legacy_run_without_workload_passes(self, workdir):
+        """Omission keeps today's single-workload flow (flow guarantee)."""
+        assert _check_binding({"phase": "DECOMPOSE"}) is True
+
+    def test_fresh_binding_passes(self, workdir):
+        assert _check_binding(_bound_state()) is True
+
+    def test_changed_descriptor_refuses_resume(self, workdir):
+        state = _bound_state()
+        state["workload_digest"] = "0" * 64
+        assert _check_binding(state) is False
+
+    def test_unknown_workload_refuses_resume(self, workdir):
+        state = _bound_state()
+        state["workload_id"] = "no-such-workload"
+        assert _check_binding(state) is False
+
+    def test_changed_policy_refuses_resume(self, workdir):
+        state = _bound_state()
+        state["workload_policies"] = dict(state["workload_policies"],
+                                          decompose="0" * 64)
+        assert _check_binding(state) is False
+
+    def test_changed_policy_file_refuses_resume(self, workdir):
+        state = _bound_state()
+        p = workdir / "workloads/policies/rhai/v1/decompose.md"
+        p.write_text(p.read_text() + "\nchanged mid-run\n")
+        assert _check_binding(state) is False
+
+    def test_changed_source_file_refuses_resume(self, workdir):
+        state = _bound_state()
+        src = workdir / "artifacts/strat-tasks/RHAISTRAT-1234.md"
+        src.write_text("strategy v1\n")
+        state["source_digests"] = {
+            "RHAISTRAT-1234": _digest_bytes(b"strategy v1\n")}
+        assert _check_binding(state) is True
+        src.write_text("strategy v2\n")
+        assert _check_binding(state) is False
+
+    def test_missing_source_file_refuses_resume(self, workdir):
+        state = _bound_state()
+        state["source_digests"] = {"RHAISTRAT-9999": "0" * 64}
+        assert _check_binding(state) is False
+
+
+class TestAdvanceBinding:
+    def test_advance_refuses_changed_binding(self, workdir):
+        state = _bound_state()
+        state["workload_digest"] = "0" * 64
+        with pytest.raises(SystemExit, match="binding changed"):
+            advance(state)
+
+    def test_fetch_transition_records_source_digests(self, workdir):
+        (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1234\n")
+        (workdir / "artifacts/strat-tasks/RHAISTRAT-1234.md").write_text(
+            "fetched strategy\n")
+        state = _bound_state(phase="FETCH")
+        nxt, _ = advance(state)
+        assert nxt == "DECOMPOSE"
+        assert state["source_digests"]["RHAISTRAT-1234"] == \
+            _digest_bytes(b"fetched strategy\n")
+
+    def test_fetch_transition_dry_run_records_nothing(self, workdir):
+        (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1234\n")
+        (workdir / "artifacts/strat-tasks/RHAISTRAT-1234.md").write_text(
+            "fetched strategy\n")
+        state = _bound_state(phase="FETCH")
+        advance(state, dry_run=True)
+        assert not state["source_digests"]
+
+    def test_fetch_transition_without_workload_still_records(self, workdir):
+        """Legacy runs bind their sources too once FETCH produced them."""
+        (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1234\n")
+        (workdir / "artifacts/strat-tasks/RHAISTRAT-1234.md").write_text(
+            "fetched strategy\n")
+        state = {"phase": "FETCH"}
+        advance(state)
+        assert state["source_digests"]["RHAISTRAT-1234"] == \
+            _digest_bytes(b"fetched strategy\n")
