@@ -501,3 +501,86 @@ class TestSkillContract:
         for flag in flags:
             assert flag in init_cmd.group(0), \
                 f"init supports {flag} but the SKILL.md line drops it"
+
+
+class TestBatchStartPurge:
+    """A leftover strategy file from another workload must not skip
+    FETCH (whose completion is file existence) past the door checks."""
+
+    def _strat(self, workdir, sid, workload_id=None):
+        path = workdir / f"artifacts/strat-tasks/{sid}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fm = {"strat_id": sid}
+        if workload_id:
+            fm["workload_id"] = workload_id
+        path.write_text("---\n" + yaml.dump(fm) + "---\nbody\n")
+
+    def _bound(self):
+        from workload import load_registry, policy_digests
+        wl = load_registry()["rhai-initiative"]
+        return {"phase": "BATCH_START",
+                "workload_id": "rhai-initiative",
+                "workload_digest": wl["_digest"],
+                "workload_policies": policy_digests(wl),
+                "source_digests": {}}
+
+    def test_foreign_workload_file_is_purged(self, workdir):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        (workdir / "tmp/pipeline-batch-1-ids.txt").write_text(
+            "RHAISTRAT-1\nRHAISTRAT-2\nRHAISTRAT-3\n")
+        self._strat(workdir, "RHAISTRAT-1", workload_id="rhaistrat-strategy")
+        self._strat(workdir, "RHAISTRAT-2")  # legacy file, no workload_id
+        self._strat(workdir, "RHAISTRAT-3", workload_id="rhai-initiative")
+        state = self._bound()
+        advance(state)
+        assert not (workdir / "artifacts/strat-tasks/RHAISTRAT-1.md").exists()
+        assert not (workdir / "artifacts/strat-tasks/RHAISTRAT-2.md").exists()
+        assert (workdir / "artifacts/strat-tasks/RHAISTRAT-3.md").exists()
+
+    def test_legacy_run_never_purges(self, workdir):
+        (workdir / "tmp/pipeline-batch-1-ids.txt").write_text("RHAISTRAT-1\n")
+        self._strat(workdir, "RHAISTRAT-1")
+        advance({"phase": "BATCH_START"})
+        assert (workdir / "artifacts/strat-tasks/RHAISTRAT-1.md").exists()
+
+
+class TestBindingStrictness:
+    def test_missing_policy_entry_rejects(self, workdir):
+        """The recorded policy set must match the workload's exactly."""
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        from workload import load_registry, policy_digests
+        wl = load_registry()["rhai-initiative"]
+        policies = policy_digests(wl)
+        policies.pop("revise")
+        state = {"workload_id": "rhai-initiative",
+                 "workload_digest": wl["_digest"],
+                 "workload_policies": policies}
+        from pipeline_state import check_binding
+        assert check_binding(state) is False
+
+    def test_unbound_present_source_rejects(self, workdir):
+        """A file that appeared past the FETCH boundary cannot ride
+        along unbound."""
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        from workload import load_registry, policy_digests
+        wl = load_registry()["rhai-initiative"]
+        (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
+        src = workdir / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_text("appeared mid-run\n")
+        state = {"workload_id": "rhai-initiative",
+                 "workload_digest": wl["_digest"],
+                 "workload_policies": policy_digests(wl),
+                 "source_digests": {}}
+        from pipeline_state import check_binding
+        assert check_binding(state) is False
+        assert check_binding(state, dry_run=True) is True

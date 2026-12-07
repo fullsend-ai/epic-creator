@@ -125,13 +125,6 @@ def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
                     server=None, user=None, token=None):
     key = issue_data["key"]
     fields = issue_data["fields"]
-    # A file left over from an earlier run must never survive a failed
-    # fetch: FETCH completion is file existence, so a stale artifact
-    # would be bound and the run would proceed past the checks below.
-    # Remove it up front; success rewrites it in full.
-    stale = os.path.join(output_dir, f"{key}.md")
-    if os.path.exists(stale):
-        os.remove(stale)
     title = fields.get("summary", "")
     desc_raw = fields.get("description")
     labels = fields.get("labels", [])
@@ -153,6 +146,15 @@ def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
     # Workload binding (ADR 0166): door checks stop the fetch before any
     # artifact is published; None keeps today's legacy flow unchanged.
     workload = _current_workload()
+    # A file left over from an earlier run must never survive a failed
+    # fetch under a bound workload: FETCH completion is file existence,
+    # so a stale artifact would be bound past the checks below. Remove
+    # it up front; success rewrites it in full. Legacy runs keep the
+    # overwrite-in-place semantics they always had.
+    if workload:
+        stale = os.path.join(output_dir, f"{key}.md")
+        if os.path.exists(stale):
+            os.remove(stale)
     _check_intake(issue_data, workload)
 
     # Check for strategy-content attachment (full strategy when description
@@ -219,6 +221,8 @@ def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
     }
     if components is not None:
         frontmatter["components"] = components
+    if workload:
+        frontmatter["workload_id"] = workload["id"]
     if attachment_source:
         frontmatter["attachment_source"] = attachment_source
 
@@ -283,22 +287,26 @@ def cmd_fetch(args):
 
     selected = []
     skipped = 0
+    processed_skipped = 0
     failed_checks = 0
     workload = _current_workload()
+    # skip_policy (ADR 0166): a bound workload's policy is enforced, not
+    # declarative — processed-label skips issues carrying the processed
+    # label; child-epics runs the existing-epics check (the legacy flow's
+    # --skip-if-has-epics remains the caller's opt-in).
+    enforce_processed = bool(workload) and \
+        workload.get("source", {}).get("skip_policy") == "processed-label"
+    enforce_child_epics = bool(workload) and \
+        workload.get("source", {}).get("skip_policy") == "child-epics"
     for issue in issues:
         key = issue["key"]
-        # skip_policy (ADR 0166): under processed-label, an issue already
-        # carrying the workload's processed label is done — never
-        # re-decomposed. (child-epics is the caller's --skip-if-has-epics.)
-        if workload:
-            src = workload.get("source", {})
-            if src.get("skip_policy") == "processed-label":
-                plabel = src.get("processed_label")
-                if plabel and plabel in (issue["fields"].get("labels") or []):
-                    print(f"Skipped {key}: already processed ({plabel})",
-                          file=sys.stderr)
-                    skipped += 1
-                    continue
+        if enforce_processed:
+            plabel = workload["source"].get("processed_label")
+            if plabel and plabel in (issue["fields"].get("labels") or []):
+                print(f"Skipped {key}: already processed ({plabel})",
+                      file=sys.stderr)
+                processed_skipped += 1
+                continue
         # Door checks (ADR 0166) run in the selection loop so a mismatch
         # fails the fetch before any strategy artifact or ID is published.
         _check_intake(issue, workload)
@@ -313,7 +321,7 @@ def cmd_fetch(args):
                 raise SystemExit(
                     f"{key}: strategy attachment missing and description "
                     f"fallback is disabled for workload {workload.get('id')}")
-        if opts.skip_if_has_epics:
+        if opts.skip_if_has_epics or enforce_child_epics:
             try:
                 has_epics = _has_existing_epics(issue, server, user, token)
             except (JiraReadError, ValueError, OSError, http.client.HTTPException) as e:
@@ -327,6 +335,9 @@ def cmd_fetch(args):
                 continue
         selected.append(issue)
 
+    if processed_skipped:
+        print(f"Skipped {processed_skipped} already-processed strategies",
+              file=sys.stderr)
     if skipped:
         print(f"Skipped {skipped} strategies with existing epics", file=sys.stderr)
     if failed_checks:

@@ -1097,11 +1097,16 @@ class TestEnforceReviewGate:
             self._wl())
         assert problem
 
-    def test_workload_without_gate_config_passes(self):
+    def test_workload_without_gate_config_defaults_to_ten(self):
+        """A workload with no parsed scoring keeps the legacy threshold —
+        a missing pass_score must not loosen the gate."""
         wl = {"id": "bare"}
         assert _enforce_review_gate(
-            {"score": 1, "pass": True, "recommendation": "accept"},
+            {"score": 10, "pass": True, "recommendation": "accept"},
             wl) is None
+        assert _enforce_review_gate(
+            {"score": 9, "pass": True, "recommendation": "accept"},
+            wl) is not None
 
 
 class TestWorkloadSubmissionResolution:

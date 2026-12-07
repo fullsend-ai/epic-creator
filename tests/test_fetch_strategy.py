@@ -1070,3 +1070,58 @@ class TestFetchFailClosedEdges:
             from fetch_strategy import cmd_fetch_one
             cmd_fetch_one(["RHAISTRAT-1"])
         assert (tmp_path / "artifacts/strat-tasks/RHAISTRAT-1.md").exists()
+
+
+class TestChildEpicsPolicy:
+    @pytest.fixture
+    def workload_run(self, tmp_path, monkeypatch):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        monkeypatch.setenv("WORKLOAD_ID", "rhai-initiative")
+        return tmp_path
+
+    def test_bound_workload_enforces_child_epics(self, tmp_path, monkeypatch):
+        """skip_policy: child-epics is enforced for bound runs, not just
+        the caller's opt-in flag."""
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        monkeypatch.setenv("WORKLOAD_ID", "rhaistrat-strategy")
+        issue = {"key": "RHAISTRAT-1",
+                 "fields": {"summary": "s", "description": "d",
+                            "labels": ["strat-creator-human-sign-off",
+                                       "strat-creator-rubric-pass"],
+                            "issuelinks": [], "status": {}, "priority": {},
+                            "attachment": [],
+                            "project": {"key": "RHAISTRAT"},
+                            "issuetype": {"name": "Feature"}}}
+        ids_file = str(tmp_path / "ids.txt")
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy.verify_jira_auth"), \
+             patch("fetch_strategy._search_issues", return_value=[issue]), \
+             patch("fetch_strategy._has_existing_epics", return_value=True):
+            from fetch_strategy import cmd_fetch
+            cmd_fetch(["jql", "--ids-file", ids_file])  # no --skip-if-has-epics
+        assert open(ids_file).read().split() == []
+
+    def test_strategy_file_records_workload_id(self, workload_run):
+        issue = {"key": "RHAISTRAT-1",
+                 "fields": {"summary": "s", "description": "d",
+                            "labels": ["strat-creator-human-sign-off",
+                                       "strat-creator-rubric-pass"],
+                            "issuelinks": [], "status": {}, "priority": {},
+                            "attachment": [{
+                                "filename": "RHAISTRAT-1-strategy.md",
+                                "content": "https://j.example/1", "size": 1,
+                                "created": "2026-01-01"}],
+                            "project": {"key": "RHAISTRAT"},
+                            "issuetype": {"name": "Initiative"}}}
+        with patch("fetch_strategy.download_attachment", return_value=b"b"):
+            path = _write_strategy(issue, server="s", user="u", token="t")
+        raw = open(path).read()
+        fm = yaml.safe_load(raw.split("---", 2)[1])
+        assert fm["workload_id"] == "rhai-initiative"
