@@ -19,33 +19,39 @@ from jira_utils import (JiraReadError, require_env, get_issue, verify_jira_auth,
 import re
 try:
     from workload import load_registry
-    def _current_workload():
-        import os, pathlib, yaml
-        wid = os.environ.get('WORKLOAD_ID') or pathlib.Path('tmp/pipeline-state.yaml').read_text().split('workload_id:')[1].split()[0] if pathlib.Path('tmp/pipeline-state.yaml').exists() and 'workload_id:' in pathlib.Path('tmp/pipeline-state.yaml').read_text() else None
-        return load_registry().get(wid) if wid else None
-    _current_workload  # keep
-    pass
-except Exception:
-    def _current_workload(): return None
+except Exception:  # workload.py or its deps unavailable — legacy flow
+    load_registry = None
 import yaml
+
+STATE_FILE = "tmp/pipeline-state.yaml"
+
+
+def _current_workload():
+    """The run's selected workload descriptor, or None (legacy flow).
+
+    ADR 0166: the workload is chosen once at entry and persisted in
+    pipeline state; WORKLOAD_ID overrides for one-shot invocations.
+    """
+    if load_registry is None:
+        return None
+    wid = os.environ.get("WORKLOAD_ID")
+    if not wid and os.path.exists(STATE_FILE):
+        try:
+            with open(STATE_FILE) as f:
+                wid = (yaml.safe_load(f) or {}).get("workload_id")
+        except Exception:
+            return None
+    if not wid:
+        return None
+    try:
+        return load_registry().get(wid)
+    except Exception:
+        return None
 
 
 def _repository_mode():
     """Read the feature flag lazily: importing the resolver stack on every
     flag-off fetch run is wasted work."""
-    from repository_resolution import re
-try:
-    from workload import load_registry
-    def _current_workload():
-        import os, pathlib, yaml
-        wid = os.environ.get('WORKLOAD_ID') or pathlib.Path('tmp/pipeline-state.yaml').read_text().split('workload_id:')[1].split()[0] if pathlib.Path('tmp/pipeline-state.yaml').exists() and 'workload_id:' in pathlib.Path('tmp/pipeline-state.yaml').read_text() else None
-        return load_registry().get(wid) if wid else None
-    _current_workload  # keep
-    pass
-except Exception:
-    def _current_workload(): return None
-
-def _repository_mode():
     try:
         from repository_resolution import repository_mode
         return repository_mode()
@@ -53,35 +59,95 @@ def _repository_mode():
         return False
 
 
+def _jira_fields():
+    """Field list for Jira reads.
+
+    Jira components are resolution hints (ADR-0176 Phase 1) — fetched
+    only in repository mode, so a flag-off run's Jira request and
+    strategy file stay byte-identical to main's. A bound workload adds
+    project and issuetype so intake door checks can verify the binding
+    (ADR 0166); a legacy run keeps today's exact request.
+    """
+    fields = ["summary", "description", "labels", "issuelinks",
+              "status", "priority", "attachment"]
+    if _repository_mode():
+        fields.insert(3, "components")
+    if _current_workload():
+        fields.extend(["project", "issuetype"])
+    return fields
+
+
 def _fetch_issue(server, user, token, key):
-    # Jira components are resolution hints (ADR-0176 Phase 1) — fetched
-    # only in repository mode, so a flag-off run's Jira request and
-    # strategy file stay byte-identical to main's.
-    fields = ["summary", "description", "labels", "components", "issuelinks",
-              "status", "priority", "attachment"] if _repository_mode() else \
-        ["summary", "description", "labels", "issuelinks",
-         "status", "priority", "attachment"]
-    return get_issue(server, user, token, key, fields=fields)
+    return get_issue(server, user, token, key, fields=_jira_fields())
 
 
-def _find_strategy_attachment(attachments, key):
+def _attachment_name_pattern(key, workload):
+    """Filename regex for the strategy attachment.
+
+    The bound workload's attachment_template decides; without one
+    (legacy flow) today's hard-coded RHAISTRAT convention applies.
+    """
+    tmpl = ((workload or {}).get("source", {}).get("attachment_template")
+            or "{key}-strategy.md")
+    return "^" + re.escape(tmpl).replace(re.escape("{key}"),
+                                         re.escape(key)) + "$"
+
+
+def _find_strategy_attachment(attachments, key, workload=None):
     """Find the best strategy-content attachment from the attachment list.
 
-    Matches RHAISTRAT-NNNN-strategy.md.
+    Matches the workload's attachment_template (default
+    RHAISTRAT-NNNN-strategy.md).
     When multiple exist (e.g. re-uploaded revisions), returns the most
     recently created one.
     Returns (filename, content_url, size) or None.
     """
     candidates = []
+    pattern = re.compile(_attachment_name_pattern(key, workload))
     for a in (attachments or []):
         fn = a.get("filename", "")
-        if re.match(r'^RHAISTRAT-\d+-strategy\.md$', fn):
+        if pattern.match(fn):
             candidates.append(a)
     if not candidates:
         return None
     # Pick the most recently uploaded revision
     best = max(candidates, key=lambda a: a.get("created", ""))
     return best["filename"], best["content"], best.get("size", 0)
+
+
+def _check_intake(issue_data, workload):
+    """ADR 0166 door checks: stop the fetch before any artifact or ID is
+    published when the issue does not agree with the bound workload.
+
+    A run without a bound workload checks nothing — the legacy flow
+    guarantee. Raises SystemExit on the first failed check.
+    """
+    if not workload:
+        return
+    src = workload.get("source", {})
+    wid = workload.get("id")
+    key = issue_data["key"]
+    fields = issue_data.get("fields", {})
+    pattern = src.get("id_pattern")
+    if pattern and not re.match(pattern, key):
+        raise SystemExit(
+            f"{key}: key does not match workload {wid} id_pattern {pattern}")
+    project = fields.get("project", {}).get("key")
+    if project and project != src.get("project"):
+        raise SystemExit(
+            f"{key}: project {project} does not match workload {wid} "
+            f"project {src.get('project')}")
+    itype = fields.get("issuetype", {}).get("name")
+    if itype and itype != src.get("issue_type"):
+        raise SystemExit(
+            f"{key}: issue type {itype} does not match workload {wid} "
+            f"issue type {src.get('issue_type')}")
+    missing = [l for l in (src.get("ready_labels") or [])
+               if l not in set(fields.get("labels") or [])]
+    if missing:
+        raise SystemExit(
+            f"{key}: missing approval labels for workload {wid}: "
+            f"{', '.join(missing)}")
 
 
 def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
@@ -106,20 +172,22 @@ def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
     else:
         description = ""
 
+    # Workload binding (ADR 0166): door checks stop the fetch before any
+    # artifact is published; None keeps today's legacy flow unchanged.
+    workload = _current_workload()
+    _check_intake(issue_data, workload)
+
     # Check for strategy-content attachment (full strategy when description
     # was truncated due to Jira's size limit)
     attachment_source = None
     attachments = fields.get("attachment", [])
-    attach_info = _find_strategy_attachment(attachments, key)
-    # Workload-aware fallback gate
-    try:
-        wl = _current_workload()
-        if wl and not wl.get('source', {}).get('description_fallback', True) and not attach_info:
-            raise SystemExit(f"{key}: strategy attachment missing and description fallback is disabled for workload {wl.get('id')}")
-    except SystemExit:
-        raise
-    except Exception:
-        pass
+    attach_info = _find_strategy_attachment(attachments, key, workload)
+    fallback_ok = (workload or {}).get("source", {}).get(
+        "description_fallback", True)
+    if not fallback_ok and not attach_info:
+        raise SystemExit(
+            f"{key}: strategy attachment missing and description fallback "
+            f"is disabled for workload {workload.get('id')}")
     if attach_info and server and user and token:
         attach_fn, attach_url, attach_size = attach_info
         try:
@@ -132,6 +200,13 @@ def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
                   file=sys.stderr)
         except (urllib.error.HTTPError, urllib.error.URLError,
                 ValueError, UnicodeDecodeError) as e:
+            if not fallback_ok:
+                # The owner's description must never stand in for a
+                # missing strategy attachment (ADR 0166).
+                raise SystemExit(
+                    f"{key}: failed to download strategy attachment "
+                    f"{attach_fn} and description fallback is disabled "
+                    f"for workload {workload.get('id')}: {e}")
             print(f"  {key}: WARNING: failed to download attachment "
                   f"{attach_fn}: {e}", file=sys.stderr)
 
@@ -176,9 +251,7 @@ def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
 def _search_issues(server, user, token, jql, limit=100):
     """Search for issues using JQL with pagination via /search/jql."""
     all_issues = []
-    fields = ("summary,description,labels,components,issuelinks,status,"
-              "priority,attachment") if _repository_mode() else \
-        ("summary,description,labels,issuelinks,status,priority,attachment")
+    fields = ",".join(_jira_fields())
     next_page_token = None
     seen_tokens = set()
 
@@ -226,8 +299,12 @@ def cmd_fetch(args):
     selected = []
     skipped = 0
     failed_checks = 0
+    workload = _current_workload()
     for issue in issues:
         key = issue["key"]
+        # Door checks (ADR 0166) run in the selection loop so a mismatch
+        # fails the fetch before any strategy artifact or ID is published.
+        _check_intake(issue, workload)
         if opts.skip_if_has_epics:
             try:
                 has_epics = _has_existing_epics(issue, server, user, token)
