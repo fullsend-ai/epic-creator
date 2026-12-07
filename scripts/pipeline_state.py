@@ -581,7 +581,18 @@ def cmd_init(args):
     parser.add_argument("--batch-size", type=int, default=25)
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--announce-complete", action="store_true")
+    parser.add_argument("--workload", help="workload descriptor ID (ADR 0166)")
     opts = parser.parse_args(args)
+    # Workload binding (ADR 0166): persist chosen descriptor + digests at init
+    workload_state = {}
+    if getattr(opts, 'workload', None):
+        try:
+            from workload import load_registry, select_workload
+            reg = load_registry()
+            wl = select_workload(opts.workload, registry=reg)
+            workload_state = {"workload_id": wl["id"], "workload_version": wl["version"], "workload_digest": wl["_digest"]}
+        except Exception as e:
+            print(f"workload init failed: {e}", file=sys.stderr); import sys; sys.exit(2)
 
     # Feature flag (ADR-0176). Off: resolver.yaml is never read. On: the
     # declared sources are validated and loaded now (or reused when the
