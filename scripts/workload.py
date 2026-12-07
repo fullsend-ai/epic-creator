@@ -7,8 +7,8 @@ ambiguous), and computes workload + policy content digests for state binding.
 """
 import hashlib
 import json
+import os
 import pathlib
-import re
 
 import yaml
 import jsonschema
@@ -16,6 +16,7 @@ import jsonschema
 WORKLOADS_DIR = pathlib.Path("workloads")
 SCHEMA_PATH = WORKLOADS_DIR / "_schema" / "workload.schema.json"
 DEFAULTS_PATH = WORKLOADS_DIR / "_defaults.yaml"
+STATE_FILE = pathlib.Path("tmp/pipeline-state.yaml")
 
 # Planning keys whose referenced documents are digest-bound individually.
 POLICY_KEYS = ("artifact_template", "scoring", "decompose", "review", "revise")
@@ -152,3 +153,43 @@ def select_workload(workload_id: str | None, source_issue: dict | None = None, r
                 return desc
         raise ValueError(f"no workload claims binding {key}")
     raise ValueError("no workload selected: pass --workload or a source issue")
+
+
+def current_workload(state_file=STATE_FILE):
+    """The run's selected workload descriptor (ADR 0166), or None.
+
+    The workload is chosen once at entry and persisted in pipeline
+    state; WORKLOAD_ID overrides for one-shot invocations that have no
+    pipeline state. Resolution is fail-closed: when a workload is
+    requested (by state or env) but cannot be resolved — broken
+    registry, unknown id, or an env/state mismatch — raise SystemExit
+    rather than silently running the unchecked legacy flow. None (the
+    legacy flow) is returned only when no workload was ever requested.
+    """
+    state_id = None
+    if state_file.exists():
+        try:
+            state = yaml.safe_load(state_file.read_text()) or {}
+        except Exception as e:
+            raise SystemExit(
+                f"workload: cannot read pipeline state {state_file}: {e}")
+        if isinstance(state, dict):
+            state_id = state.get("workload_id")
+    env_id = os.environ.get("WORKLOAD_ID") or None
+    if state_id and env_id and state_id != env_id:
+        raise SystemExit(
+            f"workload: WORKLOAD_ID={env_id} contradicts the state-bound "
+            f"{state_id} — the workload is chosen once at entry; unset "
+            f"WORKLOAD_ID or re-init the run")
+    wid = env_id or state_id
+    if not wid:
+        return None
+    try:
+        registry = load_registry()
+    except Exception as e:
+        raise SystemExit(
+            f"workload: bound workload {wid} cannot be loaded: {e}")
+    wl = registry.get(wid)
+    if wl is None:
+        raise SystemExit(f"workload: {wid} is not in the registry")
+    return wl

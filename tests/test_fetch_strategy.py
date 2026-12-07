@@ -877,3 +877,12 @@ class TestWorkloadIntake:
             _fetch_issue("s", "u", "t", "RHAISTRAT-9001")
         fields = gi.call_args.kwargs["fields"]
         assert "project" in fields and "issuetype" in fields
+
+    def test_unresolvable_workload_fails_closed(self, workload_run,
+                                                monkeypatch):
+        """A requested-but-unknown workload stops the fetch — it must
+        not silently run the unchecked legacy flow."""
+        monkeypatch.setenv("WORKLOAD_ID", "no-such-workload")
+        issue = self._make_issue(attachments=[])
+        with pytest.raises(SystemExit, match="not in the registry"):
+            _write_strategy(issue)

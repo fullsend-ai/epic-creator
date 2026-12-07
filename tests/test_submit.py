@@ -1187,3 +1187,13 @@ class TestWorkloadSubmissionResolution:
         with patch("submit._current_workload", return_value=self.WL):
             valid = _load_valid_components()
         assert valid == {"Comp A"}
+
+
+class TestSubmitFailsClosed:
+    def test_unresolvable_workload_rejects(self, tmp_dir, monkeypatch):
+        """A requested-but-unloadable workload stops submission before
+        any Jira write — never falls back to legacy constants."""
+        monkeypatch.setenv("WORKLOAD_ID", "no-such-workload")
+        from submit import _current_workload
+        with pytest.raises(SystemExit):
+            _current_workload()

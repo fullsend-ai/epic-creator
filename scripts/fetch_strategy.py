@@ -17,36 +17,8 @@ from jira_utils import (JiraReadError, require_env, get_issue, verify_jira_auth,
                         search_issues_page, has_existing_epics as _has_existing_epics,
                         adf_to_markdown, download_attachment, safe_error_message)
 import re
-try:
-    from workload import load_registry
-except Exception:  # workload.py or its deps unavailable — legacy flow
-    load_registry = None
+from workload import current_workload as _current_workload
 import yaml
-
-STATE_FILE = "tmp/pipeline-state.yaml"
-
-
-def _current_workload():
-    """The run's selected workload descriptor, or None (legacy flow).
-
-    ADR 0166: the workload is chosen once at entry and persisted in
-    pipeline state; WORKLOAD_ID overrides for one-shot invocations.
-    """
-    if load_registry is None:
-        return None
-    wid = os.environ.get("WORKLOAD_ID")
-    if not wid and os.path.exists(STATE_FILE):
-        try:
-            with open(STATE_FILE) as f:
-                wid = (yaml.safe_load(f) or {}).get("workload_id")
-        except Exception:
-            return None
-    if not wid:
-        return None
-    try:
-        return load_registry().get(wid)
-    except Exception:
-        return None
 
 
 def _repository_mode():
