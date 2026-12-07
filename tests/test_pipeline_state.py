@@ -358,3 +358,54 @@ class TestReReviewAfterUnchangedRevision:
         self._revise(workdir, {"RHAISTRAT-1": FAIL}, revised=False)
         state["phase"] = "RE_REVIEW_CHECK"
         assert self._run_loop(workdir, state, FAIL) == (1, 1)
+
+
+class TestPolicyFileInjection:
+    """ADR 0166: dispatch binds POLICY_FILE from the bound descriptor."""
+
+    def _next_action(self, workdir, state):
+        import pipeline_state as ps
+        ps._save_state(state)
+        (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            ps.cmd_next_action([])
+        return yaml.safe_load(buf.getvalue())
+
+    def test_decompose_wave_carries_policy_file(self, workdir):
+        out = self._next_action(workdir, {"phase": "DECOMPOSE"})
+        assert out["action"] == "launch_wave"
+        assert out["phase"] == "DECOMPOSE"
+        assert ("POLICY_FILE=workloads/policies/rhai/v1/decompose.md"
+                in out["agents"][0]["vars"])
+
+    def test_bound_workload_resolves_its_policy(self, workdir):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        out = self._next_action(workdir, {"phase": "DECOMPOSE",
+                                          "workload_id": "rhai-initiative"})
+        assert ("POLICY_FILE=workloads/policies/rhai/v1/decompose.md"
+                in out["agents"][0]["vars"])
+
+    def test_bound_workload_without_policy_stops_dispatch(self, workdir):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        # A workload id not in the registry must stop dispatch, not
+        # silently launch agents against an unknown policy.
+        with pytest.raises(SystemExit):
+            self._next_action(workdir, {"phase": "DECOMPOSE",
+                                        "workload_id": "no-such-workload"})
+
+    def test_policy_stages_declared_for_all_policy_phases(self):
+        for phase, stage in [("DECOMPOSE", "decompose"),
+                             ("REVIEW_DECOMP", "review"),
+                             ("REVISE_DECOMP", "revise"),
+                             ("RE_REVIEW", "review"),
+                             ("RE_REVISE", "revise")]:
+            assert PHASE_CONFIG[phase]["policy_stage"] == stage
