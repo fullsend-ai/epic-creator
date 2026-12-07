@@ -471,3 +471,30 @@ class TestRetryRebindsSources:
         assert nxt == "DECOMPOSE"
         assert state["source_digests"]["RHAISTRAT-1"] == \
             hashlib.sha256(b"strategy v2 (re-fetched)\n").hexdigest()
+
+
+class TestSkillContract:
+    def test_skill_init_line_forwards_every_init_flag(self):
+        """Every flag pipeline_state.py init accepts must appear in the
+        SKILL.md init command (fullsend review: --workload was parsed
+        in setup but dropped by the init line, so the skill entry point
+        never bound a workload)."""
+        import re
+        import subprocess
+        import sys
+        script = os.path.join(os.path.dirname(__file__), "..",
+                              "scripts", "pipeline_state.py")
+        help_text = subprocess.run(
+            [sys.executable, script, "init", "--help"],
+            capture_output=True, text=True).stdout
+        flags = set(re.findall(r"(--[a-z-]+)", help_text)) - {"--help"}
+        assert flags, "could not read init flags"
+        skill = open(os.path.join(
+            os.path.dirname(__file__), "..",
+            "skills/epic-decompose/SKILL.md")).read()
+        init_cmd = re.search(
+            r"python3 scripts/pipeline_state\.py init[^\n]*", skill)
+        assert init_cmd, "init command not found in SKILL.md"
+        for flag in flags:
+            assert flag in init_cmd.group(0), \
+                f"init supports {flag} but the SKILL.md line drops it"
