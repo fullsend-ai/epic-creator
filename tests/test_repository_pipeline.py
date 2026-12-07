@@ -313,7 +313,11 @@ class TestDecomposeVars:
             in variables
 
     def test_flag_off_passes_legacy_vars_only(self, workdir, capsys):
-        assert self._next_action(workdir, False, capsys) == "ID=RHAISTRAT-9001\n"
+        # Legacy flow: ID plus the legacy workload's policy (the prompts
+        # read $POLICY_FILE unconditionally), and no repository vars.
+        assert self._next_action(workdir, False, capsys) == (
+            "ID=RHAISTRAT-9001\n"
+            "POLICY_FILE=workloads/policies/rhai/v1/decompose.md\n")
 
 
 class TestEpicFrontmatter:
