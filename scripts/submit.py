@@ -871,7 +871,7 @@ def _enforce_review_gate(review_data, workload):
     """
     if not workload:
         return None
-    gate = (workload.get("planning") or {}).get("review_gate") or {}
+    gate = workload.get("_scoring") or {}
     pass_score = gate.get("pass_score")
     score = review_data.get("score")
     if pass_score is not None and (not isinstance(score, int)

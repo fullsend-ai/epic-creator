@@ -1,6 +1,9 @@
+# Code-enforced review thresholds (ADR 0166) — the single source for
+# routing and the submission gate. The rubric that produces the scores
+# lives in review.md; pass_score and zero_fails here are what code reads.
 schema_version: 1
 criteria:
-  HLR Coverage: {points: 2, zero_fails: true}
+  HLR Coverage: {points: 2}
   DAG Coherence: {points: 2}
   Epic Boundaries: {points: 2}
   Type Correctness: {points: 2}
@@ -8,3 +11,4 @@ criteria:
   Acceptance Criteria Quality: {points: 2}
   Completeness: {points: 2}
 pass_score: 10
+zero_fails: true

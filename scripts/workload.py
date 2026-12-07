@@ -119,6 +119,13 @@ def load_registry(workloads_dir=WORKLOADS_DIR):
             pp = data.get("planning", {}).get(pk)
             if pp:
                 data[f"_digest_{pk}"] = _policy_digest(pp)
+        # parse the scoring policy once: code-enforced thresholds
+        # (pass_score, zero_fails) read from here, not duplicated in
+        # the descriptor
+        scoring_path = data.get("planning", {}).get("scoring")
+        if scoring_path:
+            data["_scoring"] = yaml.safe_load(
+                pathlib.Path(scoring_path).read_text()) or {}
         by_id[wid] = data
         bindings[key] = wid
     if not by_id:
