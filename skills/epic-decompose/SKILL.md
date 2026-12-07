@@ -16,7 +16,7 @@ In particular, after you launch a wave's Agent(s), do **not** write narration su
 ## Setup
 
 Parse `$ARGUMENTS` for:
-- `--workload <id>` — workload descriptor from `workloads/` (ADR 0166). Omission keeps today's single-workload flow unchanged (flow guarantee); the legacy workload's rules are captured in its descriptor — same values, same words.
+- `--workload <id>` — workload descriptor from `workloads/` (ADR 0166); forward it to `init`. Omission keeps today's single-workload flow unchanged (flow guarantee); the legacy workload's rules are captured in its descriptor — same values, same words.
 - `--jql "<query>"`, `--limit N`, `--batch-size N` (default 25), `--data-dir "<path>"`
 - `--headless`, `--announce-complete`, `--reprocess`, `--skip-if-has-epics`
 - Remaining arguments: explicit source issue IDs — anything matching the selected workload's `id_pattern`
@@ -26,7 +26,7 @@ Workload is chosen once at entry, validated against `workloads/_schema/workload.
 ### 1. Init
 
 ```bash
-python3 scripts/pipeline_state.py init [--batch-size N] [--headless] [--announce-complete]
+python3 scripts/pipeline_state.py init [--batch-size N] [--headless] [--announce-complete] [--workload <id>]
 ```
 
 When `EPIC_CREATOR_REPOSITORY_MODE=true` (ADR-0176), init also loads the

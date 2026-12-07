@@ -5,6 +5,7 @@ Phase tracking, config, and transition logic for epic-decompose.
 
 Usage:
     python3 scripts/pipeline_state.py init [--batch-size N] [--headless]
+                                               [--workload <id>]
     python3 scripts/pipeline_state.py get-phase
     python3 scripts/pipeline_state.py set-phase <PHASE>
     python3 scripts/pipeline_state.py get-phase-config
@@ -105,6 +106,7 @@ PHASE_CONFIG = {
         "prompt": "skills/epic-decompose/prompts/decompose-agent.md",
         "ids_file": "tmp/pipeline-active-ids.txt",
         "poll_phase": "decompose",
+        "policy_stage": "decompose",
         "vars": {"ID": "{ID}"},
         "repository_vars": REPOSITORY_VARS,
     },
@@ -113,6 +115,7 @@ PHASE_CONFIG = {
         "prompt": "skills/epic-decompose/prompts/review-agent.md",
         "ids_file": "tmp/pipeline-active-ids.txt",
         "poll_phase": "review_decomp",
+        "policy_stage": "review",
         "vars": {"ID": "{ID}"},
         "repository_vars": REPOSITORY_VARS,
     },
@@ -121,6 +124,7 @@ PHASE_CONFIG = {
         "prompt": "skills/epic-decompose/prompts/revise-agent.md",
         "ids_file": "tmp/pipeline-revise-ids.txt",
         "poll_phase": "revise_decomp",
+        "policy_stage": "revise",
         "vars": {"ID": "{ID}"},
         "repository_vars": REPOSITORY_VARS,
     },
@@ -130,6 +134,7 @@ PHASE_CONFIG = {
         "prompt": "skills/epic-decompose/prompts/review-agent.md",
         "ids_file": "tmp/pipeline-revise-ids.txt",
         "poll_phase": "review_decomp",
+        "policy_stage": "review",
         "vars": {"ID": "{ID}"},
         "repository_vars": REPOSITORY_VARS,
     },
@@ -139,6 +144,7 @@ PHASE_CONFIG = {
         "prompt": "skills/epic-decompose/prompts/revise-agent.md",
         "ids_file": "tmp/pipeline-revise-ids.txt",
         "poll_phase": "revise_decomp",
+        "policy_stage": "revise",
         "vars": {"ID": "{ID}"},
         "repository_vars": REPOSITORY_VARS,
     },
@@ -412,6 +418,31 @@ def _check_binding(state):
                   file=sys.stderr)
             return False
     return True
+
+
+def _policy_file_for(state, stage):
+    """Resolve a stage's policy document from the bound workload (ADR 0166).
+
+    The decompose/review/revise prompts are shells: they read $POLICY_FILE,
+    which dispatch binds here from the descriptor's planning.<stage>. A run
+    without a bound workload gets the legacy workload's policies — same
+    files, same words. A bound workload that cannot be resolved stops
+    dispatch rather than launching an agent against an unknown policy.
+    """
+    wid = state.get("workload_id")
+    if not wid:
+        return f"workloads/policies/rhai/v1/{stage}.md"
+    try:
+        from workload import load_registry
+        wl = load_registry().get(wid)
+    except Exception as e:
+        raise SystemExit(f"dispatch: bound workload {wid} cannot be loaded: {e}")
+    if wl is None:
+        raise SystemExit(f"dispatch: bound workload {wid} is not in the registry")
+    path = (wl.get("planning") or {}).get(stage)
+    if not path:
+        raise SystemExit(f"dispatch: workload {wid} has no planning.{stage} policy")
+    return path
 
 
 def _record_source_digests(state):
@@ -893,6 +924,9 @@ def cmd_next_action(args):
                 agent_vars = dict(config.get("vars", {}))
                 if state.get("repository_mode"):
                     agent_vars.update(config.get("repository_vars", {}))
+                if config.get("policy_stage"):
+                    agent_vars["POLICY_FILE"] = _policy_file_for(
+                        state, config["policy_stage"])
                 for k, v in agent_vars.items():
                     var_lines.append(
                         f"{k}={v.replace('{ID}', strat_id)}")
