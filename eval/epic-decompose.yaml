@@ -304,8 +304,32 @@ judges:
       (decompose-agent.md, Step 6) and any score arithmetic — those are semantic and
       belong to dag_valid. This judge asserts exactly what artifact_utils.SCHEMAS
       enforces, i.e. what submit.py will accept.
+
+      Key sets are derived, not copied: the allowed top-level keys of the epic,
+      summary and review frontmatter, the ai_signals / investigation_signals
+      fields (with their enums) and the gate_failure_impact fields are read at
+      judge runtime from SCHEMAS in $EPIC_CREATOR_DIR/scripts/artifact_utils.py,
+      the revision under test. A hand-copied EPIC_TOP drifted when
+      repository_key / repository_resolution were added to the schema and failed
+      every case (issue #101). EPIC_CREATOR_DIR must point at the epic-creator
+      checkout; when it is unset the judge fails with a message naming it.
     check: |
-      import re, yaml
+      import importlib.util, os, re, yaml
+
+      # Derive the contract from the schema of the revision under test (#101).
+      root = os.environ.get("EPIC_CREATOR_DIR", "").strip()
+      if not root:
+          return (False, "EPIC_CREATOR_DIR is not set: artifact_contract reads"
+                  " SCHEMAS from $EPIC_CREATOR_DIR/scripts/artifact_utils.py")
+      au_path = os.path.join(root, "scripts", "artifact_utils.py")
+      if not os.path.isfile(au_path):
+          return (False, "EPIC_CREATOR_DIR=%r has no scripts/artifact_utils.py"
+                  % root)
+      au_spec = importlib.util.spec_from_file_location(
+          "epic_creator_artifact_utils", au_path)
+      au = importlib.util.module_from_spec(au_spec)
+      au_spec.loader.exec_module(au)
+      SCHEMAS = au.SCHEMAS
 
       def fm(t):
           if not isinstance(t, str):
@@ -332,23 +356,17 @@ judges:
       if not strat:
           return (False, "annotations.yaml missing strat_id")
 
-      EPIC_TOP = {"epic_id", "title", "parent_strat", "component", "team",
-                  "type", "implementation_type", "priority", "dependencies",
-                  "ai_signals", "investigation_signals", "ai_implementability",
-                  "ai_implementability_score", "jira_key", "branch",
-                  "gated_by", "gate_failure_impact", "needs_component"}
-      AI_F = ["change_specificity", "pattern_precedent", "adapter_pattern",
-              "existing_foundation", "open_questions", "external_dependency",
-              "human_process_gates", "repo_access", "architecture_claims"]
-      INV_F = {"question_specificity": [-1, 0, 1],
-               "source_accessibility": [0, 1],
-               "local_runnability": [0, 1],
-               "cluster_hardware_dependence": [-2, -1, 0],
-               "human_judgment_required": [-2, -1, 0]}
-      SUM_TOP = {"parent_strat", "epic_count", "critical_path_length",
-                 "decompose_complete", "revised", "triage", "triage_rationale"}
-      REV_TOP = {"strat_id", "score", "pass", "recommendation", "issues",
-                 "error"}
+      EPIC_S = SCHEMAS["epic-task"]
+      EPIC_TOP = set(EPIC_S)
+      EPIC_REQ_STR = [k for k, v in EPIC_S.items()
+                      if v.get("required") and v.get("type") == "string"]
+      AI_F = list(EPIC_S["ai_signals"]["fields"])
+      # field -> allowed values (None: the schema sets no enum)
+      INV_F = {k: v.get("enum")
+               for k, v in EPIC_S["investigation_signals"]["fields"].items()}
+      GFI_F = set(EPIC_S["gate_failure_impact"]["fields"])
+      SUM_TOP = set(SCHEMAS["decomp-summary"])
+      REV_TOP = set(SCHEMAS["decomp-review"])
       # A2: (reported name, accepted heading substrings)
       SECTIONS = [("description", ("description",)),
                   ("scope", ("scope",)),
@@ -468,8 +486,7 @@ judges:
           for k in sorted(set(e) - EPIC_TOP):
               probs.append("%s: unknown frontmatter key '%s'"
                            " (submit.py drops the epic)" % (name, k))
-          for k in ("epic_id", "title", "parent_strat", "component", "team",
-                    "type", "priority"):
+          for k in EPIC_REQ_STR:
               v = e.get(k)
               if not isinstance(v, str) or not v.strip():
                   probs.append("%s: missing/blank required '%s'" % (name, k))
@@ -551,7 +568,7 @@ judges:
                       if not isint(v):
                           probs.append("%s: investigation_signals.%s is %r,"
                                        " expected int" % (name, k, v))
-                      elif v not in allowed:
+                      elif allowed is not None and v not in allowed:
                           probs.append("%s: investigation_signals.%s=%s not in %s"
                                        % (name, k, v, allowed))
           cls = e.get("ai_implementability")
@@ -567,7 +584,7 @@ judges:
                   probs.append("%s: gate_failure_impact is %s, expected dict"
                                % (name, type(gfi).__name__))
               else:
-                  for k in sorted(set(gfi) - {"action", "fallback_approach"}):
+                  for k in sorted(set(gfi) - GFI_F):
                       probs.append("%s: unknown gate_failure_impact field '%s'"
                                    % (name, k))
                   act = gfi.get("action")
@@ -654,9 +671,13 @@ judges:
          (decompose-agent.md, Step 6); investigation_signals must respect the schema
          enums (artifact_utils.py). An out-of-domain value silently
          shifts the sum and the High/Medium/Low routing.
-      4. Robustness. Sums only the nine SIGNAL_FIELDS compute_ai_scores.py uses
-         instead of every key, and coerces non-int values instead of
-         raising TypeError; fm() returns {} unless the parse yields a dict.
+      4. Robustness. Sums only the schema's ai_signals fields (the nine
+         SIGNAL_FIELDS compute_ai_scores.py uses) instead of every key, and
+         coerces non-int values instead of raising TypeError; fm() returns {}
+         unless the parse yields a dict. The ai_signals fields and the
+         investigation_signals enums are read at runtime from SCHEMAS in
+         $EPIC_CREATOR_DIR/scripts/artifact_utils.py (issue #101), like
+         artifact_contract; the judge fails naming EPIC_CREATOR_DIR when unset.
       5. critical_path_length re-derived as the longest dependency chain in
          nodes and compared with the summary value the reviewer's size heuristic
          consumes (review-agent.md; written at decompose-agent.md).
@@ -695,7 +716,7 @@ judges:
       Returns False when the case produced no epic files, preserving the
       previous judge's contract.
     check: |
-      import re, yaml
+      import importlib.util, os, re, yaml
 
       def fm(t):
           if not isinstance(t, str):
@@ -716,14 +737,25 @@ judges:
           m = re.search(r'((?:BRANCH-[A-Z]-)?E\d{3})$', str(eid))
           return m.group(1) if m else str(eid)
 
-      AI_FIELDS = ["change_specificity", "pattern_precedent", "adapter_pattern",
-                   "existing_foundation", "open_questions", "external_dependency",
-                   "human_process_gates", "repo_access", "architecture_claims"]
-      INV_DOMAIN = {"question_specificity": (-1, 0, 1),
-                    "source_accessibility": (0, 1),
-                    "local_runnability": (0, 1),
-                    "cluster_hardware_dependence": (-2, -1, 0),
-                    "human_judgment_required": (-2, -1, 0)}
+      # Signal fields and enums come from the schema of the revision under
+      # test, not a hand copy (#101).
+      root = os.environ.get("EPIC_CREATOR_DIR", "").strip()
+      if not root:
+          return (False, "EPIC_CREATOR_DIR is not set: dag_valid reads"
+                  " SCHEMAS from $EPIC_CREATOR_DIR/scripts/artifact_utils.py")
+      au_path = os.path.join(root, "scripts", "artifact_utils.py")
+      if not os.path.isfile(au_path):
+          return (False, "EPIC_CREATOR_DIR=%r has no scripts/artifact_utils.py"
+                  % root)
+      au_spec = importlib.util.spec_from_file_location(
+          "epic_creator_artifact_utils", au_path)
+      au = importlib.util.module_from_spec(au_spec)
+      au_spec.loader.exec_module(au)
+      EPIC_S = au.SCHEMAS["epic-task"]
+      AI_FIELDS = list(EPIC_S["ai_signals"]["fields"])
+      # field -> allowed values (None: the schema sets no enum)
+      INV_DOMAIN = {k: (tuple(v["enum"]) if v.get("enum") is not None else None)
+                    for k, v in EPIC_S["investigation_signals"]["fields"].items()}
 
       def classify_inv(sig):
           s = {}
@@ -790,9 +822,11 @@ judges:
                   v = inv.get(f)
                   if v is None:
                       continue
-                  if ival(v) is None or ival(v) not in INV_DOMAIN[f]:
+                  dom = INV_DOMAIN[f]
+                  if ival(v) is None or (dom is not None and ival(v) not in dom):
                       probs.append("%s investigation_signals.%s=%r outside %s"
-                                   % (eid, f, v, list(INV_DOMAIN[f])))
+                                   % (eid, f, v,
+                                      "ints" if dom is None else list(dom)))
               total, want = classify_inv(inv)
               block = "investigation_signals"
           elif typ != "Investigation" and isinstance(sig, dict):

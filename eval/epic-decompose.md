@@ -161,6 +161,15 @@ block; triage ⇒ single epic; DAG has no cycles/dangling deps; `gated_by` ∈ d
 with complete `gate_failure_impact`; `ai_implementability` matches signal-sum thresholds
 (≥3 High / ≥0 Medium / <0 Low).
 
+`artifact_contract` and `dag_valid` hold no copy of the frontmatter contract: their
+allowed keys, signal fields and signal enums are read at judge runtime from `SCHEMAS`
+in `$EPIC_CREATOR_DIR/scripts/artifact_utils.py`, the revision under test. Judges
+therefore need `EPIC_CREATOR_DIR` set to the epic-creator checkout (the eval workflow's
+`Run evaluation` step sets it); unset, both judges fail with a message naming it. When
+scoring an already-collected run locally, export it first
+(`EPIC_CREATOR_DIR="$PWD" <score command>` from the repo root);
+`eval/scripts/try_judge.py` defaults it to the repo it lives in.
+
 **LLM judgment:** HLR coverage (every P0/P1 mapped, priority inheritance), epic boundary
 quality (component/team splits, no scope duplication, no code+docs mixing), DAG edge
 justification (docs-authoring last, repo-onboarding before konflux-onboarding,
