@@ -54,11 +54,6 @@ planning:
   review: workloads/policies/rhai/v1/review.md
   revise: workloads/policies/rhai/v1/revise.md
   components: {project: BAR, file: f.txt}
-  review_gate:
-    criteria: [X]
-    points_per_criterion: 2
-    pass_score: 2
-    zero_fails: false
 """
 
 
@@ -176,11 +171,6 @@ planning:
   review: workloads/policies/rhai/v1/review.md
   revise: workloads/policies/rhai/v1/revise.md
   components: {project: TARGET, file: f.txt}
-  review_gate:
-    criteria: [X]
-    points_per_criterion: 2
-    pass_score: 2
-    zero_fails: false
 """
 
 

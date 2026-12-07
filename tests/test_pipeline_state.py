@@ -422,8 +422,11 @@ class TestRoutingGate:
         strict = (workdir / "workloads/rhai-initiative.yaml").read_text()
         strict = strict.replace("id: rhai-initiative", "id: strict-workload")
         strict = strict.replace("issue_type: Initiative", "issue_type: Strict")
-        strict = strict.replace("pass_score: 10", "pass_score: 12")
         (workdir / "workloads/strict-workload.yaml").write_text(strict)
+        # thresholds live in the scoring policy, not the descriptor
+        scoring = (workdir / "workloads/policies/rhai/v1/scoring.yaml").read_text()
+        scoring = scoring.replace("pass_score: 10", "pass_score: 12")
+        (workdir / "workloads/policies/rhai/v1/scoring.yaml").write_text(scoring)
 
     def test_legacy_routing_threshold_is_ten(self, workdir):
         _setup(workdir, {"RHAISTRAT-1": CLEAN})  # score 14 > 10

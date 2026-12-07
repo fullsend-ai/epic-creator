@@ -16,8 +16,3 @@ planning:
   review: workloads/policies/rhai/v1/review.md
   revise: workloads/policies/rhai/v1/revise.md
   components: {project: RHAI, file: .context/rhai-components.txt}
-  review_gate:
-    criteria: [HLR Coverage, DAG Coherence, Epic Boundaries, Type Correctness, AI Implementability Scoring, Acceptance Criteria Quality, Completeness]
-    points_per_criterion: 2
-    pass_score: 10
-    zero_fails: true

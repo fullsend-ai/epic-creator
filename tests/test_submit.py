@@ -1064,9 +1064,7 @@ class TestEnforceReviewGate:
 
     def _wl(self, pass_score=10):
         return {"id": "rhai-initiative",
-                "planning": {"review_gate": {
-                    "criteria": ["HLR Coverage"], "points_per_criterion": 2,
-                    "pass_score": pass_score, "zero_fails": True}}}
+                "_scoring": {"pass_score": pass_score, "zero_fails": True}}
 
     def test_no_workload_keeps_legacy_behavior(self):
         assert _enforce_review_gate(
@@ -1102,7 +1100,7 @@ class TestEnforceReviewGate:
         assert problem
 
     def test_workload_without_gate_config_passes(self):
-        wl = {"id": "bare", "planning": {}}
+        wl = {"id": "bare"}
         assert _enforce_review_gate(
             {"score": 1, "pass": True, "recommendation": "accept"},
             wl) is None

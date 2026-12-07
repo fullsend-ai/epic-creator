@@ -469,8 +469,7 @@ def _gate_pass_score(state):
     wl = load_registry().get(wid)
     if wl is None:
         raise SystemExit(f"routing: bound workload {wid} is not in the registry")
-    return (wl.get("planning") or {}).get("review_gate", {}).get(
-        "pass_score", 10)
+    return (wl.get("_scoring") or {}).get("pass_score", 10)
 
 
 def advance(state, dry_run=False):
