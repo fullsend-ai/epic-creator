@@ -18,15 +18,19 @@ Make Epic Creator's workload rules **data, not code**: one descriptor per worklo
 
 ## Shared vocabulary (post-review fix)
 
-Keys where the concept already exists in `rfe-creator` / `strat-creator` (`types/<name>/type.yaml`, `types/_schema/type.schema.json`) adopt their names:
+Keys where the concept already exists in `rfe-creator` / `strat-creator`
+(`types/<name>/type.yaml`, `types/_schema/type.schema.json`) keep their
+Epic-Creator names; the schema's field descriptions record the shared
+counterpart informatively, so the two stations can be reconciled by
+renaming later without a behavioral change:
 
-- `source.{project, issue_type, id_pattern}` → `inputs[].jira.{project, issue_type, key_prefixes}`
-- `handoff_type` → `from_type`
-- `ready_labels` → `gate.labels_all`
-- `attachment_template` / `description_fallback` → `body_source.{attachment, fallback}`
-- `skip_policy: processed-label` + `processed_label` → `skip_if.labels_any` / `label_on_input`
-- `submission.parent` + `dependency_link_type` → `relation`
-- `submission.labels.*` → `conventions.labels.*`
+- `source.{project, issue_type, id_pattern}` ~ `inputs[].jira.{project, issue_type, key_prefixes}`
+- `handoff_type` ~ `from_type`
+- `ready_labels` ~ `gate.labels_all`
+- `attachment_template` / `description_fallback` ~ `body_source.{attachment, fallback}`
+- `skip_policy: processed-label` + `processed_label` ~ `skip_if.labels_any` / `label_on_input`
+- `submission.parent` + `dependency_link_type` ~ `relation`
+- `submission.labels.*` ~ `conventions.labels.*`
 
 `skip_policy: child-epics` and the `planning` block stay Epic-Creator-specific.
 

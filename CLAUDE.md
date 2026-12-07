@@ -124,10 +124,43 @@ JIRA_TOKEN=your-api-token
 
 ## Jira Field Mappings
 
-### RHAISTRAT Project
-- **Project**: `RHAISTRAT`
-- **Issue Type**: `Feature`
-- **Labels applied by this pipeline**: `decomp-ready`
+Accepted source issue types are per workload (ADR 0166): see the
+descriptors in `workloads/` — today `rhaistrat-strategy` (RHAISTRAT
+`Feature`) and `rhai-initiative` (RHAISTRAT `Initiative`).
+
+- **Projects read**: `RHAISTRAT` (per workload `source.project`)
+- **Project written**: `RHAI` Epics (per workload `submission.*`)
+- **Labels applied by this pipeline**: the workload's
+  `source.processed_label` (`epic-creator-auto-decomposed` by default)
+  on processed strategies, and `submission.labels.*`
+  (`epic-creator-*`) on generated epics
+
+## Workload Descriptors (ADR 0166)
+
+The pipeline's workload rules are data, not code. A run selects one
+workload at entry — `python3 scripts/pipeline_state.py init --workload
+<ID>` (omission keeps the legacy single-workload flow, same behavior),
+or the `WORKLOAD_ID` env var for one-shot invocations — and every
+stage resolves from it: intake door checks (`id_pattern`, project,
+issue type, approval labels, `description_fallback`), planning
+policies (`POLICY_FILE` bound from `planning.<stage>` into the agent
+vars), the review gate (`planning.review_gate`), and submission
+(destination, labels, link type, processed label).
+
+The registry is the `workloads/` folder, loaded whole and validated
+against `workloads/_schema/workload.schema.json` (duplicate IDs and
+duplicate `(project, issue_type)` bindings are rejected). Station
+conventions — the `Epic` issue type, `Blocks` links, the
+`epic-creator-*` label vocabulary, the processed marker, and the
+upstream approval labels — default from `workloads/_defaults.yaml`
+(template values; `{name}` refers to the descriptor's own field, so
+`id_pattern` derives from `project`). What a workload genuinely
+chooses stays explicit in its descriptor. The workload version,
+descriptor digest, every policy digest, and the fetched sources are
+bound into pipeline state and re-checked at each stage boundary: a
+changed input refuses resume and submission (re-fetch and re-plan).
+Resolution is fail-closed — a workload that is requested but cannot
+be loaded stops the run rather than silently running unchecked.
 
 ## Pipeline Execution Constraint
 
