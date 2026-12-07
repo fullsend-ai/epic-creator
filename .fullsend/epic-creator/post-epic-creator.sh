@@ -20,15 +20,98 @@ SUMMARY=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("
 echo "Result: action=${ACTION} pipeline=${PIPELINE}"
 echo "Summary: ${SUMMARY}"
 
-if [[ -d "${REPO_DIR}/tmp" ]]; then
-  rm -rf "${TARGET_REPO_DIR}/tmp"
-  cp -R -p "${REPO_DIR}/tmp" "${TARGET_REPO_DIR}/"
+# Publication boundary for the run report. The sandbox has exited, so no
+# background agent can still write artifacts. Regenerate the report from the
+# extracted artifacts and verify it, so a late write after the pipeline
+# reached DONE cannot leave a report that contradicts them. This runs against
+# the extracted REPO_DIR BEFORE anything is copied into the target: if the
+# publisher fails (or cannot even start) the hook exits nonzero here and the
+# target keeps its previous tmp/ and artifacts/ untouched, so a stale report
+# is never left behind. The publisher only reads the agent-writable checkout
+# as data; it is never run from it.
+if [[ "${ACTION}" == "completed" ]]; then
+  PUBLISHER="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/publish-run-report.py"
+  if [[ ! -f "${PUBLISHER}" ]]; then
+    echo "ERROR: run report publisher not found at ${PUBLISHER}" >&2
+    exit 1
+  fi
+  python3 -I "${PUBLISHER}" "${REPO_DIR}"
 fi
 
-if [[ -d "${REPO_DIR}/artifacts" ]]; then
-  rm -rf "${TARGET_REPO_DIR}/artifacts"
-  cp -R -p "${REPO_DIR}/artifacts" "${TARGET_REPO_DIR}/"
-fi
+# Stage the complete tree next to the target (same filesystem), then swap each
+# directory in with a rename. A copy that fails midway aborts here with the
+# live tmp/ and artifacts/ untouched, so a report is never visible beside a
+# missing or partial summary or review. If a rename fails, or the hook is
+# interrupted (TERM/INT/HUP), the swaps already made are rolled back.
+STAGE="$(mktemp -d "${TARGET_REPO_DIR%/}/.epic-creator-stage.XXXXXX")"
+# The staging directory also holds the only surviving copy of the previous
+# tmp/ and artifacts/ once they are moved aside. KEEP_STAGE is 1 for the whole
+# swap phase and is cleared only after every swap succeeded or a rollback
+# finished cleanly, so any other exit (a signal that bypasses rollback, a
+# failed rollback) keeps the stage for manual recovery.
+KEEP_STAGE=0
+cleanup_stage() {
+  if [[ "${KEEP_STAGE}" == "1" ]]; then
+    echo "ERROR: rollback failed or never completed; previous tmp/artifacts may be in ${STAGE}/old. Staging directory kept for manual recovery." >&2
+    return 0
+  fi
+  rm -rf -- "${STAGE}"
+}
+trap cleanup_stage EXIT
+mkdir "${STAGE}/new" "${STAGE}/old"
+
+NAMES=()
+for name in tmp artifacts; do
+  if [[ -d "${REPO_DIR}/${name}" ]]; then
+    cp -R -p "${REPO_DIR}/${name}" "${STAGE}/new/${name}"
+    NAMES+=("${name}")
+  fi
+done
+
+SWAPPED=()
+# Restore each tree from the filesystem state, so it is correct wherever the
+# swap was interrupted: a backup in old/ goes back; with no backup, an
+# installed new tree (gone from new/) is removed; a target still untouched is
+# left alone. Signals are ignored meanwhile so recovery is not itself cut
+# short. KEEP_STAGE is cleared only if every step succeeded.
+rollback() {
+  trap '' TERM INT HUP
+  local n ok=1
+  for n in ${SWAPPED[@]+"${SWAPPED[@]}"}; do
+    if [[ -e "${STAGE}/old/${n}" || -L "${STAGE}/old/${n}" ]]; then
+      # If the installed tree cannot be removed, mv would move the backup
+      # inside it (n/n), mixing both trees and taking the backup out of
+      # STAGE/old. Leave the backup there for manual recovery instead.
+      if rm -rf -- "${TARGET_REPO_DIR}/${n}"; then
+        mv -- "${STAGE}/old/${n}" "${TARGET_REPO_DIR}/${n}" || ok=0
+      else
+        ok=0
+      fi
+    elif [[ ! -e "${STAGE}/new/${n}" && ! -L "${STAGE}/new/${n}" ]]; then
+      rm -rf -- "${TARGET_REPO_DIR}/${n}" || ok=0
+    fi
+  done
+  if [[ "${ok}" == "1" ]]; then
+    KEEP_STAGE=0
+  fi
+}
+on_signal() {
+  rollback
+  exit "$1"
+}
+KEEP_STAGE=1
+trap 'on_signal 143' TERM
+trap 'on_signal 130' INT
+trap 'on_signal 129' HUP
+for name in ${NAMES[@]+"${NAMES[@]}"}; do
+  SWAPPED+=("${name}")
+  if [[ -e "${TARGET_REPO_DIR}/${name}" || -L "${TARGET_REPO_DIR}/${name}" ]]; then
+    mv -- "${TARGET_REPO_DIR}/${name}" "${STAGE}/old/${name}" || { rollback; exit 1; }
+  fi
+  mv -- "${STAGE}/new/${name}" "${TARGET_REPO_DIR}/${name}" || { rollback; exit 1; }
+done
+trap - TERM INT HUP
+KEEP_STAGE=0
 
 case "${ACTION}" in
   completed|skipped) exit 0 ;;
