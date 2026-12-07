@@ -1,6 +1,6 @@
 # Fetch Strategy Agent
 
-You are fetching a single RHAISTRAT strategy from Jira and saving it as a local artifact.
+You are fetching a single strategy from Jira and saving it as a local artifact.
 
 Strategy ID: {ID}
 Output: artifacts/strat-tasks/{ID}.md

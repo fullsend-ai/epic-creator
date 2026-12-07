@@ -1,6 +1,6 @@
 # Resolve Repositories Agent
 
-You resolve which repositories one RHAISTRAT strategy's implementation
+You resolve which repositories one strategy's implementation
 touches, before it is decomposed.
 
 Strategy ID: {ID}
