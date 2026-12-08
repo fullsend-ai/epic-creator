@@ -1190,14 +1190,6 @@ class TestZeroStrategyRun:
                         ignore=shutil.ignore_patterns("__pycache__"))
         return _pipeline(workdir, "init")
 
-    def _set_report_phase(self, workdir):
-        # set-phase accepts only BATCH_START (issue #85), so jumping to
-        # REPORT is simulated by editing the state file directly.
-        path = workdir / "tmp/pipeline-state.yaml"
-        state = yaml.safe_load(path.read_text())
-        state["phase"] = "REPORT"
-        path.write_text(yaml.dump(state))
-
     def test_init_discards_stale_empty_ids_file(self, pipeline_dir):
         """A stale empty ids file must not satisfy REPORT before discovery."""
         ids = pipeline_dir / "tmp/pipeline-all-ids.txt"
@@ -1205,25 +1197,49 @@ class TestZeroStrategyRun:
         result = self._init(pipeline_dir)
         assert result.returncode == 0, result.stderr
         assert not ids.exists()
-        self._set_report_phase(pipeline_dir)
-        result = _pipeline(pipeline_dir, "run-phase")
-        assert result.returncode != 0
-        assert "No IDs to report on" in result.stderr
+        result = _pipeline(pipeline_dir, "set-phase", "REPORT")
+        assert result.returncode == 1
+        assert "zero-strategy" in result.stderr
+        assert _pipeline(pipeline_dir, "get-phase").stdout.strip() == "INIT"
         assert not (pipeline_dir / "artifacts/decompose-runs").exists() or \
             not list((pipeline_dir / "artifacts/decompose-runs").glob("*"))
 
-    def test_empty_ids_file_written_after_init_is_accepted(
-            self, pipeline_dir):
+    def test_set_phase_report_rejects_non_empty_ids_file(self, pipeline_dir):
+        assert self._init(pipeline_dir).returncode == 0
+        (pipeline_dir / "tmp/pipeline-all-ids.txt").write_text(f"{SID}\n")
+        result = _pipeline(pipeline_dir, "set-phase", "REPORT")
+        assert result.returncode == 1
+        assert _pipeline(pipeline_dir, "get-phase").stdout.strip() == "INIT"
+
+    def test_set_phase_report_rejected_after_init_phase(self, pipeline_dir):
+        """Only the zero-strategy shortcut straight after init is allowed."""
+        (pipeline_dir / "tmp/pipeline-all-ids.txt").write_text("")
+        # pipeline_dir starts in REPORT, not INIT.
+        result = _pipeline(pipeline_dir, "set-phase", "REPORT")
+        assert result.returncode == 1
+        assert "straight after init" in result.stderr
+
+    def test_zero_strategy_cli_sequence_reaches_done(self, pipeline_dir):
+        """init, empty discovery, set-phase REPORT, run-phase, next-action."""
         result = self._init(pipeline_dir)
         assert result.returncode == 0, result.stderr
         (pipeline_dir / "tmp/pipeline-all-ids.txt").write_text("")
-        self._set_report_phase(pipeline_dir)
+        result = _pipeline(pipeline_dir, "set-phase", "REPORT")
+        assert result.returncode == 0, result.stderr
+        result = _pipeline(pipeline_dir, "next-action")
+        assert result.returncode == 0, result.stderr
+        assert yaml.safe_load(result.stdout)["action"] == "run_script"
         result = _pipeline(pipeline_dir, "run-phase")
         assert result.returncode == 0, result.stderr
         report = list(
             (pipeline_dir / "artifacts/decompose-runs").glob("*.yaml"))
         assert len(report) == 1
         assert yaml.safe_load(report[0].read_text())["total"] == 0
+        result = _pipeline(pipeline_dir, "next-action")
+        assert result.returncode == 0, result.stderr
+        assert _pipeline(pipeline_dir, "get-phase").stdout.strip() == "DONE"
+        result = _pipeline(pipeline_dir, "next-action")
+        assert yaml.safe_load(result.stdout)["action"] == "done"
 
     def test_post_script_publishes_empty_report(self, pipeline_dir, tmp_path):
         (pipeline_dir / "tmp/pipeline-all-ids.txt").write_text("")

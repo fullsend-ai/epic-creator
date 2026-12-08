@@ -58,6 +58,8 @@ Then run the Dispatch Loop as usual: it returns `run_script` for `REPORT`,
 which writes a run report with `total: 0` and `results: []`, and then `done`.
 Never set the phase to `DONE` yourself and never write the report by hand.
 This path is only for a successful fetch; a failed fetch still stops the run.
+`set-phase REPORT` is guarded: it succeeds only straight after `init`, and only
+when `tmp/pipeline-all-ids.txt` exists and is empty.
 
 **Explicit mode**:
 
@@ -100,7 +102,7 @@ python3 scripts/pipeline_state.py set-phase BATCH_START
 
 - Stop each wave's agents with `TaskStop` as soon as `wait-for-wave` exits 0 (see below). Keep the task ID each Agent launch returns.
 - **Never end the session while a background Agent is still running, on any exit path**: a `wait-for-wave` error, a `next-action` or `run-phase` failure, any other stop-and-report path, and Teardown after `DONE`. Before you stop, `TaskStop` every background Agent you launched that is still running. Stopping an agent that already finished is harmless; ignore that result.
-- Never get past a failed step with `set-phase`, `set` or `advance`. `set-phase` accepts only `BATCH_START`, and `set` refuses the `phase` key.
+- Never get past a failed step with `set-phase`, `set` or `advance`. `set-phase` accepts only `BATCH_START` (and the guarded zero-strategy `REPORT` above), and `set` refuses the `phase` key.
 
 Before `DONE`, the pipeline compares the artifacts with the hashes it recorded when each phase was consumed and checks that no epic with a signal block has a null AI implementability score. On any mismatch `next-action` exits 1 with `late writer detected`. That means a `TaskStop` was missed. Report it and stop; do not restore, re-run or skip anything. After the check passes, the artifact directories are sealed read-only.
 

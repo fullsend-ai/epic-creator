@@ -565,7 +565,8 @@ class TestPhaseSkipBlocked:
 
     @pytest.mark.parametrize("args", [["DONE"], ["REPORT"], ["FETCH"], [],
                                       ["BATCH_START", "DONE"]])
-    def test_set_phase_rejects_anything_but_batch_start(self, state_file, args):
+    def test_set_phase_rejects_anything_but_guarded_jumps(
+            self, state_file, args):
         with pytest.raises(SystemExit) as exc:
             pipeline_state.cmd_set_phase(args)
         assert exc.value.code == 1
@@ -574,6 +575,13 @@ class TestPhaseSkipBlocked:
     def test_set_phase_batch_start_works(self, state_file):
         pipeline_state.cmd_set_phase(["BATCH_START"])
         assert yaml.safe_load(state_file.read_text())["phase"] == "BATCH_START"
+
+    def test_set_phase_report_works_for_zero_strategy_run(self, workdir):
+        pipeline_state._save_state({"phase": "INIT", "batch": 0})
+        (workdir / "tmp/pipeline-all-ids.txt").write_text("")
+        pipeline_state.cmd_set_phase(["REPORT"])
+        state = yaml.safe_load((workdir / pipeline_state.STATE_FILE).read_text())
+        assert state["phase"] == "REPORT"
 
     def test_set_refuses_phase_key(self, state_file, capsys):
         with pytest.raises(SystemExit) as exc:

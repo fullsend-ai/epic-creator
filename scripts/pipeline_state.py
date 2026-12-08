@@ -7,6 +7,7 @@ Usage:
     python3 scripts/pipeline_state.py init [--batch-size N] [--headless]
     python3 scripts/pipeline_state.py get-phase
     python3 scripts/pipeline_state.py set-phase BATCH_START
+    python3 scripts/pipeline_state.py set-phase REPORT   # zero-strategy runs only
     python3 scripts/pipeline_state.py get-phase-config
     python3 scripts/pipeline_state.py run-phase
     python3 scripts/pipeline_state.py advance [--dry-run]
@@ -823,16 +824,31 @@ def cmd_get_phase(args):
 
 
 def cmd_set_phase(args):
-    # Only starting the pipeline is a valid jump. Every other phase is
-    # reached through next-action, so no phase (REPORT and the checks before
-    # DONE included) can be skipped.
-    if args != ["BATCH_START"]:
-        print("Usage: set-phase BATCH_START\n"
-              "set-phase only starts the pipeline. Every other phase is"
+    # Two jumps are valid. BATCH_START starts the pipeline. REPORT is the
+    # zero-strategy shortcut: only straight after init, and only when
+    # discovery wrote an empty IDs file this run (init deletes stale ones).
+    # Every other phase is reached through next-action, so no phase (REPORT
+    # and the checks before DONE included) can be skipped.
+    if args == ["BATCH_START"]:
+        state = _load_state()
+    elif args == ["REPORT"]:
+        state = _load_state()
+        ids_file = "tmp/pipeline-all-ids.txt"
+        if state.get("phase") != "INIT":
+            print("set-phase REPORT is only valid straight after init, not"
+                  f" from phase {state.get('phase')}.", file=sys.stderr)
+            sys.exit(1)
+        if not os.path.exists(ids_file) or _read_ids(ids_file):
+            print("set-phase REPORT is only valid for a zero-strategy run:"
+                  f" {ids_file} must exist and be empty.", file=sys.stderr)
+            sys.exit(1)
+    else:
+        print("Usage: set-phase BATCH_START | set-phase REPORT\n"
+              "set-phase only starts the pipeline (BATCH_START), or, for a"
+              " zero-strategy run, jumps to REPORT. Every other phase is"
               " reached through next-action; phases cannot be skipped.",
               file=sys.stderr)
         sys.exit(1)
-    state = _load_state()
     state["phase"] = args[0]
     _save_state(state)
     print(args[0])
