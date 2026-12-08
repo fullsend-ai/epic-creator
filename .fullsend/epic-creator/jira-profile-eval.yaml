@@ -10,7 +10,7 @@ credentials:
     required: true
 endpoints: []
 binaries:
-  - path: "**/python"
-  - path: "**/python*"
-  - path: "**/python3"
-  - path: "**/curl"
+  - "**/python"
+  - "**/python*"
+  - "**/python3"
+  - "**/curl"
