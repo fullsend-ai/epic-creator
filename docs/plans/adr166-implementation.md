@@ -69,6 +69,16 @@ renaming later without a behavioral change:
 - Existing suite green; new negative tests (duplicate binding, missing attachment w/ fallback off, wrong issue type → reject before Jira write).
 - Fixture parity: RFE Creator `types/epic/type.yaml` + Strategy Creator `epic-decomposer-contract.yaml` gain Initiative rows.
 
+### Freshness check granularity (deliberate)
+
+The submission-time live recheck compares Jira's issue-level `updated`
+timestamp against the one recorded at fetch. Any touch — including a
+comment — refuses submission with a re-fetch instruction. That is the
+chosen fail-closed direction: a content-hash comparison would need the
+live ADF to convert to markdown byte-identically to the fetched file,
+which is fragile; a false refusal costs one re-fetch, a missed drift
+costs a wrong submission.
+
 ## Known residual
 
 FETCH completion is file existence. The BATCH_START purge removes

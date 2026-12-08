@@ -546,6 +546,28 @@ class TestBatchStartPurge:
         advance({"phase": "BATCH_START"})
         assert (workdir / "artifacts/strat-tasks/RHAISTRAT-1.md").exists()
 
+    def test_foreign_purge_takes_downstream_artifacts(self, workdir):
+        """A foreign strategy's epics and reviews were produced under
+        that workload too — they must not ride into this run's
+        submission glob."""
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        (workdir / "tmp/pipeline-batch-1-ids.txt").write_text("RHAISTRAT-1\n")
+        self._strat(workdir, "RHAISTRAT-1", workload_id="rhaistrat-strategy")
+        for rel in ("artifacts/epic-tasks/RHAISTRAT-1-E001.md",
+                    "artifacts/epic-tasks/RHAISTRAT-1-decomposition.md",
+                    "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md"):
+            p = workdir / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("stale\n")
+        state = self._bound()
+        advance(state)
+        assert not (workdir / "artifacts/strat-tasks/RHAISTRAT-1.md").exists()
+        assert not (workdir / "artifacts/epic-tasks/RHAISTRAT-1-E001.md").exists()
+        assert not (workdir / "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md").exists()
+
 
 class TestBindingStrictness:
     def test_missing_policy_entry_rejects(self, workdir):
