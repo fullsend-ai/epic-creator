@@ -471,6 +471,28 @@ def _valid_issue_id(sid):
     return bool(re.fullmatch(r"[A-Z][A-Z0-9]*-\d+", sid))
 
 
+def _artifact_template_for(state):
+    """The artifact-template policy is a bound value alongside
+    POLICY_FILE (ADR 0166): layout, naming, and frontmatter tooling
+    rules for what the stages write. Legacy default is the legacy
+    workload's policy."""
+    wid = state.get("workload_id")
+    if not wid:
+        return "workloads/policies/rhai/v1/artifacts.md"
+    try:
+        from workload import load_registry
+        wl = load_registry().get(wid)
+    except Exception as e:
+        raise SystemExit(f"dispatch: bound workload {wid} cannot be loaded: {e}")
+    if wl is None:
+        raise SystemExit(f"dispatch: bound workload {wid} is not in the registry")
+    path = (wl.get("planning") or {}).get("artifact_template")
+    if not path:
+        raise SystemExit(
+            f"dispatch: workload {wid} has no planning.artifact_template")
+    return path
+
+
 def _record_source_digests(state):
     """Bind fetched strategy files into state at the FETCH boundary.
 
@@ -1038,6 +1060,8 @@ def cmd_next_action(args):
                 if config.get("policy_stage"):
                     agent_vars["POLICY_FILE"] = _policy_file_for(
                         state, config["policy_stage"])
+                    agent_vars["ARTIFACT_TEMPLATE"] = _artifact_template_for(
+                        state)
                 for k, v in agent_vars.items():
                     var_lines.append(
                         f"{k}={v.replace('{ID}', strat_id)}")

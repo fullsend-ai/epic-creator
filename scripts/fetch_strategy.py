@@ -44,7 +44,7 @@ def _jira_fields():
     if _repository_mode():
         fields.insert(3, "components")
     if _current_workload():
-        fields.extend(["project", "issuetype"])
+        fields.extend(["project", "issuetype", "updated"])
     return fields
 
 
@@ -223,6 +223,9 @@ def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
         frontmatter["components"] = components
     if workload:
         frontmatter["workload_id"] = workload["id"]
+        # Content-freshness anchor (ADR 0166): submission compares the
+        # live issue's updated timestamp against this before writing.
+        frontmatter["source_updated"] = fields.get("updated") or ""
     if attachment_source:
         frontmatter["attachment_source"] = attachment_source
 

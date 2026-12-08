@@ -120,14 +120,62 @@ def _detect_schema_type(path):
     return None
 
 
+def _workload_contract(workload_id):
+    """The workload's producer contract (ADR 0166): the exact rubric
+    criterion names and canonical component names, so typed epic writes
+    reject unknown components and a reviewed component cannot be
+    silently dropped from a submitted plan."""
+    try:
+        from workload import load_registry
+        wl = load_registry().get(workload_id)
+    except Exception as e:
+        print(f"Error: workload registry unavailable: {e}", file=sys.stderr)
+        sys.exit(1)
+    if wl is None:
+        print(f"Error: unknown workload: {workload_id}", file=sys.stderr)
+        sys.exit(1)
+    scoring = wl.get("_scoring") or {}
+    components_file = (((wl.get("planning") or {}).get("components") or {})
+                       .get("file"))
+    components = []
+    if components_file and os.path.exists(components_file):
+        with open(components_file) as f:
+            components = [line.strip() for line in f if line.strip()]
+    return {
+        "workload_id": wl["id"],
+        "version": wl["version"],
+        "rubric": {
+            "criteria": list((scoring.get("criteria") or {}).keys()),
+            "points_per_criterion": {
+                k: v.get("points") for k, v in
+                (scoring.get("criteria") or {}).items()},
+            "pass_score": scoring.get("pass_score"),
+            "zero_fails": scoring.get("zero_fails"),
+        },
+        "canonical_components": components,
+        "components_source": components_file,
+    }
+
+
 def cmd_schema(args):
-    """Print the schema for a file type."""
+    """Print the schema for a file type.
+
+    With --workload, append that workload's producer contract (ADR
+    0166): the exact rubric criterion names and canonical component
+    names the typed writes are held to.
+    """
     try:
         yaml_str = get_schema_yaml(args.schema_type)
-        print(yaml_str)
+        print(yaml_str, end="")
     except ValueError as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
+    if args.workload:
+        import yaml
+        contract = _workload_contract(args.workload)
+        print("---\n")
+        print(yaml.dump({"workload_contract": contract},
+                        default_flow_style=False, sort_keys=False), end="")
 
 
 def cmd_read(args):
@@ -260,6 +308,10 @@ def main():
     p_schema.add_argument("schema_type",
                           choices=list(SCHEMAS.keys()),
                           help="Schema type to display")
+    p_schema.add_argument("--workload", default=None,
+                          help="Append the workload's producer contract: "
+                               "exact rubric criterion names and canonical "
+                               "component names (ADR 0166)")
     p_schema.set_defaults(func=cmd_schema)
 
     # read

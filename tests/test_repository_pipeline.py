@@ -317,7 +317,8 @@ class TestDecomposeVars:
         # read $POLICY_FILE unconditionally), and no repository vars.
         assert self._next_action(workdir, False, capsys) == (
             "ID=RHAISTRAT-9001\n"
-            "POLICY_FILE=workloads/policies/rhai/v1/decompose.md\n")
+            "POLICY_FILE=workloads/policies/rhai/v1/decompose.md\n"
+            "ARTIFACT_TEMPLATE=workloads/policies/rhai/v1/artifacts.md\n")
 
 
 class TestEpicFrontmatter:

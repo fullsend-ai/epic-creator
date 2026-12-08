@@ -209,7 +209,7 @@ def _find_submittable_strats(artifacts_dir):
     strat_ids = []
     for path in sorted(glob.glob(pattern)):
         basename = os.path.basename(path)
-        match = re.match(r'^(RHAISTRAT-\d+)-decomposition\.md$', basename)
+        match = re.match(r'^([A-Z][A-Z0-9]*-\d+)-decomposition\.md$', basename)
         if match:
             strat_ids.append(match.group(1))
     return strat_ids
@@ -827,6 +827,40 @@ def _current_workload():
     return current_workload()
 
 
+def _recheck_live_source(server, user, token, strat_id, workload,
+                         artifacts_dir="artifacts"):
+    """Recheck live source approval and content freshness (ADR 0166).
+
+    Returns None when the source is still approved and unchanged since
+    fetch, or a string describing the problem.
+    """
+    try:
+        live = get_issue(server, user, token, strat_id,
+                         fields=["labels", "updated"])
+    except Exception as e:
+        return f"cannot read {strat_id}: {e}"
+    live_labels = set((live.get("fields") or {}).get("labels") or [])
+    missing = [label for label in
+               (workload.get("source") or {}).get("ready_labels") or []
+               if label not in live_labels]
+    if missing:
+        return (f"{strat_id} no longer carries approval labels: "
+                f"{', '.join(missing)}")
+    live_updated = (live.get("fields") or {}).get("updated") or ""
+    strat_path = os.path.join(artifacts_dir, "strat-tasks",
+                              f"{strat_id}.md")
+    try:
+        source_fm, _ = read_frontmatter(strat_path)
+    except Exception:
+        source_fm = None
+    fetched_updated = (source_fm or {}).get("source_updated") or ""
+    if fetched_updated and live_updated != fetched_updated:
+        return (f"{strat_id} changed since fetch "
+                f"({fetched_updated} -> {live_updated}); re-fetch and "
+                f"re-plan")
+    return None
+
+
 def _verify_binding(artifacts_dir="artifacts"):
     """A bound run submits under the rules it was planned with (ADR 0166):
     re-check the state's binding digests before any Jira write. An
@@ -1116,6 +1150,16 @@ def main():
                 print(f"  SKIP: {strat_id} was fetched under "
                       f"{fetched_under or 'no bound workload'}, not "
                       f"{workload['id']}")
+                total_skipped += 1
+                continue
+        # Live source recheck (ADR 0166): before any Jira write, the
+        # source must still carry its approval labels and must not have
+        # changed since fetch. Dry runs are credential-free by design.
+        if workload and not args.dry_run:
+            problem = _recheck_live_source(server, user, token, strat_id,
+                                           workload, args.artifacts_dir)
+            if problem:
+                print(f"  SKIP: Live source recheck: {problem}")
                 total_skipped += 1
                 continue
         # Workload review gate (ADR 0166): configured thresholds decide

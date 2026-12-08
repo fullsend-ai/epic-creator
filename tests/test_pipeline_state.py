@@ -584,3 +584,18 @@ class TestBindingStrictness:
         from pipeline_state import check_binding
         assert check_binding(state) is False
         assert check_binding(state, dry_run=True) is True
+
+
+class TestArtifactTemplateVar:
+    def test_decompose_wave_carries_artifact_template(self, workdir):
+        import pipeline_state as ps
+        ps._save_state({"phase": "DECOMPOSE"})
+        (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            ps.cmd_next_action([])
+        out = yaml.safe_load(buf.getvalue())
+        assert ("ARTIFACT_TEMPLATE=workloads/policies/rhai/v1/artifacts.md"
+                in out["agents"][0]["vars"])
