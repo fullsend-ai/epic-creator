@@ -1175,3 +1175,99 @@ class TestWorkloadFetchEdges:
             from fetch_strategy import cmd_fetch_one
             with pytest.raises(SystemExit, match="child-epics"):
                 cmd_fetch_one(["RHAISTRAT-1"])
+
+
+class TestContentModes:
+    """ADR 0166 content modes: combined / description / attachment /
+    attachment-else-description."""
+
+    def _issue(self, key="RHAISTRAT-1", desc="The description text",
+               attachments=None):
+        return {"key": key,
+                "fields": {"summary": "s", "description": desc,
+                           "labels": ["strat-creator-human-sign-off",
+                                      "strat-creator-rubric-pass"],
+                           "issuelinks": [], "status": {}, "priority": {},
+                           "attachment": attachments or [],
+                           "project": {"key": "RHAISTRAT"},
+                           "issuetype": {"name": "Feature"}}}
+
+    def _attach(self, fn, body=b"attachment body"):
+        return {"filename": fn, "content": "https://j.example/1",
+                "size": len(body), "created": "2026-01-01T00:00:00Z"}
+
+    def _run(self, tmp_path, monkeypatch, mode, issue, body=b"attach body"):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        # patch the descriptor's content mode
+        d = tmp_path / "workloads/rhaistrat-strategy.yaml"
+        d.write_text(d.read_text().replace(
+            "content: attachment-else-description", f"content: {mode}"))
+        monkeypatch.setenv("WORKLOAD_ID", "rhaistrat-strategy")
+        with patch("fetch_strategy.download_attachment", return_value=body):
+            return _write_strategy(issue, server="s", user="u", token="t")
+
+    def test_combined_includes_description_and_attachments(self, tmp_path,
+                                                          monkeypatch):
+        issue = self._issue(attachments=[
+            self._attach("RHAISTRAT-1-strategy.md"),
+            self._attach("notes.md"),
+            self._attach("screenshot.png"),  # binary: skipped
+        ])
+        path = self._run(tmp_path, monkeypatch, "combined", issue)
+        body = open(path).read()
+        assert "The description text" in body
+        assert "attach body" in body
+        assert "notes.md" in body          # text attachment included
+        assert "screenshot.png" not in body  # binary skipped
+
+    def test_description_mode_ignores_attachments(self, tmp_path, monkeypatch):
+        issue = self._issue(attachments=[self._attach("notes.md")])
+        path = self._run(tmp_path, monkeypatch, "description", issue)
+        body = open(path).read()
+        assert "The description text" in body
+        assert "attachment body" not in body
+
+    def test_attachment_mode_uses_named_file_only(self, tmp_path, monkeypatch):
+        issue = self._issue(attachments=[
+            self._attach("RHAISTRAT-1-strategy.md", b"the strategy"),
+            self._attach("notes.md", b"other notes"),
+        ])
+        path = self._run(tmp_path, monkeypatch, "attachment", issue,
+                         b"the strategy")
+        body = open(path).read()
+        assert "the strategy" in body
+        assert "The description text" not in body
+
+    def test_attachment_mode_missing_refuses(self, tmp_path, monkeypatch):
+        issue = self._issue(attachments=[])
+        with pytest.raises(SystemExit, match="attachment missing"):
+            self._run(tmp_path, monkeypatch, "attachment", issue)
+
+    def test_attachment_mode_no_creds_refuses(self, tmp_path, monkeypatch):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        d = tmp_path / "workloads/rhaistrat-strategy.yaml"
+        d.write_text(d.read_text().replace(
+            "content: attachment-else-description", "content: attachment"))
+        monkeypatch.setenv("WORKLOAD_ID", "rhaistrat-strategy")
+        issue = self._issue(attachments=[self._attach("RHAISTRAT-1-strategy.md")])
+        with pytest.raises(SystemExit, match="requires Jira"):
+            _write_strategy(issue)  # no creds
+
+    def test_legacy_flow_keeps_attachment_else_description(self, tmp_path,
+                                                           monkeypatch):
+        """No bound workload: today's behavior, unchanged."""
+        monkeypatch.chdir(tmp_path)
+        issue = self._issue(attachments=[
+            self._attach("RHAISTRAT-1-strategy.md", b"the strategy")])
+        with patch("fetch_strategy.download_attachment",
+                   return_value=b"the strategy"):
+            path = _write_strategy(issue, server="s", user="u", token="t")
+        body = open(path).read()
+        assert "the strategy" in body
+        assert "The description text" not in body

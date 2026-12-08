@@ -30,7 +30,7 @@ version: 1
 source:
   project: FOO
   issue_type: Feature
-  description_fallback: true
+  content: attachment-else-description
   ready_labels: [ready]
   skip_policy: processed-label
   processed_label: done
@@ -158,7 +158,7 @@ id: tomorrows-workload
 source:
   project: NEWPROJ
   issue_type: Initiative
-  description_fallback: false
+  content: attachment
   skip_policy: processed-label
   handoff_type: some-handoff
   identity_fields: [strat_id]

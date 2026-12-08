@@ -3,7 +3,7 @@ id: rhai-initiative
 source:
   project: RHAISTRAT
   issue_type: Initiative
-  description_fallback: false
+  content: attachment
   skip_policy: processed-label
   handoff_type: initiative-strategy
   identity_fields: [strat_id, jira_key, source_initiative]

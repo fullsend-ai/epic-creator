@@ -32,7 +32,6 @@
         "issue_type",
         "id_pattern",
         "attachment_template",
-        "description_fallback",
         "ready_labels",
         "skip_policy",
         "processed_label",
@@ -55,10 +54,6 @@
         "attachment_template": {
           "type": "string",
           "description": "Shared: body_source.attachment"
-        },
-        "description_fallback": {
-          "type": "boolean",
-          "description": "Shared: body_source.fallback"
         },
         "ready_labels": {
           "type": "array",
@@ -88,6 +83,16 @@
             "type": "string"
           },
           "description": "Informational: identity fields carried through the handoff; part of the digest-bound contract, not yet read by code."
+        },
+        "content": {
+          "type": "string",
+          "enum": [
+            "combined",
+            "description",
+            "attachment",
+            "attachment-else-description"
+          ],
+          "description": "Where planning content comes from (ADR 0166). Shared: body_source"
         }
       }
     },

@@ -21,6 +21,7 @@ version: 1
 source:
   id_pattern: '^{project}-\d+$'
   attachment_template: '{key}-strategy.md'
+  content: combined
   ready_labels: [strat-creator-human-sign-off, strat-creator-rubric-pass]
   processed_label: epic-creator-auto-decomposed
 submission:

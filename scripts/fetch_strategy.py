@@ -157,45 +157,89 @@ def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
             os.remove(stale)
     _check_intake(issue_data, workload)
 
-    # Check for strategy-content attachment (full strategy when description
-    # was truncated due to Jira's size limit)
+    # Planning content comes from the workload's `content` mode
+    # (ADR 0166): combined, description, attachment, or
+    # attachment-else-description.
     attachment_source = None
     attachments = fields.get("attachment", [])
     attach_info = _find_strategy_attachment(attachments, key, workload)
-    fallback_ok = (workload or {}).get("source", {}).get(
-        "description_fallback", True)
-    if not fallback_ok and not attach_info:
-        raise SystemExit(
-            f"{key}: strategy attachment missing and description fallback "
-            f"is disabled for workload {workload.get('id')}")
-    if not fallback_ok and attach_info and not (server and user and token):
-        # Without credentials the attachment cannot be downloaded, and the
-        # owner's description must never stand in for it (ADR 0166).
-        raise SystemExit(
-            f"{key}: attachment {attach_info[0]} requires Jira credentials "
-            f"(description fallback is disabled for workload "
-            f"{workload.get('id')})")
-    if attach_info and server and user and token:
-        attach_fn, attach_url, attach_size = attach_info
+    if workload:
+        mode = workload.get("source", {}).get("content", "combined")
+    else:
+        # Legacy flow guarantee: no bound workload keeps today's exact
+        # behavior — named attachment when present, else description.
+        mode = "attachment-else-description"
+    wid = (workload or {}).get("id")
+
+    def _download(ainfo):
+        fn, url, size = ainfo
+        content = download_attachment(url, user, token, server=server)
+        return fn, content.decode("utf-8", errors="replace").strip()
+
+    if mode == "description":
+        pass  # the description already is the body; attachments ignored
+    elif mode == "attachment":
+        if not attach_info:
+            raise SystemExit(
+                f"{key}: strategy attachment missing and content mode is "
+                f"attachment for workload {wid}")
+        if not (server and user and token):
+            raise SystemExit(
+                f"{key}: attachment {attach_info[0]} requires Jira "
+                f"credentials (content mode is attachment for workload "
+                f"{wid})")
         try:
-            attach_content = download_attachment(attach_url, user, token,
-                                                   server=server)
-            description = attach_content.decode("utf-8", errors="replace").strip()
-            attachment_source = attach_fn
-            print(f"  {key}: using attachment {attach_fn} "
-                  f"({attach_size // 1024}KB) as strategy body",
-                  file=sys.stderr)
+            attach_fn, attach_body = _download(attach_info)
         except (urllib.error.HTTPError, urllib.error.URLError,
                 ValueError, UnicodeDecodeError) as e:
-            if not fallback_ok:
-                # The owner's description must never stand in for a
-                # missing strategy attachment (ADR 0166).
-                raise SystemExit(
-                    f"{key}: failed to download strategy attachment "
-                    f"{attach_fn} and description fallback is disabled "
-                    f"for workload {workload.get('id')}: {e}")
-            print(f"  {key}: WARNING: failed to download attachment "
-                  f"{attach_fn}: {e}", file=sys.stderr)
+            raise SystemExit(
+                f"{key}: failed to download strategy attachment "
+                f"{attach_info[0]} (content mode is attachment for "
+                f"workload {wid}): {e}")
+        description = attach_body
+        attachment_source = attach_fn
+    elif mode == "attachment-else-description":
+        if attach_info and server and user and token:
+            try:
+                attach_fn, attach_body = _download(attach_info)
+                description = attach_body
+                attachment_source = attach_fn
+                print(f"  {key}: using attachment {attach_fn} "
+                      f"as strategy body", file=sys.stderr)
+            except (urllib.error.HTTPError, urllib.error.URLError,
+                    ValueError, UnicodeDecodeError) as e:
+                print(f"  {key}: WARNING: failed to download attachment "
+                      f"{attach_info[0]}: {e}", file=sys.stderr)
+        elif attach_info:
+            print(f"  {key}: WARNING: no credentials, using description",
+                  file=sys.stderr)
+    elif mode == "combined":
+        # The description plus every readable text attachment, together
+        # (ADR 0166): everything on the ticket is content.
+        parts = []
+        if description:
+            parts.append(description)
+        attachment_names = []
+        if server and user and token:
+            for a in attachments:
+                fn = a.get("filename", "")
+                if not fn.lower().endswith((".md", ".txt")):
+                    continue
+                try:
+                    _, body = _download((fn, a.get("content"),
+                                          a.get("size", 0)))
+                    parts.append(f"--- attachment: {fn} ---\n\n{body}")
+                    attachment_names.append(fn)
+                except (urllib.error.HTTPError, urllib.error.URLError,
+                        ValueError, UnicodeDecodeError) as e:
+                    print(f"  {key}: WARNING: failed to download "
+                          f"{fn}: {e}", file=sys.stderr)
+        description = "\n\n".join(parts) if parts else description
+        if attachment_names:
+            attachment_source = ", ".join(attachment_names)
+    else:
+        raise SystemExit(
+            f"{key}: unknown content mode {mode!r} for workload {wid}")
 
     links = []
     for link in fields.get("issuelinks", []):
@@ -315,17 +359,16 @@ def cmd_fetch(args):
         # Door checks (ADR 0166) run in the selection loop so a mismatch
         # fails the fetch before any strategy artifact or ID is published.
         _check_intake(issue, workload)
-        # Attachment availability too: with description_fallback disabled,
+        # Attachment availability too: under content mode attachment,
         # a missing attachment must abort the batch before any strategy
         # file is written, not mid-way through the write loop.
         if workload:
-            fallback_ok = workload.get("source", {}).get(
-                "description_fallback", True)
-            if not fallback_ok and not _find_strategy_attachment(
+            mode = workload.get("source", {}).get("content", "combined")
+            if mode == "attachment" and not _find_strategy_attachment(
                     issue["fields"].get("attachment"), key, workload):
                 raise SystemExit(
-                    f"{key}: strategy attachment missing and description "
-                    f"fallback is disabled for workload {workload.get('id')}")
+                    f"{key}: strategy attachment missing and content "
+                    f"mode is attachment for workload {workload.get('id')}")
         if opts.skip_if_has_epics or enforce_child_epics:
             try:
                 has_epics = _has_existing_epics(issue, server, user, token)
