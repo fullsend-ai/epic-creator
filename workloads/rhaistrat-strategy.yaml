@@ -3,7 +3,7 @@ id: rhaistrat-strategy
 source:
   project: RHAISTRAT
   issue_type: Feature
-  description_fallback: true
+  content: attachment-else-description
   skip_policy: child-epics
   handoff_type: rfe-strategy
   identity_fields: [strat_id, jira_key]
