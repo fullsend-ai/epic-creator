@@ -137,3 +137,31 @@ class TestInitPersistsBinding:
         assert state["workload_version"] == wl["version"]
         assert state["workload_digest"] == wl["_digest"]
         assert state["workload_policies"] == policy_digests(wl)
+
+
+class TestBatchStartAllowsUnboundSources:
+    def test_fresh_init_over_leftover_artifacts_advances(self, workdir):
+        """Grounded-e2e regression: BATCH_START is entering FETCH — a
+        same-workload file kept by the purge plus a leftover active-ids
+        file must not trip the unbound-source rule before FETCH re-binds."""
+        from workload import load_registry, policy_digests
+        wl = load_registry()["rhaistrat-strategy"]
+        (workdir / "tmp").mkdir(exist_ok=True)
+        (workdir / "tmp/pipeline-batch-1-ids.txt").write_text("RHAISTRAT-1\n")
+        # leftover from an earlier crashed run of the SAME workload
+        (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
+        src = workdir / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_text("---\n" + yaml.dump(
+            {"strat_id": "RHAISTRAT-1",
+             "workload_id": "rhaistrat-strategy"}) + "---\nbody\n")
+        state = {"phase": "BATCH_START", "workload_id": "rhaistrat-strategy",
+                 "workload_digest": wl["_digest"],
+                 "workload_policies": policy_digests(wl)}
+        nxt, _ = advance(state)  # must not raise
+        assert nxt == "FETCH"
+        # and the FETCH boundary re-binds it
+        state["phase"] = "FETCH"
+        nxt, _ = advance(state)
+        assert nxt == "DECOMPOSE"
+        assert "RHAISTRAT-1" in state["source_digests"]
