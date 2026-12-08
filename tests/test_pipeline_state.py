@@ -220,6 +220,18 @@ class TestStaleEpicsClearedBeforeDecompose:
         assert advance({"phase": "FETCH"}, dry_run=True)[0] == "DECOMPOSE"
         assert all(p.exists() for p in kept)
 
+    @pytest.mark.parametrize("bad_id", ["*", "RHAISTRAT-*", "../RHAISTRAT-1",
+                                        "RHAISTRAT-1*"])
+    def test_invalid_id_removes_nothing(self, workdir, bad_id):
+        """A wildcard or traversal ID must fail the transition, not glob."""
+        self._active(workdir, "RHAISTRAT-1", bad_id)
+        kept = self._epics(workdir, "RHAISTRAT-1") + \
+            self._epics(workdir, "RHAISTRAT-2")
+        with pytest.raises(SystemExit) as exc:
+            advance({"phase": "FETCH"})
+        assert exc.value.code == 2
+        assert all(p.exists() for p in kept)
+
     @pytest.mark.parametrize("phase", ["REVIEW_DECOMP", "REVISE_DECOMP",
                                        "RE_REVISE"])
     def test_revise_loop_never_clears_epic_files(self, workdir, phase):

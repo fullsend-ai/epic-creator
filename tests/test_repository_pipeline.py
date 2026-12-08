@@ -124,6 +124,21 @@ class TestVerificationGate:
         assert (workdir / "tmp/pipeline-active-ids.txt").read_text().split() == \
             ["RHAISTRAT-1", "RHAISTRAT-3"]
 
+    def test_invalid_id_exits_before_any_deletion(self, workdir, monkeypatch):
+        """A wildcard ID must not reach the cleanup globs."""
+        (workdir / "tmp/pipeline-active-ids.txt").write_text(
+            "RHAISTRAT-1\n*\n")
+        epics = workdir / "artifacts/epic-tasks"
+        epics.mkdir(parents=True, exist_ok=True)
+        (epics / "RHAISTRAT-1-E001.md").write_text("x")
+        monkeypatch.setattr(repository_resolution, "verify_strategy",
+                            lambda i: {"strat_id": i, "verified": False,
+                                       "errors": ["bad"]})
+        with pytest.raises(SystemExit) as exc:
+            advance({"phase": "RESOLVE_REPOSITORIES", "repository_mode": True})
+        assert exc.value.code == 2
+        assert (epics / "RHAISTRAT-1-E001.md").exists()
+
     def test_dropped_strategy_loses_epic_and_sidecar_files(self, workdir,
                                                            monkeypatch):
         """A rejected resolution removes the strategy's per-epic files,

@@ -20,6 +20,7 @@ Usage:
 import argparse
 import glob
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -306,6 +307,22 @@ def _compute_dag_metrics(ids_file):
               file=sys.stderr)
 
 
+_STRAT_ID_RE = re.compile(r"RHAISTRAT-[0-9]+")
+
+
+def _require_valid_ids(ids):
+    """Exit 2 unless every ID is a plain RHAISTRAT key.
+
+    Strategy IDs are interpolated into glob patterns that drive file
+    deletion, so a wildcard or path-traversal ID must never reach them.
+    """
+    bad = [i for i in ids if not _STRAT_ID_RE.fullmatch(i)]
+    if bad:
+        print(f"Invalid strategy ID(s) in active list: {bad!r}; refusing to "
+              "delete files. Stop the run and report it.", file=sys.stderr)
+        sys.exit(2)
+
+
 def _clear_stale_epics(ids_file):
     """Remove per-epic files left by an earlier decomposition attempt.
 
@@ -322,7 +339,9 @@ def _clear_stale_epics(ids_file):
     """
     from check_decompose_progress import check_id
     from repository_resolution import epic_artifact_files
-    for strat_id in _read_ids(ids_file):
+    ids = _read_ids(ids_file)
+    _require_valid_ids(ids)
+    for strat_id in ids:
         if check_id("decompose", strat_id) != "pending":
             continue
         for stale in epic_artifact_files(strat_id):
@@ -354,6 +373,7 @@ def _verify_resolutions(dry_run):
         return f"verify {len(ids)} resolutions"
     from repository_resolution import (ResolutionError, SourceError,
                                        epic_artifact_files, verify_strategy)
+    _require_valid_ids(ids)
     try:
         records = [verify_strategy(strat_id) for strat_id in ids]
     except (SourceError, ResolutionError, OSError, ValueError) as e:
