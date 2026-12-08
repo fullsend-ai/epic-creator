@@ -75,23 +75,14 @@ FETCH completion is file existence. The BATCH_START purge removes
 strategy files fetched under a different workload (or legacy), so
 cross-workload leftovers re-run the door checks. A file fetched under
 the *same* workload in an earlier run is kept and completes FETCH
-without re-contacting Jira: its content is digest-bound (any change
-refuses resume and submission), but Jira-side drift since that fetch —
-labels removed, the processed label added — is not re-verified until
-the ADR's submission-time live recheck is implemented. Explicit-ID
-runs over such a leftover re-decompose instead of skipping. JQL-mode
-runs re-apply the checks at setup fetch and are unaffected.
-
-### RHAISTRAT-locked station schemas (round-6 finding)
-
-The workload descriptor makes `source.project` and `id_pattern`
-descriptor-driven, but the strat-task/epic-task frontmatter schemas and
-`submit._find_submittable_strats` still pin `^RHAISTRAT-\d+$`. A
-descriptor for another project loads and validates, then fails
-frontmatter validation downstream. Both shipped workloads read
-RHAISTRAT, so nothing breaks today; parameterizing the artifact
-schemas per workload is the follow-up that unlocks non-RHAISTRAT
-projects.
+without re-contacting Jira: its content is digest-bound, and the
+submission-time live recheck now catches Jira-side drift (approval
+labels, content freshness) before any write. What remains: explicit-ID
+runs over such a leftover still re-decompose rather than skip (the
+skip needs live data at FETCH); JQL-mode runs are unaffected. The
+ADR-owed producer-contract CLI (`schema TYPE --workload ID`),
+ARTIFACT_TEMPLATE dispatch injection, and the submission-time live
+recheck are implemented.
 
 ## Open after this PR
 - Nothing owed to the ADR beyond what the plan's milestones build.

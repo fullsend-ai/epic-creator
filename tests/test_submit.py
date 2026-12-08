@@ -1275,3 +1275,51 @@ class TestSourceWorkloadIdentity:
         out = capsys.readouterr().out
         assert "fetched under" not in out
         assert "DRY RUN" in out
+
+
+class TestLiveSourceRecheck:
+    """ADR 0166: submission rechecks live source approval and freshness."""
+
+    WL = {"id": "rhai-initiative",
+          "source": {"ready_labels": ["strat-creator-human-sign-off"]}}
+
+    def _strat(self, tmp_dir, updated="2026-12-01T00:00:00.000+0000"):
+        os.makedirs("artifacts/strat-tasks", exist_ok=True)
+        fm = {"strat_id": "RHAISTRAT-9999", "title": "T",
+              "workload_id": "rhai-initiative", "source_updated": updated}
+        with open("artifacts/strat-tasks/RHAISTRAT-9999.md", "w") as f:
+            f.write("---\n" + yaml.dump(fm) + "---\nbody\n")
+
+    def _run(self, tmp_dir, live, capsys):
+        _setup_strategy()
+        self._strat(tmp_dir)
+        wl = dict(self.WL, _scoring={"pass_score": 10})
+        with patch("submit._current_workload", return_value=wl), \
+             patch("submit.require_env", return_value=("s", "u", "t")), \
+             patch("submit.get_issue", return_value=live), \
+             patch("sys.argv", ["submit.py", "RHAISTRAT-9999"]):
+            from submit import main
+            main()
+        return capsys.readouterr().out
+
+    def test_removed_approval_label_skips(self, tmp_dir, capsys):
+        live = {"fields": {"labels": ["something-else"],
+                           "updated": "2026-12-01T00:00:00.000+0000"}}
+        out = self._run(tmp_dir, live, capsys)
+        assert "no longer carries approval labels" in out
+
+    def test_changed_source_skips(self, tmp_dir, capsys):
+        live = {"fields": {"labels": ["strat-creator-human-sign-off"],
+                           "updated": "2026-12-07T00:00:00.000+0000"}}
+        out = self._run(tmp_dir, live, capsys)
+        assert "changed since fetch" in out
+
+    def test_unchanged_source_proceeds(self, tmp_dir):
+        live = {"fields": {"labels": ["strat-creator-human-sign-off"],
+                           "updated": "2026-12-01T00:00:00.000+0000"}}
+        _setup_strategy()
+        self._strat(tmp_dir)
+        from submit import _recheck_live_source
+        with patch("submit.get_issue", return_value=live):
+            assert _recheck_live_source(
+                "s", "u", "t", "RHAISTRAT-9999", self.WL) is None

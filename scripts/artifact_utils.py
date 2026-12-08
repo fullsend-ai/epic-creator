@@ -32,7 +32,7 @@ SCHEMAS = {
         "strat_id": {
             "type": "string",
             "required": True,
-            "pattern": r"^RHAISTRAT-\d+$",
+            "pattern": r"^[A-Z][A-Z0-9]*-\d+$",
         },
         "title": {
             "type": "string",
@@ -73,6 +73,11 @@ SCHEMAS = {
             "required": False,
             "default": "",
         },
+        "source_updated": {
+            "type": "string",
+            "required": False,
+            "default": "",
+        },
     },
     "epic-task": {
         "epic_id": {
@@ -86,7 +91,7 @@ SCHEMAS = {
         "parent_strat": {
             "type": "string",
             "required": True,
-            "pattern": r"^RHAISTRAT-\d+$",
+            "pattern": r"^[A-Z][A-Z0-9]*-\d+$",
         },
         "component": {
             "type": "string",
@@ -192,7 +197,7 @@ SCHEMAS = {
         "repository_resolution": {
             "type": "string",
             "required": False,
-            "pattern": rf"^{RESOLUTION_DIR}/RHAISTRAT-\d+(-BRANCH-[A-Z]+)?(-E\d{{3}})?-result\.json$",
+            "pattern": rf"^{RESOLUTION_DIR}/[A-Z][A-Z0-9]*-\d+(-BRANCH-[A-Z]+)?(-E\d{{3}})?-result\.json$",
             "default": None,
         },
         "branch": {
@@ -228,7 +233,7 @@ SCHEMAS = {
         "parent_strat": {
             "type": "string",
             "required": True,
-            "pattern": r"^RHAISTRAT-\d+$",
+            "pattern": r"^[A-Z][A-Z0-9]*-\d+$",
         },
         "epic_count": {
             "type": "int",
@@ -264,7 +269,7 @@ SCHEMAS = {
         "strat_id": {
             "type": "string",
             "required": True,
-            "pattern": r"^RHAISTRAT-\d+$",
+            "pattern": r"^[A-Z][A-Z0-9]*-\d+$",
         },
         "score": {
             "type": "int",
