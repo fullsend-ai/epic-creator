@@ -300,6 +300,8 @@ def cmd_fetch(args):
         workload.get("source", {}).get("skip_policy") == "child-epics"
     for issue in issues:
         key = issue["key"]
+        # The cheap skip runs before the door checks: an issue this run
+        # would not process must not abort the batch on a label mismatch.
         if enforce_processed:
             plabel = workload["source"].get("processed_label")
             if plabel and plabel in (issue["fields"].get("labels") or []):
@@ -398,6 +400,11 @@ def cmd_fetch_one(args):
             raise SystemExit(
                 f"{opts.key}: already processed ({plabel}); pass --reprocess "
                 f"to fetch it again")
+        if src.get("skip_policy") == "child-epics":
+            if _has_existing_epics(issue, server, user, token):
+                raise SystemExit(
+                    f"{opts.key}: already has linked epics (skip_policy: "
+                    f"child-epics); pass --reprocess to fetch it anyway")
     path = _write_strategy(issue, server=server, user=user, token=token)
     print(path)
 

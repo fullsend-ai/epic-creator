@@ -64,7 +64,8 @@
           "items": {
             "type": "string"
           },
-          "description": "Shared: gate.labels_all"
+          "description": "Shared: gate.labels_all",
+          "minItems": 1
         },
         "skip_policy": {
           "enum": [

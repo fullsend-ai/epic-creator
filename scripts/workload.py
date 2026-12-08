@@ -128,8 +128,8 @@ def load_registry(workloads_dir=WORKLOADS_DIR):
         policies_root = (WORKLOADS_DIR / "policies").resolve()
         for pk in POLICY_KEYS:
             pp = data.get("planning", {}).get(pk)
-            if pp and pathlib.Path(pp).resolve().parents[0] != policies_root \
-                    and policies_root not in pathlib.Path(pp).resolve().parents:
+            if pp and not pathlib.Path(pp).resolve().is_relative_to(
+                    policies_root):
                 raise ValueError(
                     f"workload {wid}: policy path {pp!r} escapes "
                     f"{policies_root}")
@@ -192,8 +192,11 @@ def current_workload(state_file=STATE_FILE):
         except Exception as e:
             raise SystemExit(
                 f"workload: cannot read pipeline state {state_file}: {e}")
-        if isinstance(state, dict):
-            state_id = state.get("workload_id")
+        if not isinstance(state, dict):
+            raise SystemExit(
+                f"workload: pipeline state {state_file} is not a mapping — "
+                f"refusing to run unchecked")
+        state_id = state.get("workload_id")
     env_id = os.environ.get("WORKLOAD_ID") or None
     if state_id and env_id and state_id != env_id:
         raise SystemExit(

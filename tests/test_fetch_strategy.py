@@ -1125,3 +1125,53 @@ class TestChildEpicsPolicy:
         raw = open(path).read()
         fm = yaml.safe_load(raw.split("---", 2)[1])
         assert fm["workload_id"] == "rhai-initiative"
+
+
+class TestRoundFourFixes:
+    def test_workload_strategy_validates_through_schema(self, tmp_path,
+                                                        monkeypatch):
+        """workload_id in the frontmatter must survive the strat-task
+        schema — the pipeline reads strategies back through it."""
+        import shutil
+        from artifact_utils import read_frontmatter_validated
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        monkeypatch.setenv("WORKLOAD_ID", "rhai-initiative")
+        issue = {"key": "RHAISTRAT-1",
+                 "fields": {"summary": "s", "description": "d",
+                            "labels": ["strat-creator-human-sign-off",
+                                       "strat-creator-rubric-pass"],
+                            "issuelinks": [], "status": {}, "priority": {},
+                            "attachment": [{
+                                "filename": "RHAISTRAT-1-strategy.md",
+                                "content": "https://j.example/1", "size": 1,
+                                "created": "2026-01-01"}],
+                            "project": {"key": "RHAISTRAT"},
+                            "issuetype": {"name": "Initiative"}}}
+        with patch("fetch_strategy.download_attachment", return_value=b"b"):
+            path = _write_strategy(issue, server="s", user="u", token="t")
+        data, _ = read_frontmatter_validated(path, "strat-task")
+        assert data["workload_id"] == "rhai-initiative"
+
+    def test_fetch_one_child_epics_rejects(self, tmp_path, monkeypatch):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        monkeypatch.setenv("WORKLOAD_ID", "rhaistrat-strategy")
+        issue = {"key": "RHAISTRAT-1",
+                 "fields": {"summary": "s", "description": "d",
+                            "labels": ["strat-creator-human-sign-off",
+                                       "strat-creator-rubric-pass"],
+                            "issuelinks": [], "status": {}, "priority": {},
+                            "attachment": [],
+                            "project": {"key": "RHAISTRAT"},
+                            "issuetype": {"name": "Feature"}}}
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue", return_value=issue), \
+             patch("fetch_strategy._has_existing_epics", return_value=True):
+            from fetch_strategy import cmd_fetch_one
+            with pytest.raises(SystemExit, match="child-epics"):
+                cmd_fetch_one(["RHAISTRAT-1"])
