@@ -188,9 +188,11 @@ def test_eval_profile_has_no_egress():
 
 
 def test_local_profiles_list_binaries_as_strings():
-    """OpenShell profiles take `binaries` as a list of path globs (fullsend parses
-    `Binaries []string`). A map entry like `- path: ...` makes the profile unreadable,
-    and fullsend drops the provider at run time with only a warning."""
+    """Profiles list `binaries` as plain path globs, the form fullsend's own scaffold
+    profiles use. OpenShell itself accepts both the string and the `- path: ...` object
+    forms (fullsend#8754), but fullsend's display-only report reader parses
+    `Binaries []string` and rejects the object form, so a profile written that way
+    fails to load there (the run's egress policy is unaffected)."""
     paths = {
         p
         for harness in (PRODUCTION, EVAL)
