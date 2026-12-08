@@ -49,7 +49,8 @@
         },
         "id_pattern": {
           "type": "string",
-          "description": "Shared vocab: inputs[].jira.key_prefixes \u2014 regex form, defaults to ^<project>-\\d+$"
+          "description": "Shared vocab: inputs[].jira.key_prefixes \u2014 regex form, defaults to ^<project>-\\d+$",
+          "minLength": 1
         },
         "attachment_template": {
           "type": "string",

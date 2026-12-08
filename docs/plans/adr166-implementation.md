@@ -82,6 +82,17 @@ the ADR's submission-time live recheck is implemented. Explicit-ID
 runs over such a leftover re-decompose instead of skipping. JQL-mode
 runs re-apply the checks at setup fetch and are unaffected.
 
+### RHAISTRAT-locked station schemas (round-6 finding)
+
+The workload descriptor makes `source.project` and `id_pattern`
+descriptor-driven, but the strat-task/epic-task frontmatter schemas and
+`submit._find_submittable_strats` still pin `^RHAISTRAT-\d+$`. A
+descriptor for another project loads and validates, then fails
+frontmatter validation downstream. Both shipped workloads read
+RHAISTRAT, so nothing breaks today; parameterizing the artifact
+schemas per workload is the follow-up that unlocks non-RHAISTRAT
+projects.
+
 ## Open after this PR
 - Nothing owed to the ADR beyond what the plan's milestones build.
   The derivable-defaults principle ("optional with defaults — for
