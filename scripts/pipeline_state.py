@@ -306,6 +306,31 @@ def _compute_dag_metrics(ids_file):
               file=sys.stderr)
 
 
+def _clear_stale_epics(ids_file):
+    """Remove per-epic files left by an earlier decomposition attempt.
+
+    Runs on entry to DECOMPOSE, before any decompose agent is launched. A
+    strategy the decompose agent will (re-)run for — no complete
+    decomposition summary — must start without epic files: submit.py,
+    compute_ai_scores.py and compute_dag_metrics.py all glob the epic
+    files on disk, so a file the new decomposition does not rewrite would
+    be scored, counted and created in Jira as if it belonged to the new plan.
+
+    Strategies whose summary is already complete are not re-decomposed and
+    keep their files; the revise loop, which edits existing epic files, never
+    passes through here.
+    """
+    from check_decompose_progress import check_id
+    from repository_resolution import epic_artifact_files
+    for strat_id in _read_ids(ids_file):
+        if check_id("decompose", strat_id) != "pending":
+            continue
+        for stale in epic_artifact_files(strat_id):
+            os.remove(stale)
+            print(f"  removed stale {stale} (re-decomposing {strat_id})",
+                  file=sys.stderr)
+
+
 # ---------- Transition logic ----------
 
 MAIN_SEQUENCE = ["FETCH", "DECOMPOSE", "REVIEW_DECOMP"]
@@ -391,9 +416,13 @@ def advance(state, dry_run=False):
         if phase == "DECOMPOSE" and not dry_run:
             _compute_ai_scores("tmp/pipeline-active-ids.txt")
             _compute_dag_metrics("tmp/pipeline-active-ids.txt")
+        summary = f"{phase} → {nxt}"
         if phase == "RESOLVE_REPOSITORIES":
-            return nxt, f"{phase} → {nxt}: {_verify_resolutions(dry_run)}"
-        return nxt, f"{phase} → {nxt}"
+            summary += f": {_verify_resolutions(dry_run)}"
+        # After verification, so the active list no longer holds dropped IDs.
+        if nxt == "DECOMPOSE" and not dry_run:
+            _clear_stale_epics("tmp/pipeline-active-ids.txt")
+        return nxt, summary
 
     # --- REVIEW_DECOMP → REVISE_DECOMP (skip IDs with a clean pass) ---
     if phase == "REVIEW_DECOMP":

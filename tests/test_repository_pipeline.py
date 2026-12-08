@@ -144,6 +144,10 @@ class TestVerificationGate:
                      "RHAISTRAT-2-BRANCH-A-E002-ai-signals.md",
                      "RHAISTRAT-2-decomposition.md"):
             (epics / name).write_text("x")
+        # RHAISTRAT-1's decomposition is complete, so it is not re-decomposed
+        # and DECOMPOSE entry leaves its epic files alone.
+        (epics / "RHAISTRAT-1-decomposition.md").write_text(
+            "---\nepic_count: 1\ndecompose_complete: true\n---\nbody\n")
         reviews = workdir / "artifacts/epic-reviews"
         reviews.mkdir(parents=True)
         (reviews / "RHAISTRAT-2-decomp-review.md").write_text("x")

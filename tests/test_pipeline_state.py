@@ -2,8 +2,8 @@
 """Tests for scripts/pipeline_state.py review/revise transitions.
 
 Covers the first-revise skip on a clean review pass, re-review selection after
-revision (including one re-review of an unchanged failure per batch), and
-per-batch resets.
+revision (including one re-review of an unchanged failure per batch),
+per-batch resets, and the removal of stale epic files before re-decomposition.
 """
 import os
 import sys
@@ -163,6 +163,73 @@ class TestReviseWaveUsesReviseIds:
         assert _revise_ids(workdir) == ["RHAISTRAT-2"]
         assert (workdir / "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md").exists()
         assert not (workdir / "artifacts/epic-reviews/RHAISTRAT-2-decomp-review.md").exists()
+
+
+class TestStaleEpicsClearedBeforeDecompose:
+    """Issue #110: epic files from an earlier attempt must not survive into a
+    re-decomposition, where submit, scoring and DAG metrics would pick them up."""
+
+    EPIC_FILES = ("{}-E001.md", "{}-E001-ai-signals.md", "{}-E002.md",
+                  "{}-E002-ai-signals.md", "{}-BRANCH-A-E003.md",
+                  "{}-BRANCH-A-E003-ai-signals.md")
+
+    def _epics(self, workdir, strat_id):
+        epics = workdir / "artifacts/epic-tasks"
+        for name in self.EPIC_FILES:
+            (epics / name.format(strat_id)).write_text("x")
+        return [epics / name.format(strat_id) for name in self.EPIC_FILES]
+
+    def _active(self, workdir, *ids):
+        (workdir / "tmp/pipeline-active-ids.txt").write_text(
+            "".join(f"{i}\n" for i in ids))
+
+    def test_strategy_without_summary_loses_its_epic_files(self, workdir):
+        self._active(workdir, "RHAISTRAT-1")
+        stale = self._epics(workdir, "RHAISTRAT-1")
+        # Another strategy's files, including one whose key extends the ID.
+        other = self._epics(workdir, "RHAISTRAT-2") + \
+            self._epics(workdir, "RHAISTRAT-12")
+        nxt, _ = advance({"phase": "FETCH"})
+        assert nxt == "DECOMPOSE"
+        assert not [p for p in stale if p.exists()]
+        assert all(p.exists() for p in other)
+
+    def test_incomplete_summary_is_re_decomposed_from_scratch(self, workdir):
+        self._active(workdir, "RHAISTRAT-1")
+        stale = self._epics(workdir, "RHAISTRAT-1")
+        summary = workdir / "artifacts/epic-tasks/RHAISTRAT-1-decomposition.md"
+        _write_md(summary, {"parent_strat": "RHAISTRAT-1", "epic_count": 3})
+        advance({"phase": "FETCH"})
+        assert not [p for p in stale if p.exists()]
+        assert summary.exists()
+
+    def test_complete_decomposition_keeps_its_epic_files(self, workdir):
+        """DECOMPOSE skips a strategy with a complete summary, so its epic
+        files are the current plan, not stale."""
+        self._active(workdir, "RHAISTRAT-1")
+        kept = self._epics(workdir, "RHAISTRAT-1")
+        _write_md(workdir / "artifacts/epic-tasks/RHAISTRAT-1-decomposition.md",
+                  {"parent_strat": "RHAISTRAT-1", "epic_count": 3,
+                   "decompose_complete": True})
+        advance({"phase": "FETCH"})
+        assert all(p.exists() for p in kept)
+
+    def test_dry_run_removes_nothing(self, workdir):
+        self._active(workdir, "RHAISTRAT-1")
+        kept = self._epics(workdir, "RHAISTRAT-1")
+        assert advance({"phase": "FETCH"}, dry_run=True)[0] == "DECOMPOSE"
+        assert all(p.exists() for p in kept)
+
+    @pytest.mark.parametrize("phase", ["REVIEW_DECOMP", "REVISE_DECOMP",
+                                       "RE_REVISE"])
+    def test_revise_loop_never_clears_epic_files(self, workdir, phase):
+        """The revise agent edits existing epic files; the summaries here lack
+        decompose_complete, so only the phase keeps them from being cleared."""
+        _setup(workdir, {"RHAISTRAT-1": FAIL})
+        (workdir / "tmp/pipeline-revise-ids.txt").write_text("RHAISTRAT-1\n")
+        kept = self._epics(workdir, "RHAISTRAT-1")
+        advance({"phase": phase})
+        assert all(p.exists() for p in kept)
 
 
 class TestReReviewAfterUnchangedRevision:
