@@ -39,6 +39,8 @@ repository yourself. Repository keys come only from verified result files.
    repository — for example an API change and a dependent operator
    change, or code versus documentation — are separate epics. The
    architectural and work-product axes of Step 5 Rule 2 still apply.
+   Overlapping HLRs (Step 4) in the same repository are one change and
+   stay one epic.
 4. **Slices outside the resolved set, or an unresolved strategy.** When a
    slice of the work clearly belongs to a repository outside the resolved
    set — or when the strategy itself is unresolved — resolve that work
@@ -169,6 +171,7 @@ Multiple independent unknowns can produce multiple Investigation epics, even for
 
 **Precondition:** This step only runs for strategies that were NOT triaged in Step 0. If Step 0 produced a below-threshold or docs-only result, the strategy is already a single epic — do not apply priority-split logic.
 
+- Consolidate overlapping HLRs first: before mapping, compare the HLRs pairwise. Two HLRs overlap when they describe the same capability, or would build the same data structure, UI surface, or API endpoint, in different words — a restatement, or a refinement of the same view (e.g. "view selected runs side by side" and "a diff view highlighting what changed between two runs" are one comparison surface). Map overlapping HLRs to **one** epic, list all of them in that epic's HLR Traceability, and give it the highest priority among them. The priority split below never separates overlapping HLRs, whatever their priority labels. Overlap is about what gets built, not shared vocabulary: an HLR that adds a separate surface or touches a different component (e.g. a link into the comparison from another component) is not an overlap, even when it mentions the same feature. Note each consolidation in the decomposition summary's HLR Traceability Matrix.
 - Each P0/P1/P2 requirement must map to one or more epics
 - Every HLR must be covered — no orphaned requirements
 - Priority inheritance: prerequisite epic inherits the highest priority of all HLRs it transitively enables
