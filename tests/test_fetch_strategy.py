@@ -1127,7 +1127,7 @@ class TestChildEpicsPolicy:
         assert fm["workload_id"] == "rhai-initiative"
 
 
-class TestRoundFourFixes:
+class TestWorkloadFetchEdges:
     def test_workload_strategy_validates_through_schema(self, tmp_path,
                                                         monkeypatch):
         """workload_id in the frontmatter must survive the strat-task

@@ -70,6 +70,10 @@ python3 scripts/frontmatter.py schema strat-task
 python3 scripts/frontmatter.py schema epic-task
 python3 scripts/frontmatter.py schema decomp-review
 
+# With a workload's producer contract appended (ADR 0166): exact rubric
+# criterion names and canonical component names for typed writes
+python3 scripts/frontmatter.py schema epic-task --workload rhai-initiative
+
 # Set/update frontmatter on a file
 python3 scripts/frontmatter.py set <path> field=value field=value ...
 
@@ -97,11 +101,14 @@ python3 scripts/state.py timestamp                    # Print current UTC time (
 
 Read operations use the Jira REST API via `scripts/fetch_strategy.py`.
 
-### Write Operations (attach decomposition, apply labels)
+### Write Operations (submit epics, apply labels)
 
-Write operations use `scripts/attach_decomposition.py` to:
-- Attach decomposition output as a file to the RHAISTRAT
-- Apply `decomp-ready` label
+Write operations use `scripts/submit.py` to create the epic DAG in the
+workload's submission project, link dependencies, and label the source
+strategy with the workload's `processed_label`
+(`epic-creator-auto-decomposed` by default). A real run re-checks the
+live source's approval labels and content freshness before the first
+write; a `--dry-run` validates the full artifact set without any HTTP.
 
 In repository mode, `scripts/submit.py` additionally writes, per epic — only when
 `EPIC_CREATOR_REPOSITORY_MODE=true` is set in the submit process's own environment;

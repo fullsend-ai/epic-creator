@@ -542,6 +542,14 @@ def _purge_foreign_sources(state):
             print(f"  removed stale {src} (fetched under "
                   f"{data.get('workload_id') if data else 'no'} workload)",
                   file=sys.stderr)
+            # The strategy's downstream artifacts were produced under
+            # the foreign workload too — stale epic files would
+            # otherwise ride into this run's submission glob.
+            for pattern in (f"artifacts/epic-tasks/{sid}-*.md",
+                            f"artifacts/epic-reviews/{sid}-*.md"):
+                for stale in glob.glob(pattern):
+                    os.remove(stale)
+                    print(f"  removed stale {stale}", file=sys.stderr)
 
 
 def _gate_pass_score(state):

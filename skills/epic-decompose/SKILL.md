@@ -144,6 +144,8 @@ agents:
   - prompt_file: skills/epic-decompose/prompts/decompose-agent.md
     vars: |
       ID=<source-id>
+      POLICY_FILE=workloads/policies/rhai/v1/decompose.md
+      ARTIFACT_TEMPLATE=workloads/policies/rhai/v1/artifacts.md
 ```
 
 ## Teardown
