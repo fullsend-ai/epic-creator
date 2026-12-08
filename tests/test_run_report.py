@@ -1107,3 +1107,95 @@ class TestCheckReportBombs:
         problems = out["result"]
         assert len(problems) == 1
         assert "not parseable YAML" in problems[0]
+
+
+class TestZeroStrategyRun:
+    """An existing but empty IDs file is a valid zero-strategy run."""
+
+    def _state(self, workdir):
+        (workdir / "tmp/pipeline-state.yaml").write_text(yaml.dump({
+            "phase": "DONE", "batch_size": 25, "start_time": START}))
+
+    def test_generator_empty_ids_file_writes_empty_report(
+            self, workdir, monkeypatch):
+        (workdir / "tmp/pipeline-all-ids.txt").write_text("")
+        _run(monkeypatch)
+        report = yaml.safe_load((workdir / REPORT).read_text())
+        assert report["started"] == START
+        assert report["total"] == 0
+        assert report["results"] == []
+
+    def test_generator_missing_ids_file_still_fails(
+            self, workdir, monkeypatch, capsys):
+        (workdir / "tmp/pipeline-all-ids.txt").unlink()
+        with pytest.raises(SystemExit) as exc:
+            _run(monkeypatch)
+        assert exc.value.code == 1
+        assert "No IDs to report on" in capsys.readouterr().err
+        assert not (workdir / REPORT).exists()
+
+    def test_publisher_empty_ids_file_writes_empty_report(self, workdir):
+        self._state(workdir)
+        (workdir / "tmp/pipeline-all-ids.txt").write_text("")
+        result = subprocess.run(
+            [sys.executable, str(PUBLISHER), str(workdir)],
+            capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, result.stderr
+        report = yaml.safe_load((workdir / REPORT).read_text())
+        assert report["total"] == 0
+        assert report["results"] == []
+
+    def test_publisher_missing_ids_file_still_fails(self, workdir):
+        self._state(workdir)
+        (workdir / "tmp/pipeline-all-ids.txt").unlink()
+        result = subprocess.run(
+            [sys.executable, str(PUBLISHER), str(workdir)],
+            capture_output=True, text=True, timeout=60)
+        assert result.returncode == 1
+        assert "tmp/pipeline-all-ids.txt is missing" in result.stderr
+        assert not (workdir / REPORT).exists()
+
+    def _init(self, workdir):
+        # init imports the repository-resolution helpers from the skill.
+        shutil.copytree(ROOT / "skills/repository-resolution",
+                        workdir / "skills/repository-resolution",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        return _pipeline(workdir, "init")
+
+    def test_init_discards_stale_empty_ids_file(self, pipeline_dir):
+        """A stale empty ids file must not satisfy REPORT before discovery."""
+        ids = pipeline_dir / "tmp/pipeline-all-ids.txt"
+        ids.write_text("")
+        result = self._init(pipeline_dir)
+        assert result.returncode == 0, result.stderr
+        assert not ids.exists()
+        assert _pipeline(pipeline_dir, "set-phase", "REPORT").returncode == 0
+        result = _pipeline(pipeline_dir, "run-phase")
+        assert result.returncode != 0
+        assert "No IDs to report on" in result.stderr
+        assert not (pipeline_dir / "artifacts/decompose-runs").exists() or \
+            not list((pipeline_dir / "artifacts/decompose-runs").glob("*"))
+
+    def test_empty_ids_file_written_after_init_is_accepted(
+            self, pipeline_dir):
+        result = self._init(pipeline_dir)
+        assert result.returncode == 0, result.stderr
+        (pipeline_dir / "tmp/pipeline-all-ids.txt").write_text("")
+        assert _pipeline(pipeline_dir, "set-phase", "REPORT").returncode == 0
+        result = _pipeline(pipeline_dir, "run-phase")
+        assert result.returncode == 0, result.stderr
+        report = list(
+            (pipeline_dir / "artifacts/decompose-runs").glob("*.yaml"))
+        assert len(report) == 1
+        assert yaml.safe_load(report[0].read_text())["total"] == 0
+
+    def test_post_script_publishes_empty_report(self, pipeline_dir, tmp_path):
+        (pipeline_dir / "tmp/pipeline-all-ids.txt").write_text("")
+        assert _pipeline(pipeline_dir, "run-phase").returncode == 0
+        assert _pipeline(pipeline_dir, "next-action").returncode == 0
+        assert _pipeline(pipeline_dir, "get-phase").stdout.strip() == "DONE"
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode == 0, result.stderr
+        report = yaml.safe_load((target / REPORT).read_text())
+        assert report["total"] == 0
+        assert report["results"] == []

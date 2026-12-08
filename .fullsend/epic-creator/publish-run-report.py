@@ -206,9 +206,10 @@ def load_inputs(root):
     ids_text = _read_text(root, "tmp/pipeline-all-ids.txt")
     if ids_text is None:
         raise ReportError("tmp/pipeline-all-ids.txt is missing")
+    # An existing but empty file means discovery succeeded and selected
+    # nothing: a valid zero-strategy run (total: 0, results: []). A missing
+    # file is still an error.
     ids = [line.strip() for line in ids_text.splitlines() if line.strip()]
-    if not ids:
-        raise ReportError("no strategy IDs to report on")
     bad = [i for i in ids if not STRAT_ID_RE.match(i)]
     if bad:
         raise ReportError(f"invalid strategy IDs: {bad!r}")

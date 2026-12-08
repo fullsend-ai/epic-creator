@@ -45,6 +45,20 @@ Print `[DECOMPOSE] JQL: <jql>` from stderr output.
 
 If fetching fails, stop the run and report the script's error.
 
+**Zero strategies**: if the fetch succeeded but selected nothing (it printed
+`No work to decompose.` and `tmp/pipeline-all-ids.txt` is empty, e.g. every
+strategy was skipped by `--skip-if-has-epics`), skip Bootstrap and batching
+and go straight to the report:
+
+```bash
+python3 scripts/pipeline_state.py set-phase REPORT
+```
+
+Then run the Dispatch Loop as usual: it returns `run_script` for `REPORT`,
+which writes a run report with `total: 0` and `results: []`, and then `done`.
+Never set the phase to `DONE` yourself and never write the report by hand.
+This path is only for a successful fetch; a failed fetch still stops the run.
+
 **Explicit mode**:
 
 ```bash
@@ -132,5 +146,7 @@ After phase reaches `DONE`:
 ```bash
 python3 scripts/batch_summary.py --counts-only $(python3 scripts/state.py read-ids tmp/pipeline-all-ids.txt)
 ```
+
+Skip this summary on a zero-strategy run: there are no IDs to summarize.
 
 $ARGUMENTS

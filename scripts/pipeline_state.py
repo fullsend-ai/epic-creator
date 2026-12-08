@@ -566,6 +566,11 @@ def cmd_init(args):
     os.makedirs("tmp", exist_ok=True)
     for f in glob.glob("tmp/pipeline-batch-*-ids.txt"):
         os.remove(f)
+    # An empty ids file is a valid zero-strategy run only when discovery
+    # wrote it in this run; a stale one from a previous run must not satisfy
+    # REPORT before discovery has run.
+    if os.path.exists("tmp/pipeline-all-ids.txt"):
+        os.remove("tmp/pipeline-all-ids.txt")
     if os.path.exists(DISPATCH_MARKER):
         os.remove(DISPATCH_MARKER)
     # Clear stale resolve-completion markers: preparation only runs for

@@ -273,13 +273,19 @@ def _remove_report(path):
 
 
 def _load_ids(ids):
+    """Return the IDs to report on, or None when they are unavailable.
+
+    An existing but empty IDs file means discovery succeeded and selected
+    nothing (e.g. --skip-if-has-epics skipped every strategy): that is a
+    valid empty list. A missing file means the IDs are unavailable.
+    """
     if ids:
         return ids
     ids_file = "tmp/pipeline-all-ids.txt"
     if os.path.exists(ids_file):
         with open(ids_file) as f:
             return [line.strip() for line in f if line.strip()]
-    return []
+    return None
 
 
 def check_report(path, ids):
@@ -315,7 +321,7 @@ def main():
     opts = parser.parse_args()
 
     ids = _load_ids(opts.ids)
-    if not ids:
+    if ids is None:
         print("No IDs to report on", file=sys.stderr)
         sys.exit(1)
 
