@@ -39,6 +39,8 @@ repository yourself. Repository keys come only from verified result files.
    repository — for example an API change and a dependent operator
    change, or code versus documentation — are separate epics. The
    architectural and work-product axes of Step 5 Rule 2 still apply.
+   Overlapping HLRs (Step 4) in the same repository are one change and
+   stay one epic.
 4. **Slices outside the resolved set, or an unresolved strategy.** When a
    slice of the work clearly belongs to a repository outside the resolved
    set — or when the strategy itself is unresolved — resolve that work
@@ -169,6 +171,7 @@ Multiple independent unknowns can produce multiple Investigation epics, even for
 
 **Precondition:** This step only runs for strategies that were NOT triaged in Step 0. If Step 0 produced a below-threshold or docs-only result, the strategy is already a single epic — do not apply priority-split logic.
 
+- Consolidate overlapping HLRs first: before mapping, compare the HLRs pairwise. Two HLRs overlap when they describe the same capability, or would build the same data structure, UI surface, or API endpoint, in different words — a restatement, or a refinement of the same view (e.g. "show the running Pod's CPU and memory limits next to the previous revision" and "highlight which resource limits changed between the last two revisions" are one rollout-diff surface). Map overlapping HLRs to **one** epic, list all of them in that epic's HLR Traceability, and give it the highest priority among them. The priority split below never separates overlapping HLRs, whatever their priority labels. Overlap is about what gets built, not shared vocabulary: an HLR that adds a separate surface or touches a different component (e.g. an entry point from another component into this workflow) is not an overlap, even when it mentions the same feature. Note each consolidation in the decomposition summary's HLR Traceability Matrix.
 - Each P0/P1/P2 requirement must map to one or more epics
 - Every HLR must be covered — no orphaned requirements
 - Priority inheritance: prerequisite epic inherits the highest priority of all HLRs it transitively enables
@@ -185,7 +188,7 @@ Apply these rules to construct edges between epics:
 2. Same component + same team + same logical change → single epic. When splitting within a single component, split along two axes:
    - **Architectural sub-system boundaries**: backend API vs. frontend plugin, Go service vs. React UI, etc.
    - **Work-product type boundaries**: code implementation, content authoring (sample notebooks, tutorials, curated examples), and documentation are different kinds of work — they require different skills, different review criteria, and produce different PR review cycles. An epic that mixes code implementation with content authoring should be split even if the same team owns both. **Exception — incidental documentation touch-ups:** updating captions, screenshots, or references that fall out of a code change (no new content authored) is not a separate work stream — fold it into the originating epic as scope/acceptance criteria rather than a standalone `docs-authoring` epic. Only substantive content/documentation authoring (new tutorials, sample notebooks, curated examples, new or rewritten doc topics), or a strategy with `Documentation Support: Yes`, warrants a separate epic.
-   These axes take precedence when deciding where to draw epic boundaries within a component. Step 4 may additionally split by priority when features are genuinely deferrable — but the initial boundary structure should come from architecture and work-product type, not from walking down the HLR list. Never split such that two epics must build the same data structure, UI surface, or API endpoint independently.
+   These axes take precedence when deciding where to draw epic boundaries within a component. Step 4 then also splits by priority wherever the lower-priority features are distinct and deferrable (as Step 4 defines them) — but the initial boundary structure should come from architecture and work-product type, not from walking down the HLR list. Never split such that two epics must build the same data structure, UI surface, or API endpoint independently.
 
 ### Investigation Edges
 3. Investigation determines scope/existence of downstream work → blocking edge to all affected Implementations. Every downstream epic gated by an Investigation is a true gate (`remove` if the epic may not exist, `rewrite` if scope/approach changes, `add_remediation` if the investigation may reveal a problem requiring additional work) — record this in Step 8b when writing frontmatter. Bounded outcomes (≤3): conditional branches. Unbounded: phased decomposition.
