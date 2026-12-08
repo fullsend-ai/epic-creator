@@ -100,7 +100,7 @@ def _check_intake(issue_data, workload):
     key = issue_data["key"]
     fields = issue_data.get("fields", {})
     pattern = src.get("id_pattern")
-    if pattern and not re.match(pattern, key):
+    if pattern and not re.fullmatch(pattern, key):
         raise SystemExit(
             f"{key}: key does not match workload {wid} id_pattern {pattern}")
     project = fields.get("project", {}).get("key")

@@ -92,8 +92,19 @@ def _load_valid_components():
     validation is unavailable (component passthrough), whereas an
     empty set would mean no valid components exist.
     """
-    path = _from_workload(("planning", "components", "file"),
-                          COMPONENTS_PATH)
+    # The descriptor-controlled path is read as the component allowlist:
+    # keep it repo-relative and traversal-free. The legacy constant is
+    # trusted (and test-patchable with absolute paths).
+    wl = _current_workload()
+    desc_path = (((wl or {}).get("planning") or {})
+                 .get("components") or {}).get("file")
+    if desc_path:
+        if os.path.isabs(desc_path) or ".." in desc_path.split(os.sep):
+            raise SystemExit(
+                f"workload components path {desc_path!r} must be relative")
+        path = desc_path
+    else:
+        path = COMPONENTS_PATH
     if not os.path.exists(path):
         print(f"  WARNING: {path} not found — "
               f"run scripts/fetch_components.py to populate",
@@ -816,7 +827,7 @@ def _current_workload():
     return current_workload()
 
 
-def _verify_binding():
+def _verify_binding(artifacts_dir="artifacts"):
     """A bound run submits under the rules it was planned with (ADR 0166):
     re-check the state's binding digests before any Jira write. An
     existing but unreadable state file fails closed."""
@@ -836,7 +847,8 @@ def _verify_binding():
     if not state.get("workload_id"):
         return
     from pipeline_state import check_binding
-    if not check_binding(state):
+    if not check_binding(
+            state, artifacts_dir=artifacts_dir):
         raise SystemExit(
             "binding changed — submission refused; re-fetch and re-plan")
 
@@ -1027,7 +1039,7 @@ def main():
 
     # Before any Jira write: a bound run must still be bound to the
     # same workload, policies, and sources it was planned with (ADR 0166).
-    _verify_binding()
+    _verify_binding(args.artifacts_dir)
     # And its workload must resolve — fail closed, not legacy fallback.
     _current_workload()
 

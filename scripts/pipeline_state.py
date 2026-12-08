@@ -382,7 +382,7 @@ def _sha256_file(path):
     return h.hexdigest()
 
 
-def check_binding(state, dry_run=False):
+def check_binding(state, dry_run=False, artifacts_dir="artifacts"):
     """Re-check workload/policy/source digests at every boundary (ADR 0166).
 
     A run without a bound workload (legacy invocation) has nothing to
@@ -417,7 +417,7 @@ def check_binding(state, dry_run=False):
         return False
     recorded = state.get("source_digests") or {}
     for sid, dg in recorded.items():
-        src = f"artifacts/strat-tasks/{sid}.md"
+        src = f"{artifacts_dir}/strat-tasks/{sid}.md"
         if not os.path.exists(src) or _sha256_file(src) != dg:
             print(f"binding check: bound source {sid} changed or missing",
                   file=sys.stderr)
@@ -432,7 +432,7 @@ def check_binding(state, dry_run=False):
     if state.get("phase") != "BATCH_START":
         for sid in ([] if dry_run else
                     _read_ids("tmp/pipeline-active-ids.txt")):
-            src = f"artifacts/strat-tasks/{sid}.md"
+            src = f"{artifacts_dir}/strat-tasks/{sid}.md"
             if os.path.exists(src) and sid not in recorded:
                 print(f"binding check: unbound source {sid} present",
                       file=sys.stderr)
@@ -763,7 +763,7 @@ def cmd_init(args):
     opts = parser.parse_args(args)
     # Workload binding (ADR 0166): persist chosen descriptor + digests at init
     workload_state = {}
-    if getattr(opts, 'workload', None):
+    if opts.workload:
         try:
             from workload import load_registry, policy_digests, select_workload
             reg = load_registry()

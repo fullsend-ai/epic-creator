@@ -69,6 +69,19 @@ renaming later without a behavioral change:
 - Existing suite green; new negative tests (duplicate binding, missing attachment w/ fallback off, wrong issue type → reject before Jira write).
 - Fixture parity: RFE Creator `types/epic/type.yaml` + Strategy Creator `epic-decomposer-contract.yaml` gain Initiative rows.
 
+## Known residual
+
+FETCH completion is file existence. The BATCH_START purge removes
+strategy files fetched under a different workload (or legacy), so
+cross-workload leftovers re-run the door checks. A file fetched under
+the *same* workload in an earlier run is kept and completes FETCH
+without re-contacting Jira: its content is digest-bound (any change
+refuses resume and submission), but Jira-side drift since that fetch —
+labels removed, the processed label added — is not re-verified until
+the ADR's submission-time live recheck is implemented. Explicit-ID
+runs over such a leftover re-decompose instead of skipping. JQL-mode
+runs re-apply the checks at setup fetch and are unaffected.
+
 ## Open after this PR
 - Nothing owed to the ADR beyond what the plan's milestones build.
   The derivable-defaults principle ("optional with defaults — for

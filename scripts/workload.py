@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Workload registry loader for ADR 0166.
 
 Loads workloads/*.yaml, validates against workloads/_schema/workload.schema.json,
@@ -31,7 +30,7 @@ def _policy_digest(path: str) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
-def _load_defaults(workloads_dir):
+def _load_defaults(workloads_dir) -> dict:
     """Registry-level default values (ADR 0166): data, not code.
 
     Returns {} when the file is absent — defaults are optional.
@@ -50,7 +49,7 @@ def _load_defaults(workloads_dir):
     return defaults
 
 
-def _merge_block_defaults(target, entries):
+def _merge_block_defaults(target, entries) -> dict:
     """Merge default entries into one descriptor block, per key.
 
     Explicit descriptor values always win. A dict-valued default merges
@@ -70,7 +69,7 @@ def _merge_block_defaults(target, entries):
         target[key] = value
 
 
-def _apply_defaults(raw, defaults):
+def _apply_defaults(raw, defaults) -> dict:
     """Fill absent descriptor keys from registry defaults.
 
     A dict-valued default applies to the same-named block; any other
@@ -91,7 +90,16 @@ def _apply_defaults(raw, defaults):
     return raw
 
 
-def load_registry(workloads_dir=WORKLOADS_DIR):
+def load_registry(workloads_dir=WORKLOADS_DIR) -> dict:
+    """Load and validate the whole workload registry.
+
+    Reads every top-level *.yaml in workloads_dir (skipping _-prefixed
+    metadata files), fills registry defaults, validates against the
+    co-located schema, rejects duplicate ids and duplicate
+    (project, issue_type) intake bindings, and attaches the descriptor
+    digest, per-policy digests, and the parsed scoring policy. Returns
+    {workload_id: descriptor}.
+    """
     workloads_dir = pathlib.Path(workloads_dir)
     schema = json.loads(
         (workloads_dir / "_schema" / "workload.schema.json").read_text())
@@ -125,7 +133,7 @@ def load_registry(workloads_dir=WORKLOADS_DIR):
         # confine them under workloads/policies no matter what the
         # descriptor says (the schema pattern is the first line of
         # defense; this is the second).
-        policies_root = (WORKLOADS_DIR / "policies").resolve()
+        policies_root = (pathlib.Path(workloads_dir) / "policies").resolve()
         for pk in POLICY_KEYS:
             pp = data.get("planning", {}).get(pk)
             if pp and not pathlib.Path(pp).resolve().is_relative_to(
@@ -173,7 +181,7 @@ def select_workload(workload_id: str | None, source_issue: dict | None = None, r
     raise ValueError("no workload selected: pass --workload or a source issue")
 
 
-def current_workload(state_file=STATE_FILE):
+def current_workload(state_file=STATE_FILE) -> dict | None:
     """The run's selected workload descriptor (ADR 0166), or None.
 
     The workload is chosen once at entry and persisted in pipeline

@@ -79,13 +79,14 @@
         },
         "handoff_type": {
           "type": "string",
-          "description": "Shared: from_type"
+          "description": "Shared: from_type. Informational: records the upstream handoff type; no consumer branches on it yet (ADR 0166 cross-station contract, consumed when Strategy Creator integration lands)."
         },
         "identity_fields": {
           "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "description": "Informational: identity fields carried through the handoff; part of the digest-bound contract, not yet read by code."
         }
       }
     },
@@ -112,7 +113,8 @@
           ],
           "properties": {
             "relation": {
-              "type": "string"
+              "type": "string",
+              "description": "Informational: 'parent' is the only implemented relation; submit always parents epics to the source strategy."
             }
           },
           "additionalProperties": false
@@ -191,7 +193,8 @@
           ],
           "properties": {
             "project": {
-              "type": "string"
+              "type": "string",
+              "description": "Informational: the project whose components the file lists."
             },
             "file": {
               "type": "string"

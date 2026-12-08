@@ -72,8 +72,6 @@ SCHEMAS = {
             "type": "string",
             "required": False,
             "default": "",
-            "description": "ID of the workload whose door checks admitted "
-                           "this source (ADR 0166); empty for legacy fetches.",
         },
     },
     "epic-task": {
