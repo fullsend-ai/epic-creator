@@ -58,7 +58,9 @@ Phase completion is detected purely from **artifact sentinels on disk**
 (`check_decompose_progress.py`): strat file existence, `decompose_complete: true`, review
 `score`, `revised` non-None. Between decompose/revise and review,
 `scripts/compute_ai_scores.py` deterministically derives `ai_implementability` /
-`ai_implementability_score` from agent-scored signals (agents must not set these).
+`ai_implementability_score` from agent-scored signals (agents must not set these), and
+`scripts/compute_dag_metrics.py` derives the summary's `epic_count` and `critical_path_length`
+from the epic files (agent-typed values are provisional).
 
 ## Execution Mode
 
@@ -146,7 +148,7 @@ mode):
 5. Dispatch loop on `next-action`: BATCH_START → FETCH → [RESOLVE_REPOSITORIES, when
    `EPIC_CREATOR_REPOSITORY_MODE=true` (ADR-0176): resolve each strategy's repositories,
    verify the results, drop strategies whose result fails verification] → DECOMPOSE →
-   (`compute_ai_scores.py`) → REVIEW_DECOMP → REVISE_DECOMP (skipped for IDs
+   (`compute_ai_scores.py`, `compute_dag_metrics.py`) → REVIEW_DECOMP → REVISE_DECOMP (skipped for IDs
    whose first review is a clean pass) → RE_REVIEW/RE_REVISE loop (cap 2 cycles) → BATCH_DONE →
    ERROR_COLLECT (one retry batch) → REPORT → DONE. After every wave the next Bash call
    **must** be `pipeline_state.py wait-for-wave` (exit 3 → re-run).

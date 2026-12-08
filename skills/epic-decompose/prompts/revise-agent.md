@@ -111,6 +111,8 @@ As your **final action** — only after Step 4 passes — run the single `frontm
 python3 scripts/frontmatter.py set artifacts/epic-tasks/{ID}-decomposition.md epic_count=<N> critical_path_length=<N> revised=<true|false>
 ```
 
+Pass your current `epic_count` and `critical_path_length` here; they are provisional. Once `revised` is set, the pipeline recomputes both from the epic files (`scripts/compute_dag_metrics.py`) and overwrites them. Do not run that script yourself during revision: it rewrites the summary frontmatter and re-inserts `revised: false`, which the pipeline reads as revision complete.
+
 Use `revised=true` if any file changed in Step 2 **or Step 4** (a revision that needed no Step 2 corrections but fixed an `INVALID` or other inconsistency during Step 4 must not be marked unchanged). Use `revised=false` only if no file changed at all.
 
 Do not return a summary. Your work is complete when you have set `revised`. The pipeline uses this field to detect that the revision agent has finished.
