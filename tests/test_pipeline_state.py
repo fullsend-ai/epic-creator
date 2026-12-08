@@ -527,6 +527,8 @@ class TestVerifyBeforeDone:
         assert "RHAISTRAT-2-E001.md was modified while sealing" in err
 
     def test_missing_manifest_blocks_done(self, pipeline, capsys):
+        (pipeline / "tmp/pipeline-all-ids.txt").write_text(
+            "RHAISTRAT-1\nRHAISTRAT-2\n")
         assert "no validated-state manifest" in _report_blocked(capsys)
 
     def test_symlinked_domain_is_not_sealed(self, pipeline, tmp_path_factory):

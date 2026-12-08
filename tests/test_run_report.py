@@ -1190,6 +1190,14 @@ class TestZeroStrategyRun:
                         ignore=shutil.ignore_patterns("__pycache__"))
         return _pipeline(workdir, "init")
 
+    def _set_report_phase(self, workdir):
+        # set-phase accepts only BATCH_START (issue #85), so jumping to
+        # REPORT is simulated by editing the state file directly.
+        path = workdir / "tmp/pipeline-state.yaml"
+        state = yaml.safe_load(path.read_text())
+        state["phase"] = "REPORT"
+        path.write_text(yaml.dump(state))
+
     def test_init_discards_stale_empty_ids_file(self, pipeline_dir):
         """A stale empty ids file must not satisfy REPORT before discovery."""
         ids = pipeline_dir / "tmp/pipeline-all-ids.txt"
@@ -1197,7 +1205,7 @@ class TestZeroStrategyRun:
         result = self._init(pipeline_dir)
         assert result.returncode == 0, result.stderr
         assert not ids.exists()
-        assert _pipeline(pipeline_dir, "set-phase", "REPORT").returncode == 0
+        self._set_report_phase(pipeline_dir)
         result = _pipeline(pipeline_dir, "run-phase")
         assert result.returncode != 0
         assert "No IDs to report on" in result.stderr
@@ -1209,7 +1217,7 @@ class TestZeroStrategyRun:
         result = self._init(pipeline_dir)
         assert result.returncode == 0, result.stderr
         (pipeline_dir / "tmp/pipeline-all-ids.txt").write_text("")
-        assert _pipeline(pipeline_dir, "set-phase", "REPORT").returncode == 0
+        self._set_report_phase(pipeline_dir)
         result = _pipeline(pipeline_dir, "run-phase")
         assert result.returncode == 0, result.stderr
         report = list(

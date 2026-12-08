@@ -416,6 +416,8 @@ def _load_manifest():
 def _verify_validated_state():
     """Compare, null-score check, compare again. Returns a list of problems."""
     if not os.path.exists(STATE_MANIFEST_FILE):
+        if not _read_ids("tmp/pipeline-all-ids.txt"):
+            return []  # zero-strategy run: no agent phase, nothing consumed
         return [f"no validated-state manifest at {STATE_MANIFEST_FILE}"]
     manifest = _load_manifest()
     first = _manifest_mismatches(manifest)
@@ -724,8 +726,10 @@ def _transition(state, dry_run):
                 _set_sealed(True)
                 # A write landing between the last comparison and the seal
                 # went unchecked: compare once more now that it is sealed.
-                problems = [f"{p} while sealing"
-                            for p in _manifest_mismatches(_load_manifest())]
+                if os.path.exists(STATE_MANIFEST_FILE):
+                    problems = [
+                        f"{p} while sealing"
+                        for p in _manifest_mismatches(_load_manifest())]
             if problems:
                 print("ERROR: late writer detected: the artifacts no longer"
                       " match the state the pipeline validated. DONE is"
