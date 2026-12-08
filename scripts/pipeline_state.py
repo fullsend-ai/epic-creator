@@ -465,6 +465,12 @@ def _policy_file_for(state, stage):
     return path
 
 
+def _valid_issue_id(sid):
+    """The IDs files are shared input: every use of an ID in a path
+    goes through this, not just the purge."""
+    return bool(re.fullmatch(r"[A-Z][A-Z0-9]*-\d+", sid))
+
+
 def _record_source_digests(state):
     """Bind fetched strategy files into state at the FETCH boundary.
 
@@ -473,6 +479,8 @@ def _record_source_digests(state):
     """
     digests = state.setdefault("source_digests", {})
     for sid in _read_ids("tmp/pipeline-active-ids.txt"):
+        if not _valid_issue_id(sid):
+            continue
         src = f"artifacts/strat-tasks/{sid}.md"
         if os.path.exists(src):
             digests[sid] = _sha256_file(src)
@@ -494,7 +502,7 @@ def _purge_foreign_sources(state):
         return
     from artifact_utils import read_frontmatter
     for sid in _read_ids("tmp/pipeline-active-ids.txt"):
-        if not re.fullmatch(r"[A-Z][A-Z0-9]*-\d+", sid):
+        if not _valid_issue_id(sid):
             # The IDs file is shared input; never let a crafted entry
             # turn the purge into a path traversal.
             print(f"binding purge: refusing non-issue id {sid!r}",
@@ -668,10 +676,22 @@ def advance(state, dry_run=False):
     if phase == "REVISE_CHECK":
         revise_ids = _read_ids("tmp/pipeline-revise-ids.txt")
         failing_ids = []
+        # The same threshold that gates submission decides whether a
+        # re-review passed: otherwise a below-threshold pass exits the
+        # revise loop straight into a submission that refuses it.
+        threshold = _gate_pass_score(state)
         for strat_id in revise_ids:
             review_path = f"artifacts/epic-reviews/{strat_id}-decomp-review.md"
-            if not _review_passed(review_path):
-                failing_ids.append(strat_id)
+            if os.path.exists(review_path):
+                try:
+                    data, _ = read_frontmatter(review_path)
+                    score = data.get("score") if data else None
+                    if (data and (not data.get("pass", True)
+                                  or not isinstance(score, int)
+                                  or score < threshold)):
+                        failing_ids.append(strat_id)
+                except Exception:
+                    pass
         cycle = state.get("revise_cycle", 0)
         if failing_ids and cycle < 2:
             if not dry_run:

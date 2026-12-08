@@ -113,8 +113,8 @@ def _check_intake(issue_data, workload):
         raise SystemExit(
             f"{key}: issue type {itype!r} does not match workload {wid} "
             f"issue type {src.get('issue_type')}")
-    missing = [l for l in (src.get("ready_labels") or [])
-               if l not in set(fields.get("labels") or [])]
+    missing = [label for label in (src.get("ready_labels") or [])
+               if label not in set(fields.get("labels") or [])]
     if missing:
         raise SystemExit(
             f"{key}: missing approval labels for workload {wid}: "

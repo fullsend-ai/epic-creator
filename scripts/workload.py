@@ -49,7 +49,7 @@ def _load_defaults(workloads_dir) -> dict:
     return defaults
 
 
-def _merge_block_defaults(target, entries) -> dict:
+def _merge_block_defaults(target, entries) -> None:
     """Merge default entries into one descriptor block, per key.
 
     Explicit descriptor values always win. A dict-valued default merges
@@ -143,8 +143,15 @@ def load_registry(workloads_dir=WORKLOADS_DIR) -> dict:
                     f"{policies_root}")
         scoring_path = data.get("planning", {}).get("scoring")
         if scoring_path:
-            data["_scoring"] = yaml.safe_load(
+            scoring = yaml.safe_load(
                 pathlib.Path(scoring_path).read_text()) or {}
+            pass_score = scoring.get("pass_score")
+            if not isinstance(pass_score, int) or isinstance(pass_score, bool) \
+                    or pass_score < 1:
+                raise ValueError(
+                    f"workload {wid}: scoring pass_score must be a positive "
+                    f"integer, got {pass_score!r}")
+            data["_scoring"] = scoring
         by_id[wid] = data
         bindings[key] = wid
     if not by_id:
