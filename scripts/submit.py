@@ -1087,9 +1087,28 @@ def main():
             print(f"  SKIP: Review did not pass (or not found)")
             total_skipped += 1
             continue
+        # Workload identity (ADR 0166): under a bound workload, only
+        # strategies fetched under that workload may be submitted — a
+        # decomposition from a legacy run or another workload is not
+        # ours to publish.
+        workload = _current_workload()
+        if workload:
+            strat_path = os.path.join(args.artifacts_dir, "strat-tasks",
+                                      f"{strat_id}.md")
+            try:
+                source_fm, _ = read_frontmatter(strat_path)
+            except Exception:
+                source_fm = None
+            fetched_under = (source_fm or {}).get("workload_id")
+            if fetched_under != workload["id"]:
+                print(f"  SKIP: {strat_id} was fetched under "
+                      f"{fetched_under or 'no bound workload'}, not "
+                      f"{workload['id']}")
+                total_skipped += 1
+                continue
         # Workload review gate (ADR 0166): configured thresholds decide
         # admission to submission; a failing gate routes to revise.
-        gate_problem = _enforce_review_gate(review_data, _current_workload())
+        gate_problem = _enforce_review_gate(review_data, workload)
         if gate_problem:
             print(f"  SKIP: Review gate: {gate_problem}")
             total_skipped += 1

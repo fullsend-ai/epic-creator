@@ -1,6 +1,10 @@
-# Code-enforced review thresholds (ADR 0166) — the single source for
-# routing and the submission gate. The rubric that produces the scores
-# lives in review.md; pass_score and zero_fails here are what code reads.
+# Review thresholds (ADR 0166). What code reads: pass_score — review
+# routing and the submission gate both compare the aggregate score
+# against it. The rest (criteria points, zero_fails) is the reviewer's
+# rubric, enforced through the review's pass flag per review.md: any
+# criterion at zero fails regardless of score. pass_score can therefore
+# only tighten beyond the rubric's own floor (a value below it changes
+# nothing — the pass flag already encodes the rubric threshold).
 schema_version: 1
 criteria:
   HLR Coverage: {points: 2}

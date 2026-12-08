@@ -22,6 +22,7 @@ import argparse
 import glob
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -488,6 +489,12 @@ def _purge_foreign_sources(state):
         return
     from artifact_utils import read_frontmatter
     for sid in _read_ids("tmp/pipeline-active-ids.txt"):
+        if not re.fullmatch(r"[A-Z][A-Z0-9]*-\d+", sid):
+            # The IDs file is shared input; never let a crafted entry
+            # turn the purge into a path traversal.
+            print(f"binding purge: refusing non-issue id {sid!r}",
+                  file=sys.stderr)
+            continue
         src = f"artifacts/strat-tasks/{sid}.md"
         if not os.path.exists(src):
             continue

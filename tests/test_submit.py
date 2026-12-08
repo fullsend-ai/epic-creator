@@ -1239,3 +1239,39 @@ class TestVerifyBinding:
         with open("tmp/pipeline-state.yaml", "w") as f:
             yaml.safe_dump({"phase": "DONE"}, f)
         _verify_binding()
+
+
+class TestSourceWorkloadIdentity:
+    """Under a bound workload, only strategies fetched under it submit."""
+
+    def _strat(self, tmp_dir, wid=None):
+        os.makedirs("artifacts/strat-tasks", exist_ok=True)
+        fm = {"strat_id": "RHAISTRAT-9999", "title": "T"}
+        if wid:
+            fm["workload_id"] = wid
+        with open("artifacts/strat-tasks/RHAISTRAT-9999.md", "w") as f:
+            f.write("---\n" + yaml.dump(fm) + "---\nbody\n")
+
+    def test_foreign_workload_source_skips(self, tmp_dir, capsys):
+        _setup_strategy()
+        self._strat(tmp_dir, "rhaistrat-strategy")
+        wl = {"id": "rhai-initiative"}
+        with patch("submit._current_workload", return_value=wl), \
+             patch("sys.argv", ["submit.py", "--dry-run",
+                                "RHAISTRAT-9999"]):
+            from submit import main
+            main()
+        assert "fetched under rhaistrat-strategy" in capsys.readouterr().out
+
+    def test_matching_workload_source_proceeds(self, tmp_dir, capsys):
+        _setup_strategy()
+        self._strat(tmp_dir, "rhai-initiative")
+        wl = {"id": "rhai-initiative", "_scoring": {"pass_score": 10}}
+        with patch("submit._current_workload", return_value=wl), \
+             patch("sys.argv", ["submit.py", "--dry-run",
+                                "RHAISTRAT-9999"]):
+            from submit import main
+            main()
+        out = capsys.readouterr().out
+        assert "fetched under" not in out
+        assert "DRY RUN" in out
