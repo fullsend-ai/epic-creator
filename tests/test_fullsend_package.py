@@ -566,6 +566,18 @@ def test_repository_skill_layout():
         assert len({asset.read_bytes() for asset in assets}) == 1
 
 
+def test_skill_forbids_inline_wave_work():
+    """The dispatcher must launch wave agents, never do their work (#104)."""
+    skill = (ROOT / "skills/epic-decompose/SKILL.md").read_text(encoding="utf-8")
+    rule_start = skill.index("## Wave Dispatch (critical)")
+    rule = skill[rule_start:skill.index("\n## ", rule_start + 1)]
+    assert "**Wave work is never executed inline.**" in rule
+    assert "read a wave's `prompt_file` and follow its instructions itself" in rule
+    assert "your next tool call is `wait-for-wave`" in rule
+    launch_step = skill[skill.index("**launch_wave**"):]
+    assert "Never do the agent's work inline" in launch_step
+
+
 def _compact_hook_commands(path):
     config = json.loads(path.read_text())
     return [

@@ -13,6 +13,17 @@ You run headless. **A response that contains only text and no tool call ends the
 
 In particular, after you launch a wave's Agent(s), do **not** write narration such as "the agent is running, waiting for it to complete." That text-only turn terminates the pipeline before the wave is collected. Your very next action, in the **same turn** as (or immediately after) the launch, MUST be the `wait-for-wave` Bash call. Do not describe what you are about to do — do it. Save any commentary for after the pipeline reaches `DONE`.
 
+## Wave Dispatch (critical)
+
+**Wave work is never executed inline.** Every agent in a `launch_wave` action MUST be launched as its own Agent call — one Agent call per entry in the `agents` list, every wave, every phase, including when the wave has a single agent. You are the dispatcher, not a worker. Doing the work yourself is forbidden even when it looks faster or simpler.
+
+Specifically, the dispatcher MUST NOT:
+- read a wave's `prompt_file` and follow its instructions itself;
+- write, edit, or set frontmatter on any wave artifact yourself (`artifacts/strat-tasks/`, `artifacts/repo-resolution/`, `artifacts/epic-tasks/`, `artifacts/epic-reviews/`) — the launched agents produce these, plus whatever `pipeline_state.py` writes through its own commands;
+- run a phase agent's scripts on its behalf in place of launching it.
+
+An inlined wave violates the pipeline's execution contract (each strategy's phase runs in its own agent, collected by `wait-for-wave`), so it is a protocol failure even if the artifacts look right. After launching a wave's Agent(s), your next tool call is `wait-for-wave` — never any work of the wave itself.
+
 ## Setup
 
 Parse `$ARGUMENTS` for:
@@ -116,6 +127,7 @@ Parse the YAML output for: `action`, `phase`, `message`, `agents`.
 - Build prompt: `"<vars>\n\nRead <prompt_file> and follow all instructions exactly."`
 - `vars` are pre-rendered KEY=VALUE lines with `{ID}` already substituted.
 - Launch as background Agent (with `subagent_type` if present).
+- Never do the agent's work inline instead of launching it (see Wave Dispatch) — not even for a one-agent wave.
 
 Immediately wait for completion. **Do not end your turn or emit any text after launching — your next tool call MUST be `wait-for-wave`:**
 
