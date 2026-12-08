@@ -130,6 +130,16 @@ def compute_metrics(strat_id, epic_dir=EPIC_DIR):
     return {"epic_count": len(epics), "critical_path_length": longest_chain(main, deps)}
 
 
+def _is_current(old, metrics):
+    """True if every existing value is an int (not a bool) equal to the computed one.
+
+    A plain ``old == metrics`` treats ``True == 1`` and ``3.0 == 3`` as equal,
+    which would leave a value that violates the integer schema in place.
+    """
+    return all(isinstance(old[k], int) and not isinstance(old[k], bool) and old[k] == v
+               for k, v in metrics.items())
+
+
 def compute_for_strategy(strat_id, epic_dir=EPIC_DIR):
     """Write the computed values into the summary.
 
@@ -144,7 +154,8 @@ def compute_for_strategy(strat_id, epic_dir=EPIC_DIR):
         metrics = compute_metrics(strat_id, epic_dir)
         data, _ = _read(summary)
         old = {k: data.get(k) for k in metrics}
-        if old != metrics:
+        current = _is_current(old, metrics)
+        if not current:
             try:
                 update_frontmatter(summary, dict(metrics), "decomp-summary")
             except ValidationError as exc:
@@ -154,7 +165,7 @@ def compute_for_strategy(strat_id, epic_dir=EPIC_DIR):
     except MetricsError as exc:
         print(f"  {strat_id}: NOT computed, summary left unchanged: {exc}", file=sys.stderr)
         return False
-    note = "" if old == metrics else (
+    note = "" if current else (
         f" (updated from {old['epic_count']}/{old['critical_path_length']})")
     print(f"  {strat_id}: epic_count={metrics['epic_count']} "
           f"critical_path_length={metrics['critical_path_length']}{note}", file=sys.stderr)

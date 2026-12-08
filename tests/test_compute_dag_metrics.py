@@ -159,6 +159,44 @@ class TestComputeForStrategy:
         data, _ = read_frontmatter(path)
         assert (data["epic_count"], data["critical_path_length"]) == (1, 1)
 
+    @staticmethod
+    def _raw_summary(epic_count, cpl, sid=SID):
+        """Write the summary by hand: write_frontmatter would reject non-int values."""
+        path = os.path.join(DIR, f"{sid}-decomposition.md")
+        with open(path, "w") as f:
+            f.write(f"---\nparent_strat: {sid}\nepic_count: {epic_count}\n"
+                    f"critical_path_length: {cpl}\n---\n")
+        return path
+
+    def test_boolean_value_equal_to_the_count_is_rewritten(self, tmp_dir):
+        _epic("E001")
+        path = self._raw_summary("true", 1)
+        assert compute_for_strategy(SID) is True
+        data, _ = read_frontmatter(path)
+        assert type(data["epic_count"]) is int and data["epic_count"] == 1
+        assert type(data["critical_path_length"]) is int and data["critical_path_length"] == 1
+
+    def test_float_value_equal_to_the_chain_is_rewritten(self, tmp_dir):
+        _epic("E001")
+        _epic("E002", ["E001"])
+        _epic("E003", ["E002"])
+        path = self._raw_summary(3, "3.0")
+        assert compute_for_strategy(SID) is True
+        data, _ = read_frontmatter(path)
+        assert type(data["critical_path_length"]) is int and data["critical_path_length"] == 3
+        assert type(data["epic_count"]) is int and data["epic_count"] == 3
+
+    def test_correct_integers_are_not_rewritten(self, tmp_dir, monkeypatch):
+        _epic("E001")
+        _epic("E002", ["E001"])
+        _summary(epic_count=2, cpl=2)
+
+        def update(*args, **kwargs):
+            raise AssertionError("summary rewritten although already correct")
+
+        monkeypatch.setattr(compute_dag_metrics, "update_frontmatter", update)
+        assert compute_for_strategy(SID) is True
+
     def test_cycle_leaves_summary_unchanged(self, tmp_dir):
         _epic("E001", ["E002"])
         _epic("E002", ["E001"])
