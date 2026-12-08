@@ -552,58 +552,167 @@ class TestHarnessWiring:
         assert result.returncode == 1
         assert "not loaded" in result.stdout
 
+    ARCH_URL = "https://github.com/opendatahub-io/architecture-context"
+
+    @staticmethod
+    def _upstream(path, releases, pointer=None):
+        """A local architecture-context: one directory per release and an
+        optional `architecture/early-access` pointer symlink."""
+        import subprocess
+        git_env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@e",
+                       GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@e")
+        path.mkdir(parents=True)
+        for release in releases:
+            (path / "architecture" / release).mkdir(parents=True)
+            (path / "architecture" / release / "PLATFORM.md").write_text(release)
+        if pointer:
+            (path / "architecture/early-access").symlink_to(pointer)
+        for args in (["init", "--quiet"], ["add", "-A"],
+                     ["commit", "--quiet", "-m", "releases"]):
+            subprocess.run(["git", *args], cwd=path, env=git_env, check=True,
+                           capture_output=True)
+        return path
+
+    def _legacy(self, workdir, upstream, tmp_path):
+        """Run the flag-off bootstrap with the upstream URL served locally;
+        curl fails, so nothing depends on the GitHub contents API."""
+        import subprocess
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        (bin_dir / "curl").write_text("#!/bin/sh\nexit 99\n")
+        (bin_dir / "curl").chmod(0o755)
+        env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}",
+                   EPIC_CREATOR_REPOSITORY_MODE="false",
+                   GIT_CONFIG_COUNT="1",
+                   GIT_CONFIG_KEY_0=f"url.{upstream}.insteadOf",
+                   GIT_CONFIG_VALUE_0=self.ARCH_URL)
+        env.pop("EPIC_SKIP_BOOTSTRAP", None)
+        script = os.path.join(self.ROOT, "scripts/fetch-architecture-context.sh")
+        return subprocess.run(["bash", script], cwd=workdir, env=env,
+                              capture_output=True, text=True, timeout=60)
+
     def test_flag_off_replaces_a_repository_mode_symlink(self, tmp_path):
         """A workspace that ran repository mode leaves .context as a
         symlink to the snapshot; a later flag-off run must clone fresh
         instead of running git against a directory that is not a repo
         and reporting success anyway."""
-        import subprocess
+        upstream = self._upstream(tmp_path / "upstream", ["rhoai-3.6"])
         workdir = tmp_path / "run"
         (workdir / ".context").mkdir(parents=True)
         (workdir / ".context/architecture-context").symlink_to(
             "../tmp/repo-resolution/sources/architecture")
-        bin_dir = tmp_path / "bin"
-        bin_dir.mkdir()
-        (bin_dir / "curl").write_text(
-            "#!/bin/sh\necho '[{\"name\": \"rhoai-3.6\"}]'")
-        (bin_dir / "git").write_text(
-            "#!/bin/sh\necho \"$*\" >> git.log\nexit 0")
-        for tool in ("curl", "git"):
-            (bin_dir / tool).chmod(0o755)
-        script = os.path.join(self.ROOT, "scripts/fetch-architecture-context.sh")
-        env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}",
-                   EPIC_CREATOR_REPOSITORY_MODE="false")
-        result = subprocess.run(["bash", script], cwd=workdir, env=env,
-                                capture_output=True, text=True)
+        result = self._legacy(workdir, upstream, tmp_path)
         assert result.returncode == 0, result.stderr
-        log = (workdir / "git.log").read_text()
-        assert "clone" in log, "the symlink must be replaced by a fresh clone"
-        assert not (workdir / ".context/architecture-context").is_symlink()
+        context = workdir / ".context/architecture-context"
+        assert not context.is_symlink()
+        assert (context / ".git").is_dir(), \
+            "the symlink must be replaced by a fresh clone"
+        assert (context / "architecture/rhoai-3.6/PLATFORM.md").is_file()
+
+    def test_flag_off_follows_the_early_access_pointer(self, tmp_path):
+        """The pointer wins over the listing, and moving it upstream moves
+        the next run: a release bump is one upstream commit."""
+        import subprocess
+        upstream = self._upstream(tmp_path / "upstream",
+                                  ["rhoai-3.6", "rhoai-3.7-ea.1", "rhoai-3.10"],
+                                  pointer="rhoai-3.6")
+        workdir = tmp_path / "run"
+        workdir.mkdir()
+        result = self._legacy(workdir, upstream, tmp_path)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip().endswith("architecture/rhoai-3.6")
+        context = workdir / ".context/architecture-context"
+        assert (context / "architecture/rhoai-3.6/PLATFORM.md").is_file()
+        assert not (context / "architecture/rhoai-3.10").exists()
+
+        (upstream / "architecture/early-access").unlink()
+        (upstream / "architecture/early-access").symlink_to("rhoai-3.7-ea.1")
+        subprocess.run(["git", "commit", "--quiet", "-am", "move pointer"],
+                       cwd=upstream, check=True, capture_output=True,
+                       env=dict(os.environ, GIT_AUTHOR_NAME="t",
+                                GIT_AUTHOR_EMAIL="t@e", GIT_COMMITTER_NAME="t",
+                                GIT_COMMITTER_EMAIL="t@e"))
+        result = self._legacy(workdir, upstream, tmp_path)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip().endswith("architecture/rhoai-3.7-ea.1")
+        assert (context / "architecture/rhoai-3.7-ea.1/PLATFORM.md").is_file()
+
+    def test_flag_off_without_pointer_selects_newest_numerically(self, tmp_path):
+        """No pointer: the newest numbered release, compared numerically —
+        rhoai-3.10 after rhoai-3.9, where a string sort picked rhoai-3.9."""
+        upstream = self._upstream(tmp_path / "upstream",
+                                  ["rhoai-2.25", "rhoai-3.9", "rhoai-3.10"])
+        workdir = tmp_path / "run"
+        workdir.mkdir()
+        result = self._legacy(workdir, upstream, tmp_path)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip().endswith("architecture/rhoai-3.10")
+        assert "early-access" in result.stderr  # the fallback is reported
+
+    def test_flag_off_fails_when_nothing_can_be_selected(self, tmp_path):
+        upstream = self._upstream(tmp_path / "upstream", ["odh"])
+        workdir = tmp_path / "run"
+        workdir.mkdir()
+        result = self._legacy(workdir, upstream, tmp_path)
+        assert result.returncode == 1
+        assert "Could not detect latest architecture version" in result.stdout
+
+    def test_both_modes_select_the_same_release(self, tmp_path):
+        """Repository mode selects with config/resolver.yaml's release
+        declaration; the flag-off script must pick the same directory from
+        the same upstream commit."""
+        import subprocess
+        sys.path.insert(0, os.path.join(self.ROOT, "skills",
+                                        "repository-resolution", "scripts"))
+        import sources
+        with open(os.path.join(self.ROOT, "config/resolver.yaml")) as f:
+            config = yaml.safe_load(f)
+        spec = next(s for s in config["sources"]
+                    if s["role"] == "architecture")["release"]
+        for i, (releases, pointer) in enumerate([
+                (["rhoai-3.6", "rhoai-3.7-ea.1"], "rhoai-3.6"),
+                (["rhoai-3.9", "rhoai-3.10", "rhoai-3.10-ea.1"], None)]):
+            upstream = self._upstream(tmp_path / f"upstream{i}", releases,
+                                      pointer=pointer)
+            head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=upstream,
+                                  check=True, capture_output=True,
+                                  text=True).stdout.strip()
+            expected = sources.select_release(upstream, head, spec)["selected"]
+            workdir = tmp_path / f"run{i}"
+            workdir.mkdir()
+            result = self._legacy(workdir, upstream, tmp_path)
+            assert result.returncode == 0, result.stderr
+            assert result.stdout.strip().endswith(f"architecture/{expected}")
 
     def test_flag_off_keeps_legacy_dynamic_detection(self):
-        """With the flag off, the script keeps main's behavior: detect the
-        newest rhoai-* folder dynamically; the resolver's manifest is
-        never read."""
+        """With the flag off, the script selects the release dynamically
+        (no hardcoded version) and never reads the resolver's manifest
+        or configuration."""
         with open(os.path.join(self.ROOT,
                                "scripts/fetch-architecture-context.sh")) as f:
             script = f.read()
-        assert "Could not detect latest architecture version" in script, \
-            "fetch-architecture-context.sh must keep main's dynamic " \
-            "version detection when the flag is off"
+        legacy = script[script.index("# Legacy path"):]
+        assert "Could not detect latest architecture version" in legacy
         assert 'ARCHITECTURE_VERSION="rhoai-' not in script, \
             "the version must not be hardcoded in the script"
+        code = "\n".join(line for line in legacy.splitlines()
+                         if not line.lstrip().startswith("#"))
+        assert "resolver.yaml" not in code and "manifest" not in code
 
-    def test_resolver_config_declares_one_architecture_version(self):
-        """resolver.yaml's architecture paths pin exactly one version —
-        the extraction the script relies on."""
+    def test_resolver_config_derives_the_architecture_version(self):
+        """resolver.yaml selects the release at load (pointer, numeric
+        fallback, optional pin) instead of hardcoding a version folder;
+        the component map is the selected release's."""
         with open(os.path.join(self.ROOT, "config/resolver.yaml")) as f:
             config = yaml.safe_load(f)
         source = next(s for s in config["sources"] if s["id"] == "architecture")
-        versions = {p.split("/")[1] for p in source["paths"]
-                    if p.startswith("architecture/rhoai-")}
-        assert len(versions) == 1, \
-            "the architecture source must declare exactly one rhoai-* " \
-            f"version folder, found {sorted(versions)}"
+        assert source["release"]["directory"] == "architecture"
+        assert source["release"]["pointer"] == "early-access"
+        assert "version" not in source["release"]
+        assert [p for p in source["paths"] if p.startswith("architecture/")] == \
+            ["architecture/{release}/"]
+        assert config["repository_data"]["path"] == \
+            "architecture/{release}/component-map.json"
 
     def test_sandbox_receives_flag_through_env_file(self):
         with open(os.path.join(self.ROOT, ".fullsend/epic-creator/epic-creator.yaml")) as f:

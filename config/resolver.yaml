@@ -14,20 +14,31 @@ version: 1
 group: rhai
 
 # Declared sources. The loader fetches each one, resolves `ref` to a commit
-# SHA, snapshots the declared `paths`, and records a content hash.
+# SHA, selects its release directory when it declares `release`, snapshots
+# the declared `paths`, and records a content hash.
 # `url` is credential-free HTTPS or `self` (this repository at its HEAD).
 sources:
   - id: architecture
     url: https://github.com/opendatahub-io/architecture-context
-    # The product version is pinned by the declared paths; the content
-    # tracks the branch head, so upstream fixes to the pinned version's
-    # docs are picked up on the next load. Each load records the commit it
-    # resolved to in the manifest, so a run's evidence is attributable
-    # either way, and a moved mapping key fails loudly at the first Phase 1
-    # lookup that uses it instead of silently mis-resolving.
+    # The content tracks the branch head. Each load records the commit it
+    # resolved to, and the release it selected, in the manifest, so a run's
+    # evidence is attributable either way.
     ref: main
+    # Which architecture/<release>/ directory `{release}` names below, decided
+    # at the resolved commit: the upstream `early-access` pointer (a symlink
+    # in architecture/), so a release bump is one upstream commit and this
+    # pipeline reads the same release as the other stations. Only when that
+    # pointer is absent, the newest numbered rhoai-* directory, comparing
+    # versions numerically (strat-creator's rule). Set `version` to pin one
+    # release instead (backtests, incident reproduction); it must exist at
+    # the resolved commit. Unset by default.
+    release:
+      directory: architecture
+      prefix: rhoai-
+      pointer: early-access
+      # version: rhoai-3.7-ea.1
     paths:
-      - architecture/rhoai-3.6/
+      - architecture/{release}/
       - overlays/
     role: architecture
 
@@ -40,13 +51,13 @@ sources:
       - config/rhai/component-repositories.yaml
     role: mapping
 
-# Where repository keys resolve to namespace path and name. The version
-# folder here must be the one the architecture source's declared paths
-# pin above (rhoai-3.6): the mapping check requires this path to live
-# inside a declared path of its source.
+# Where repository keys resolve to namespace path and name: the component
+# map of the release the architecture source selects (`{release}`), which
+# must live inside a declared path of that source. Mapping keys missing
+# from it are reported at load and dropped from Phase 1 hints.
 repository_data:
   source: architecture
-  path: architecture/rhoai-3.6/component-map.json
+  path: architecture/{release}/component-map.json
   # The component map records namespace path and name but no host. The
   # canonical URL is https://<host>/<namespace path>/<name>, all lowercase.
   host: github.com

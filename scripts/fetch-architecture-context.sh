@@ -32,6 +32,10 @@ manifest = json.load(open('$MANIFEST'))
 source = next((s for s in manifest['sources'] if s['role'] == 'architecture'), None)
 if source is None:
     sys.exit('manifest declares no architecture source')
+release = source.get('release') or {}
+if release.get('selected'):
+    print(release['selected'])
+    sys.exit(0)
 for path in source.get('paths', []):
     parts = path.split('/')
     if len(parts) >= 2 and parts[1].startswith('rhoai-'):
@@ -64,16 +68,13 @@ print(source['snapshot'])")" || exit 1
   exit 0
 fi
 
-# Legacy path (flag off or unset — repository mode exited above):
-# detect the newest rhoai-* folder, unchanged from main.
-LATEST=$(curl -sL https://api.github.com/repos/opendatahub-io/architecture-context/contents/architecture | python3 -c "import sys,json; entries=json.load(sys.stdin); names=sorted(e['name'] for e in entries if e['name'].startswith('rhoai-')); print(names[-1] if names else '')")
-
-if [ -z "$LATEST" ] || [ "$LATEST" = "null" ]; then
-  echo "Could not detect latest architecture version"
-  exit 1
-fi
-
-ARCHITECTURE_VERSION="$LATEST"
+# Legacy path (flag off or unset — repository mode exited above): the same
+# release rule as the resolver (config/resolver.yaml) and the other
+# stations — the upstream `early-access` pointer, else, only when it is
+# absent, the newest numbered rhoai-* directory compared numerically —
+# selected from the checkout's git objects by the resolver skill's loader.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SELECTOR="$SCRIPT_DIR/../skills/repository-resolution/scripts/sources.py"
 
 # A symlink left by a previous repository-mode run is not a git checkout:
 # remove it so this path clones fresh instead of failing its git commands
@@ -83,11 +84,19 @@ if [ -L "$CONTEXT_DIR" ]; then
 fi
 
 if [ -d "$CONTEXT_DIR" ]; then
-  git -C "$CONTEXT_DIR" sparse-checkout set "architecture/$ARCHITECTURE_VERSION"
   git -C "$CONTEXT_DIR" pull --quiet
 else
   git clone --depth 1 --filter=blob:none --sparse https://github.com/opendatahub-io/architecture-context "$CONTEXT_DIR"
-  git -C "$CONTEXT_DIR" sparse-checkout set "architecture/$ARCHITECTURE_VERSION"
 fi
+
+ARCHITECTURE_VERSION=$(python3 "$SELECTOR" release --git-dir "$CONTEXT_DIR" \
+  --directory architecture --prefix rhoai- --pointer early-access)
+
+if [ -z "$ARCHITECTURE_VERSION" ]; then
+  echo "Could not detect latest architecture version"
+  exit 1
+fi
+
+git -C "$CONTEXT_DIR" sparse-checkout set "architecture/$ARCHITECTURE_VERSION"
 
 echo "Architecture context ready: $CONTEXT_DIR/architecture/$ARCHITECTURE_VERSION"
