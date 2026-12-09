@@ -873,7 +873,7 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
     failure = _unseal_epic_files(plan)
     if failure:
         print(f"  ERROR: Submission blocked for {strat_id}: {failure}", file=sys.stderr)
-        print("  No Jira writes were made for {strat_id} in this attempt.\n"
+        print(f"  No Jira writes were made for {strat_id} in this attempt.\n"
               "  Report the failure. Make the epic files writable, then retry"
               " the submission.", file=sys.stderr)
         return 0, 1
