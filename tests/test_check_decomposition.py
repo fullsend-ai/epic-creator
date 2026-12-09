@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
-from artifact_utils import write_frontmatter
+from artifact_utils import read_frontmatter, write_frontmatter
 import check_decomposition
 from check_decomposition import (check_strategy, extract_sme_section, find_cycle, is_safety_critical,
                                  rule6_violations, rule19_status, sme_excluded_components)
@@ -55,6 +55,26 @@ def _epic(short, deps=(), type="Implementation", component="Dashboard", sid=SID,
     with open(path, "a") as f:
         f.write(f"# {eid}\n")
     return path
+
+
+def _summary(sid=SID, **extra):
+    path = os.path.join(DIR, f"{sid}-decomposition.md")
+    write_frontmatter(path, {"parent_strat": sid, "epic_count": 1, "critical_path_length": 1, **extra},
+                      "decomp-summary")
+    with open(path, "a") as f:
+        f.write("## Epic List\n\nE001\n")
+    return path
+
+
+def _snapshot():
+    """Bytes and mtime of every file under the working directory."""
+    out = {}
+    for root, _, files in os.walk("."):
+        for name in files:
+            path = os.path.join(root, name)
+            with open(path, "rb") as f:
+                out[path] = (f.read(), os.stat(path).st_mtime_ns)
+    return out
 
 
 def _errors(**kwargs):
@@ -273,6 +293,13 @@ class TestRule19:
         assert result["errors"] == []
         assert result["skipped"] == ["Rule 19 (--rule19-confirmed)"]
 
+    def test_incidental_keyword_fires(self, tmp_dir):
+        # Characterization of the known false positive: any keyword anywhere in the
+        # strategy counts, here "isolat" in a sentence about test namespaces.
+        _strategy("# Strategy\n\n## Business Need\n\nIntegration tests run in an isolated namespace.\n")
+        _epic("E001")
+        _assert_error(_errors(), "Rule 19")
+
     def test_override_does_not_skip_other_checks(self, tmp_dir):
         _strategy(SAFETY_STRATEGY)
         _epic("E001", deps=["E009"])
@@ -358,6 +385,30 @@ class TestStaffInputExclusions:
                 "instead the Platform Operator team will implement the reconciliation in their controller.")
         assert sme_excluded_components(text, COMPONENTS) == set()
 
+    @staticmethod
+    def _gap(n):
+        """n characters of filler between a phrase and a component name."""
+        return " " + "a" * (n - 2) + " "
+
+    @pytest.mark.parametrize("gap,excluded", [(40, {"KServe"}), (41, set())])
+    def test_window_after_the_phrase(self, gap, excluded):
+        text = f"## Staff Engineer Input\n\nNo changes to{self._gap(gap)}KServe."
+        assert check_decomposition.SME_WINDOW_AFTER == 40
+        assert sme_excluded_components(text, COMPONENTS) == excluded
+
+    @pytest.mark.parametrize("gap,excluded", [(60, {"KServe"}), (61, set())])
+    def test_window_before_the_phrase(self, gap, excluded):
+        text = f"## Staff Engineer Input\n\nKServe{self._gap(gap)}ruled out."
+        assert check_decomposition.SME_WINDOW_BEFORE == 60
+        assert sme_excluded_components(text, COMPONENTS) == excluded
+
+    def test_slash_sme_heading_is_not_recognised(self):
+        # Characterization of the known false negative: the real-tier template's
+        # heading does not contain "staff engineer input", so no section is found.
+        text = "## Staff Engineer / SME Input\n\nNo changes to KServe.\n"
+        assert extract_sme_section(text) == ""
+        assert sme_excluded_components(text, COMPONENTS) == set()
+
     def test_implementation_on_the_excluded_component_fires(self, tmp_dir):
         _strategy(SME_STRATEGY)
         _epic("E001", component="KServe")
@@ -437,27 +488,116 @@ class TestCli:
         assert check_decomposition.main([SID, "--sme-scope-confirmed"]) == 0
 
     def test_writes_nothing(self, tmp_dir):
+        # Without --set-complete the checker never writes, pass or fail.
         _strategy(SAFETY_STRATEGY)
         _epic("E001")
-        summary = os.path.join(DIR, f"{SID}-decomposition.md")
-        write_frontmatter(summary, {"parent_strat": SID, "epic_count": 1, "critical_path_length": 1},
-                          "decomp-summary")
+        _summary()
+        before = _snapshot()
+        assert check_decomposition.main([SID]) == 1
+        assert check_decomposition.main([SID, "--rule19-confirmed"]) == 0
+        assert _snapshot() == before
 
-        def snapshot():
-            out = {}
-            for root, _, files in os.walk("."):
-                for name in files:
-                    path = os.path.join(root, name)
-                    with open(path, "rb") as f:
-                        out[path] = (f.read(), os.stat(path).st_mtime_ns)
-            return out
-
-        before = snapshot()
-        check_decomposition.main([SID])
-        check_decomposition.main([SID, "--rule19-confirmed"])
-        assert snapshot() == before
+    def test_multi_line_problems_are_indented(self, tmp_dir, capsys):
+        _epic("E001")
+        with open(os.path.join(DIR, f"{SID}-E002.md"), "w") as f:
+            f.write(f"---\nepic_id: {SID}-E002\n---\n")
+        assert check_decomposition.main([SID]) == 1
+        out = capsys.readouterr().out
+        assert "FAIL: 1 structural problem(s) found" in out
+        assert "\n      - Missing required field: title" in out
 
     def test_usage(self):
         with pytest.raises(SystemExit) as exc:
             check_decomposition.main([])
         assert exc.value.code == 2
+
+
+class TestSetComplete:
+    def _complete(self, path):
+        return read_frontmatter(path)[0].get("decompose_complete")
+
+    def test_sets_decompose_complete_on_a_passing_run(self, tmp_dir, capsys):
+        _epic("E001")
+        path = _summary(epic_count=7)
+        assert check_decomposition.main([SID, "--set-complete"]) == 0
+        data, body = read_frontmatter(path)
+        assert data["decompose_complete"] is True
+        assert data["epic_count"] == 7 and data["parent_strat"] == SID  # counts are #68's, untouched
+        assert "## Epic List" in body
+        assert "OK: decompose_complete=true set" in capsys.readouterr().out
+
+    def test_writes_nothing_on_a_failing_run(self, tmp_dir, capsys):
+        _epic("E001", deps=["E009"])
+        _summary()
+        before = _snapshot()
+        assert check_decomposition.main([SID, "--set-complete"]) == 1
+        assert _snapshot() == before
+        assert "decompose_complete NOT set" in capsys.readouterr().out
+
+    def test_refuses_without_a_summary(self, tmp_dir):
+        _epic("E001")
+        assert check_decomposition.main([SID, "--set-complete"]) == 1
+        assert not os.path.exists(os.path.join(DIR, f"{SID}-decomposition.md"))
+        _assert_error(_errors(set_complete=True), "decomposition summary", "does not exist")
+
+    def test_missing_summary_is_not_an_error_without_the_flag(self, tmp_dir):
+        _epic("E001")
+        assert _errors() == []
+
+    def test_summary_that_fails_its_schema_is_reported(self, tmp_dir, capsys):
+        _epic("E001")
+        with open(os.path.join(DIR, f"{SID}-decomposition.md"), "w") as f:
+            f.write("## Epic List\n\nno frontmatter: Step 8a was skipped\n")
+        before = _snapshot()
+        assert check_decomposition.main([SID, "--set-complete"]) == 1
+        assert _snapshot() == before
+        assert "summary frontmatter invalid, decompose_complete not set" in capsys.readouterr().out
+
+    def test_overrides_combine_with_set_complete(self, tmp_dir):
+        _strategy(SAFETY_STRATEGY)
+        _epic("E001")
+        path = _summary()
+        assert check_decomposition.main([SID, "--set-complete"]) == 1
+        assert self._complete(path) is False
+        assert check_decomposition.main([SID, "--rule19-confirmed", "--set-complete"]) == 0
+        assert self._complete(path) is True
+
+    def test_refuses_on_a_non_canonical_component(self, tmp_dir):
+        _epic("E001", component="Dashbord")
+        path = _summary()
+        _assert_error(_errors(set_complete=True), "INVALID", f"{SID}-E001", "'Dashbord'")
+        assert check_decomposition.main([SID, "--set-complete"]) == 1
+        assert self._complete(path) is False
+
+    def test_refuses_on_a_non_canonical_branch_component(self, tmp_dir):
+        _epic("E001", type="Investigation")
+        _epic("E002", deps=["E001"], gated_by=f"{SID}-E001")
+        _epic("BRANCH-A-E003", deps=["E001"], branch="A", gated_by=f"{SID}-E001", component="Bogus")
+        _summary()
+        _assert_error(_errors(set_complete=True), "INVALID", f"{SID}-BRANCH-A-E003")
+
+    def test_refuses_on_a_conflicting_needs_component_flag(self, tmp_dir):
+        _epic("E001", needs_component=True)  # component "Dashboard" is canonical
+        _summary()
+        _assert_error(_errors(set_complete=True), "CONFLICT", f"{SID}-E001")
+
+    def test_flagged_needs_component_epic_does_not_block(self, tmp_dir):
+        _epic("E001", component="Brand New Runtime", needs_component=True)
+        path = _summary()
+        assert check_decomposition.main([SID, "--set-complete"]) == 0
+        assert self._complete(path) is True
+
+    def test_component_names_not_checked_without_the_flag(self, tmp_dir):
+        # Revise runs check_components.py itself (its Step 4); the checker leaves names alone.
+        _epic("E001", component="Dashbord")
+        assert _errors() == []
+
+    def test_component_gate_skipped_without_a_component_list(self, tmp_dir):
+        _epic("E001", component="Dashbord")
+        path = _summary()
+        os.remove(".context/rhai-components.txt")
+        result = check_strategy(SID, set_complete=True)
+        assert result["errors"] == []
+        assert any(s.startswith("component names") for s in result["skipped"])
+        assert check_decomposition.main([SID, "--set-complete"]) == 0
+        assert self._complete(path) is True

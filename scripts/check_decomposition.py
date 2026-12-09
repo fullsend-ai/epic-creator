@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Check one strategy's epic decomposition for structural defects before it is marked complete.
 
-The decompose agent runs this in Step 8c, after check_components.py and before
-it sets decompose_complete; the revise agent runs it in Step 4. It reads the
-epic files and the strategy file and writes nothing. compute_dag_metrics.py
-(run by the pipeline) owns epic_count and critical_path_length,
-check_components.py owns component names, and the agent sets
-decompose_complete itself.
+The decompose agent runs this as its final action in Step 8c, with
+--set-complete: only when every check passes does it set decompose_complete=true
+on the decomposition summary, so a decomposition with a listed defect is never
+handed to the review agent. The revise agent runs it without the flag in Step 3;
+it then reads the epic files and the strategy file and writes nothing.
+compute_dag_metrics.py (run by the pipeline) owns epic_count and
+critical_path_length; check_components.py owns the component-name logic, which
+--set-complete also requires to pass.
 
 Checks (each problem names the epic and the fix):
     schema       every epic file's frontmatter passes the epic-task schema (the
@@ -31,6 +33,9 @@ Checks (each problem names the epic and the fix):
                  --sme-scope-confirmed skips this check; it is also skipped when
                  .context/rhai-components.txt is missing.
 A main-plan Investigation that no epic depends on is reported as a warning.
+With --set-complete two more conditions must hold: the decomposition summary
+exists, and check_components.py reports no INVALID, CONFLICT or BAD FLAG epic
+(skipped, as there, when .context/rhai-components.txt is missing).
 
 The Rule 19 and Staff Engineer Input checks match keywords in free text, so they
 can fire on a strategy they do not apply to, or miss one they do. The two
@@ -38,11 +43,13 @@ override flags are for the first case; the review agent is the backstop for the
 second.
 
 Usage:
-    python3 scripts/check_decomposition.py RHAISTRAT-1234 [--rule19-confirmed] [--sme-scope-confirmed]
+    python3 scripts/check_decomposition.py RHAISTRAT-1234 [--rule19-confirmed] [--sme-scope-confirmed] [--set-complete]
 
 Exit codes:
-    0  every check passed (warnings may be printed)
-    1  at least one problem found; fix each listed problem and re-run
+    0  every check passed (warnings may be printed); with --set-complete,
+       decompose_complete=true has been written to the summary
+    1  at least one problem found, or decompose_complete could not be written;
+       nothing was written — fix each listed problem and re-run
     2  usage error
 """
 
@@ -54,11 +61,16 @@ import sys
 import yaml
 
 sys.path.insert(0, os.path.dirname(__file__))
-from artifact_utils import ValidationError, read_frontmatter_validated
+from artifact_utils import ValidationError, read_frontmatter_validated, update_frontmatter
+import check_components
 from check_components import COMPONENTS_PATH, load_components
 from compute_dag_metrics import EPIC_DIR, find_epics
 
 STRAT_DIR = "artifacts/strat-tasks"
+
+# check_components.py statuses that block --set-complete (valid and FLAGGED do not).
+COMPONENT_BLOCKING = (check_components.STATUS_INVALID, check_components.STATUS_CONFLICT,
+                      check_components.STATUS_BAD_FLAG)
 
 # A strategy whose text contains any of these (case-insensitive substrings) is
 # treated as safety-critical for Rule 19.
@@ -294,9 +306,42 @@ def load_epics(strat_id, epic_dir=EPIC_DIR):
     return epics, branch_ids, problems
 
 
-def check_strategy(strat_id, rule19_confirmed=False, sme_scope_confirmed=False,
+def summary_path(strat_id, epic_dir=EPIC_DIR):
+    return os.path.join(epic_dir, f"{strat_id}-decomposition.md")
+
+
+def component_problems(strat_id, canonical, epic_dir=EPIC_DIR):
+    """check_components.py's blocking verdicts (INVALID, CONFLICT, BAD FLAG) for the strategy.
+
+    Returns one message per blocking epic, in check_components.py's own format
+    (with its suggested fix). FLAGGED epics (needs_component: true) do not block.
+    """
+    try:
+        results = check_components.check_strategy(os.path.dirname(epic_dir), strat_id, canonical)
+    except (yaml.YAMLError, OSError, UnicodeDecodeError, ValueError) as exc:
+        return [f"check_components.py could not read the epic files ({type(exc).__name__}: {exc})"]
+    return [check_components.format_result(r) for r in results if r["status"] in COMPONENT_BLOCKING]
+
+
+def mark_complete(strat_id, epic_dir=EPIC_DIR):
+    """Set decompose_complete=true on the summary. Returns None, or the reason it failed."""
+    try:
+        update_frontmatter(summary_path(strat_id, epic_dir), {"decompose_complete": True},
+                           "decomp-summary")
+    except ValidationError as exc:
+        return f"summary frontmatter invalid, decompose_complete not set: {exc}"
+    except (yaml.YAMLError, OSError, UnicodeDecodeError) as exc:
+        return f"summary could not be written ({type(exc).__name__}: {exc})"
+    return None
+
+
+def check_strategy(strat_id, rule19_confirmed=False, sme_scope_confirmed=False, set_complete=False,
                    epic_dir=EPIC_DIR, strat_dir=STRAT_DIR, components_path=COMPONENTS_PATH):
     """Run every check on one strategy.
+
+    With ``set_complete``, also require the decomposition summary to exist and
+    check_components.py to report no blocking epic (the conditions for setting
+    decompose_complete). Writes nothing.
 
     Returns a dict: ``errors`` and ``warnings`` (lists of messages), ``skipped``
     (checks not run, with the reason), and the ``main_plan`` and ``branch``
@@ -304,6 +349,10 @@ def check_strategy(strat_id, rule19_confirmed=False, sme_scope_confirmed=False,
     """
     result = {"errors": [], "warnings": [], "skipped": [], "main_plan": 0, "branch": 0}
     errors, warnings, skipped = result["errors"], result["warnings"], result["skipped"]
+
+    if set_complete and not os.path.exists(summary_path(strat_id, epic_dir)):
+        errors.append(f"decomposition summary {summary_path(strat_id, epic_dir)} does not exist — "
+                      "write it first (Step 8a); decompose_complete cannot be set without it")
 
     epics, branch_ids, problems = load_epics(strat_id, epic_dir)
     main_ids = set(epics) - branch_ids
@@ -342,6 +391,14 @@ def check_strategy(strat_id, rule19_confirmed=False, sme_scope_confirmed=False,
         elif gate not in edges[eid]:
             errors.append(f"branch epic {eid} has gated_by={gate} but it is not in its dependencies")
 
+    # Component names (--set-complete only; check_components.py owns the logic)
+    canonical = load_components(components_path)
+    if set_complete:
+        if canonical is None:
+            skipped.append(f"component names ({components_path} not found)")
+        else:
+            errors.extend(component_problems(strat_id, canonical, epic_dir))
+
     strategy_file = os.path.join(strat_dir, f"{strat_id}.md")
     strategy_text = ""
     if os.path.exists(strategy_file):
@@ -368,7 +425,6 @@ def check_strategy(strat_id, rule19_confirmed=False, sme_scope_confirmed=False,
     errors.extend(rule6_violations(epics, main_ids))
 
     # Staff Engineer Input component exclusions
-    canonical = load_components(components_path)
     if sme_scope_confirmed:
         skipped.append("Staff Engineer Input exclusions (--sme-scope-confirmed)")
     elif not canonical:
@@ -414,10 +470,15 @@ def main(argv=None):
     parser.add_argument("--sme-scope-confirmed", action="store_true",
                         help="you deliberately judged a Staff Engineer Input component "
                              "exclusion not to apply: skip the Staff Engineer Input check")
+    parser.add_argument("--set-complete", action="store_true",
+                        help="final decompose step: set decompose_complete=true on the summary, "
+                             "only if every check passes (and the summary exists and every "
+                             "component is canonical)")
     args = parser.parse_args(argv)
 
     result = check_strategy(args.strat_id, rule19_confirmed=args.rule19_confirmed,
-                            sme_scope_confirmed=args.sme_scope_confirmed)
+                            sme_scope_confirmed=args.sme_scope_confirmed,
+                            set_complete=args.set_complete)
     for w in result["warnings"]:
         print(f"WARNING: {w}")
     for s in result["skipped"]:
@@ -425,10 +486,18 @@ def main(argv=None):
     if result["errors"]:
         print(f"FAIL: {len(result['errors'])} structural problem(s) found — fix them and re-run:")
         for e in result["errors"]:
-            print(f"  - {e}")
+            print("  - " + e.replace("\n", "\n    "))
+        if args.set_complete:
+            print("decompose_complete NOT set — it is set only on a fully passing run.")
         return 1
     print(f"OK: no structural problems found (main-plan epics: {result['main_plan']}, "
           f"branch epics: {result['branch']})")
+    if args.set_complete:
+        reason = mark_complete(args.strat_id)
+        if reason:
+            print(f"FAIL: {reason}")
+            return 1
+        print("OK: decompose_complete=true set — decomposition is final.")
     return 0
 
 
