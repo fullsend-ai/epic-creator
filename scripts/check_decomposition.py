@@ -1,0 +1,436 @@
+#!/usr/bin/env python3
+"""Check one strategy's epic decomposition for structural defects before it is marked complete.
+
+The decompose agent runs this in Step 8c, after check_components.py and before
+it sets decompose_complete; the revise agent runs it in Step 4. It reads the
+epic files and the strategy file and writes nothing. compute_dag_metrics.py
+(run by the pipeline) owns epic_count and critical_path_length,
+check_components.py owns component names, and the agent sets
+decompose_complete itself.
+
+Checks (each problem names the epic and the fix):
+    schema       every epic file's frontmatter passes the epic-task schema (the
+                 validation `frontmatter.py read` applies).
+    DAG          no dependency cycle among the epic files, branches included; no
+                 dependency on an epic that has no file; no main-plan epic
+                 depending on a branch epic.
+    branches     every branch epic sets `branch` and `gated_by`, and `gated_by`
+                 names an epic file that is one of its dependencies.
+    Rule 19      when the strategy text contains a SAFETY_KEYWORDS term, the main
+                 plan has at least two Investigation epics and an Implementation
+                 epic whose dependencies include at least two of them.
+                 --rule19-confirmed skips this check.
+    Rule 6       every main-plan general implementation (type Implementation, no
+                 implementation_type) of a component that has a main-plan
+                 repo-onboarding epic lists that repo-onboarding epic in its
+                 dependencies.
+    Staff input  no main-plan Implementation epic carries a component that the
+                 strategy's Staff Engineer Input section rules out changing: a
+                 canonical component name next to an SME_EXCLUSION_PATTERNS phrase
+                 in one sentence. Investigation epics may carry it.
+                 --sme-scope-confirmed skips this check; it is also skipped when
+                 .context/rhai-components.txt is missing.
+A main-plan Investigation that no epic depends on is reported as a warning.
+
+The Rule 19 and Staff Engineer Input checks match keywords in free text, so they
+can fire on a strategy they do not apply to, or miss one they do. The two
+override flags are for the first case; the review agent is the backstop for the
+second.
+
+Usage:
+    python3 scripts/check_decomposition.py RHAISTRAT-1234 [--rule19-confirmed] [--sme-scope-confirmed]
+
+Exit codes:
+    0  every check passed (warnings may be printed)
+    1  at least one problem found; fix each listed problem and re-run
+    2  usage error
+"""
+
+import argparse
+import os
+import re
+import sys
+
+import yaml
+
+sys.path.insert(0, os.path.dirname(__file__))
+from artifact_utils import ValidationError, read_frontmatter_validated
+from check_components import COMPONENTS_PATH, load_components
+from compute_dag_metrics import EPIC_DIR, find_epics
+
+STRAT_DIR = "artifacts/strat-tasks"
+
+# A strategy whose text contains any of these (case-insensitive substrings) is
+# treated as safety-critical for Rule 19.
+SAFETY_KEYWORDS = (
+    "rbac",
+    "role-based access",
+    "role based access",
+    "authoriz",       # authorization / authorize / unauthorized
+    "authz",
+    "guardrail",
+    "sandbox",
+    "isolat",         # isolation / isolating / isolate
+    "least privilege",
+    "permission model",
+)
+
+# Phrases that, in a Staff Engineer Input sentence, signal that a component is
+# excluded from changes. Matched case-insensitively against single sentences.
+SME_EXCLUSION_PATTERNS = (
+    r"rul\w* out",
+    r"out of scope",
+    r"no changes? to",
+    r"not (?:be )?chang",
+    r"without chang",
+    r"must not (?:be )?(?:chang|modif|patch|touch|alter)",
+    r"should not (?:be )?(?:chang|modif|patch|touch|alter)",
+    r"no modification",
+    r"avoid (?:chang|patch|modif|touch)",
+    r"exclud\w* from (?:the )?scope",
+    r"will not (?:be )?(?:chang|modif|patch|touch|alter)",
+    r"off[- ]limits",
+    r"not (?:be )?(?:modified|patched|touched|altered)",
+)
+
+# A sentence matching one of these says the opposite of an exclusion; it is skipped.
+SME_NEGATION_PATTERNS = (
+    r"not rul\w* out",
+    r"do(?:es)?n'?t rul\w* out",
+    r"not exclude",
+    r"not out of scope",
+)
+
+# A component name counts as excluded when it starts at most this many characters
+# after the end of an exclusion phrase, or ends at most this many before its start.
+SME_WINDOW_AFTER = 40
+SME_WINDOW_BEFORE = 60
+
+
+def dependencies(fm):
+    """The epic's dependency ids: the string entries of its `dependencies` list."""
+    deps = fm.get("dependencies")
+    if not isinstance(deps, list):
+        return []
+    return [d.strip() for d in deps if isinstance(d, str) and d.strip()]
+
+
+def find_cycle(nodes, edges):
+    """Return one dependency cycle as a list of ids (first id repeated at the end), or None.
+
+    Only edges between members of ``nodes`` are followed.
+    """
+    white, gray, black = 0, 1, 2
+    color = {n: white for n in nodes}
+    stack = []
+
+    def visit(n):
+        color[n] = gray
+        stack.append(n)
+        for d in edges.get(n, []):
+            if d not in color:
+                continue
+            if color[d] == gray:
+                return stack[stack.index(d):] + [d]
+            if color[d] == white:
+                cycle = visit(d)
+                if cycle:
+                    return cycle
+        stack.pop()
+        color[n] = black
+        return None
+
+    for n in sorted(nodes):
+        if color[n] == white:
+            cycle = visit(n)
+            if cycle:
+                return cycle
+    return None
+
+
+def is_safety_critical(strategy_text):
+    """True if the strategy text contains any SAFETY_KEYWORDS term."""
+    lowered = (strategy_text or "").lower()
+    return any(k in lowered for k in SAFETY_KEYWORDS)
+
+
+def rule19_status(epics):
+    """Rule 19 wiring over ``epics`` (main-plan epic id -> frontmatter).
+
+    Returns (ok, detail). ok requires at least two Investigation epics and at
+    least one Implementation epic whose dependencies include two or more of them.
+    """
+    inv_ids = [eid for eid, fm in epics.items() if fm.get("type") == "Investigation"]
+    gated_impls = []
+    for eid, fm in epics.items():
+        if fm.get("type") != "Implementation":
+            continue
+        inv_deps = [d for d in dependencies(fm) if d in inv_ids]
+        if len(inv_deps) >= 2:
+            gated_impls.append(eid)
+    if len(inv_ids) >= 2 and gated_impls:
+        return True, ""
+    return False, (f"Investigation epics found: {inv_ids or 'none'}; "
+                   f"Implementations gated by >=2 Investigations: {gated_impls or 'none'}")
+
+
+def _component(fm):
+    comp = fm.get("component")
+    return comp.strip() if isinstance(comp, str) else ""
+
+
+def _implementation_type(fm):
+    value = fm.get("implementation_type")
+    return value.strip() if isinstance(value, str) else ""
+
+
+def is_general_implementation(fm):
+    """A general implementation: type Implementation with no implementation_type."""
+    return fm.get("type") == "Implementation" and not _implementation_type(fm)
+
+
+def rule6_violations(epics, main_ids):
+    """Rule 6: repo-onboarding -> general implementation of the SAME component is serial.
+
+    Returns one message per main-plan general implementation that does not
+    depend on its component's main-plan repo-onboarding epic.
+    """
+    problems = []
+    repo_onb = {eid: epics[eid] for eid in main_ids
+                if epics[eid].get("type") == "Implementation"
+                and _implementation_type(epics[eid]) == "repo-onboarding"}
+    if not repo_onb:
+        return problems
+    for eid in sorted(main_ids):
+        fm = epics[eid]
+        if not is_general_implementation(fm):
+            continue
+        comp = _component(fm)
+        if not comp:
+            continue
+        for rid in sorted(repo_onb):
+            if _component(repo_onb[rid]).lower() != comp.lower():
+                continue  # Rule 6 does not block other components
+            if rid not in dependencies(fm):
+                problems.append(
+                    f"{eid} is the general implementation of component '{comp}' but does not "
+                    f"depend on repo-onboarding epic {rid} ({_component(repo_onb[rid])}). Rule 6 "
+                    "makes the repo-onboarding -> general implementation edge of the SAME "
+                    "component always serial (the code needs the repo to exist). Fix: add "
+                    f"'{rid}' to {eid}'s dependencies. Do NOT add edges to other components' epics.")
+    return problems
+
+
+def extract_sme_section(text):
+    """Return the body of the strategy's 'Staff Engineer Input' section, or ''.
+
+    The section runs from its heading to the next heading of the same or a
+    higher level.
+    """
+    if not text:
+        return ""
+    m = re.search(r"(?im)^#{1,6}[^\n]*staff engineer input[^\n]*$", text)
+    if not m:
+        return ""
+    level = len(m.group(0)) - len(m.group(0).lstrip("#"))
+    rest = text[m.end():]
+    nxt = re.search(r"(?m)^#{1,%d}[ \t]" % level, rest)
+    return rest[:nxt.start()] if nxt else rest
+
+
+def sme_excluded_components(strategy_text, canonical):
+    """Canonical components the strategy's Staff Engineer Input rules out changing.
+
+    A component is excluded when one sentence of the section contains an
+    exclusion phrase and names the component within the SME_WINDOW_* distance
+    of it. The window keeps "we rule out approach A; changes go to B" from
+    excluding B.
+    """
+    section = extract_sme_section(strategy_text)
+    if not section:
+        return set()
+    excluded = set()
+    for sentence in re.split(r"(?:\n+|(?<=[.!?])\s+)", section):
+        low = sentence.lower()
+        if not low.strip():
+            continue
+        if any(re.search(p, low) for p in SME_NEGATION_PATTERNS):
+            continue
+        spans = [m.span() for p in SME_EXCLUSION_PATTERNS for m in re.finditer(p, low)]
+        if not spans:
+            continue
+        for comp in canonical:
+            for m in re.finditer(r"\b%s\b" % re.escape(comp.lower()), low):
+                if any(0 <= m.start() - end <= SME_WINDOW_AFTER
+                       or 0 <= start - m.end() <= SME_WINDOW_BEFORE
+                       for start, end in spans):
+                    excluded.add(comp)
+                    break
+    return excluded
+
+
+def load_epics(strat_id, epic_dir=EPIC_DIR):
+    """Read every epic file of ``strat_id`` through the epic-task schema.
+
+    Returns (epics, branch_ids, problems): epic id -> validated frontmatter, the
+    ids of the branch files, and one message per file that could not be read
+    or failed the schema.
+    """
+    epics, branch_ids, problems = {}, set(), []
+    for eid, is_branch in find_epics(strat_id, epic_dir).items():
+        path = os.path.join(epic_dir, eid + ".md")
+        try:
+            data, _ = read_frontmatter_validated(path, "epic-task")
+        except ValidationError as exc:
+            problems.append(f"{exc}\n    Fix each field with: python3 scripts/frontmatter.py set "
+                            f"{path} <field>=<value>")
+            continue
+        except (yaml.YAMLError, OSError, UnicodeDecodeError, ValueError) as exc:
+            problems.append(f"{path}: unreadable frontmatter ({type(exc).__name__}: {exc})")
+            continue
+        epics[eid] = data
+        if is_branch:
+            branch_ids.add(eid)
+    return epics, branch_ids, problems
+
+
+def check_strategy(strat_id, rule19_confirmed=False, sme_scope_confirmed=False,
+                   epic_dir=EPIC_DIR, strat_dir=STRAT_DIR, components_path=COMPONENTS_PATH):
+    """Run every check on one strategy.
+
+    Returns a dict: ``errors`` and ``warnings`` (lists of messages), ``skipped``
+    (checks not run, with the reason), and the ``main_plan`` and ``branch``
+    epic counts.
+    """
+    result = {"errors": [], "warnings": [], "skipped": [], "main_plan": 0, "branch": 0}
+    errors, warnings, skipped = result["errors"], result["warnings"], result["skipped"]
+
+    epics, branch_ids, problems = load_epics(strat_id, epic_dir)
+    main_ids = set(epics) - branch_ids
+    result["main_plan"], result["branch"] = len(main_ids), len(branch_ids)
+    if problems:
+        errors.extend(problems)
+        return result  # the structural checks need every epic's frontmatter
+    if not main_ids:
+        errors.append(f"no main-plan epic files match {epic_dir}/{strat_id}-ENNN.md")
+        return result
+
+    # DAG
+    edges = {eid: dependencies(fm) for eid, fm in epics.items()}
+    for eid in sorted(edges):
+        for d in edges[eid]:
+            if d not in epics:
+                errors.append(f"{eid} depends on '{d}' which has no epic file (dangling dependency)")
+            elif d in branch_ids and eid in main_ids:
+                errors.append(
+                    f"main-plan epic {eid} depends on branch epic {d} — depend on the gating "
+                    "Investigation instead (branch epics are not main-plan nodes)")
+    cycle = find_cycle(set(epics), edges)
+    if cycle:
+        errors.append("dependency cycle: " + " -> ".join(cycle))
+
+    # Branch epic frontmatter
+    for eid in sorted(branch_ids):
+        fm = epics[eid]
+        if not fm.get("branch"):
+            errors.append(f"branch epic {eid} is missing 'branch' (the outcome letter)")
+        gate = fm.get("gated_by")
+        if not gate:
+            errors.append(f"branch epic {eid} is missing 'gated_by'")
+        elif gate not in epics:
+            errors.append(f"branch epic {eid} gates on nonexistent epic '{gate}'")
+        elif gate not in edges[eid]:
+            errors.append(f"branch epic {eid} has gated_by={gate} but it is not in its dependencies")
+
+    strategy_file = os.path.join(strat_dir, f"{strat_id}.md")
+    strategy_text = ""
+    if os.path.exists(strategy_file):
+        with open(strategy_file, encoding="utf-8", errors="replace") as f:
+            strategy_text = f.read()
+    else:
+        warnings.append(f"strategy file {strategy_file} not found — the Rule 19 and Staff "
+                        "Engineer Input checks have no text to read")
+
+    # Rule 19 (safety-critical strategies)
+    if rule19_confirmed:
+        skipped.append("Rule 19 (--rule19-confirmed)")
+    elif is_safety_critical(strategy_text):
+        ok, detail = rule19_status({eid: epics[eid] for eid in main_ids})
+        if not ok:
+            errors.append(
+                "Rule 19: the strategy looks safety-critical (RBAC / guardrails / sandboxing / "
+                "authorization / isolation), so the decomposition needs a fail-mode Investigation "
+                "AND a security Investigation as SEPARATE epics, both listed in the dependencies "
+                f"of the main Implementation epic. Found: {detail}. If you deliberately judged "
+                "this strategy NOT safety-critical, re-run with --rule19-confirmed.")
+
+    # Rule 6 (repo-onboarding -> general implementation of the same component)
+    errors.extend(rule6_violations(epics, main_ids))
+
+    # Staff Engineer Input component exclusions
+    canonical = load_components(components_path)
+    if sme_scope_confirmed:
+        skipped.append("Staff Engineer Input exclusions (--sme-scope-confirmed)")
+    elif not canonical:
+        skipped.append(f"Staff Engineer Input exclusions ({components_path} not found)")
+    else:
+        excluded = sme_excluded_components(strategy_text, sorted(canonical))
+        for eid in sorted(main_ids):
+            fm = epics[eid]
+            if fm.get("type") != "Implementation":
+                continue  # Investigations about an excluded component are fine
+            comp = _component(fm)
+            if comp in excluded:
+                errors.append(
+                    f"Staff Engineer Input rules out changing component '{comp}', but {eid} is an "
+                    "Implementation epic assigned to that component. Staff Engineer Input "
+                    "takes precedence: reassign this epic to the component whose code "
+                    "actually changes (the mechanism the staff input names, e.g. the "
+                    "platform operator / controller surface), and capture the excluded "
+                    "component's passivity as acceptance criteria on that epic. Do NOT "
+                    f"delete the epic or its HLR coverage. Investigations about '{comp}' may "
+                    "keep the component. If you deliberately judged this exclusion not to "
+                    "apply here, re-run with --sme-scope-confirmed.")
+
+    # Informational
+    depended_on = {d for deps in edges.values() for d in deps}
+    for eid in sorted(main_ids):
+        if epics[eid].get("type") == "Investigation" and eid not in depended_on:
+            warnings.append(
+                f"Investigation {eid} has no dependent epics (nothing is gated on its outcome)")
+    return result
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("strat_id", metavar="RHAISTRAT-ID",
+                        help="Strategy ID whose decomposition to check")
+    parser.add_argument("--rule19-confirmed", action="store_true",
+                        help="you deliberately judged the strategy NOT safety-critical: "
+                             "skip the Rule 19 investigation check")
+    parser.add_argument("--sme-scope-confirmed", action="store_true",
+                        help="you deliberately judged a Staff Engineer Input component "
+                             "exclusion not to apply: skip the Staff Engineer Input check")
+    args = parser.parse_args(argv)
+
+    result = check_strategy(args.strat_id, rule19_confirmed=args.rule19_confirmed,
+                            sme_scope_confirmed=args.sme_scope_confirmed)
+    for w in result["warnings"]:
+        print(f"WARNING: {w}")
+    for s in result["skipped"]:
+        print(f"SKIPPED: {s}")
+    if result["errors"]:
+        print(f"FAIL: {len(result['errors'])} structural problem(s) found — fix them and re-run:")
+        for e in result["errors"]:
+            print(f"  - {e}")
+        return 1
+    print(f"OK: no structural problems found (main-plan epics: {result['main_plan']}, "
+          f"branch epics: {result['branch']})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
