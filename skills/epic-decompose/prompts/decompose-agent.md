@@ -323,7 +323,7 @@ Write the decomposition summary **first** — this is the blueprint for all epic
 Write `artifacts/epic-tasks/{ID}-decomposition.md` in two steps:
 
 1. Write the body content (no frontmatter delimiters) with these sections:
-   - **Epic List** (table: ID, title, type, team, priority)
+   - **Epic List** (table: ID, title, type, team, priority — one row per epic file, including conditional branch files, with the ID from the filename: `E001`, `BRANCH-A-E003`)
    - **Dependency DAG** (Mermaid `graph TD` diagram — roots at top, arrows point from dependency to dependent: `E001 --> E003` means "E001 must complete before E003 can start")
    - **DAG Justification** (table: edge, rule, rationale)
    - **HLR Traceability Matrix** (HLR → epic mapping, confirming full coverage)
@@ -418,6 +418,13 @@ python3 scripts/check_components.py {ID}
 ```
 
 A non-zero exit lists each `INVALID`, `CONFLICT` or `BAD FLAG` epic with the closest canonical names and an exact fix command when the name matches exactly. Correct each one (set `component` to the canonical name that fits, or set `needs_component=true` only when none fits — see Step 2) and re-run until it exits 0. `FLAGGED` lines are informational.
+
+Then check that the epic files match the summary's Epic List:
+```
+python3 scripts/check_epic_list.py {ID}
+```
+
+Fix every `UNLISTED` (a file the Epic List does not list), `MISSING` (a listed epic with no file) and `ERROR` line and re-run until it exits 0.
 
 Outside the pipeline, run `python3 scripts/compute_dag_metrics.py {ID}` here, before setting `decompose_complete`.
 
