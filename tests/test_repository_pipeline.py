@@ -641,16 +641,13 @@ class TestHarnessWiring:
         calls = log.read_text().split() if log.exists() else []
         return result.returncode, calls
 
-    def test_pre_script_loads_sources_only_when_on(self, workdir):
-        assert self._pre_script(workdir, "true") == (0, ["flag", "load"])
+    def test_pre_script_ensures_sources_only_when_on(self, workdir):
+        assert self._pre_script(workdir, "true") == (0, ["ensure-loaded"])
 
-    @pytest.mark.parametrize("flag", [None, ""])
-    def test_pre_script_untouched_when_unset(self, workdir, flag):
+    @pytest.mark.parametrize("flag", [None, "", "false"])
+    def test_pre_script_untouched_when_off(self, workdir, flag):
         assert self._pre_script(workdir, flag) == (0, [])
-
-    def test_pre_script_skips_loading_when_false(self, workdir):
-        assert self._pre_script(workdir, "false") == (0, ["flag"])
 
     def test_pre_script_stops_on_malformed_flag(self, workdir):
         code, calls = self._pre_script(workdir, "yes")
-        assert code != 0 and calls == ["flag"]
+        assert code != 0 and calls == []

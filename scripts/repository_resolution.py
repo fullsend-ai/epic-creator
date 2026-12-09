@@ -9,6 +9,7 @@ verifying each result before decomposition uses it.
 Usage:
     python3 scripts/repository_resolution.py flag
     python3 scripts/repository_resolution.py load
+    python3 scripts/repository_resolution.py ensure-loaded
     python3 scripts/repository_resolution.py prepare <ID>
     python3 scripts/repository_resolution.py verify <ID> ...
     python3 scripts/repository_resolution.py check-epics <ID>
@@ -452,6 +453,19 @@ def cmd_load(args):
     print(load_sources())
 
 
+def cmd_ensure_loaded(args):
+    """Load the declared sources, or reuse a valid snapshot, for bootstrap.
+
+    Unlike `load`, this is safe to call on every bootstrap: a snapshot is
+    reused only when ensure_sources() proves it was produced from the
+    current resolver configuration, every snapshot directory is present,
+    and no `self` source has advanced. Anything else reloads here, on the
+    host, where the sources are reachable — never leaving the reload to a
+    sandbox that cannot fetch.
+    """
+    print(ensure_sources())
+
+
 def cmd_prepare(args):
     if len(args) != 1:
         print(__doc__, file=sys.stderr)
@@ -485,7 +499,8 @@ def cmd_check_epics(args):
     return 1 if errors else 0
 
 
-COMMANDS = {"flag": cmd_flag, "load": cmd_load, "prepare": cmd_prepare,
+COMMANDS = {"flag": cmd_flag, "load": cmd_load,
+            "ensure-loaded": cmd_ensure_loaded, "prepare": cmd_prepare,
             "verify": cmd_verify, "check-epics": cmd_check_epics}
 
 
