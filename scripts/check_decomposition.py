@@ -412,7 +412,7 @@ def check_strategy(strat_id, rule19_confirmed=False, sme_scope_confirmed=False, 
     if rule19_confirmed:
         skipped.append("Rule 19 (--rule19-confirmed)")
     elif is_safety_critical(strategy_text):
-        ok, detail = rule19_status({eid: epics[eid] for eid in main_ids})
+        ok, detail = rule19_status({eid: epics[eid] for eid in sorted(main_ids)})
         if not ok:
             errors.append(
                 "Rule 19: the strategy looks safety-critical (RBAC / guardrails / sandboxing / "
