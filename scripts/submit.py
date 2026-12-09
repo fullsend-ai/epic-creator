@@ -837,15 +837,12 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
         "Check Jira credentials and access, then retry the same submission with "
         "its checks enabled. Preserve the original artifacts and recorded "
         "jira_key values for partial resumes.")
-    failure = _unseal_epic_files(plan)
-    if failure:
-        recovery = "Make the epic files writable, then retry the submission."
+    failure = None
     try:
-        if not failure:
-            verify_jira_auth(server, user, token)
+        verify_jira_auth(server, user, token)
         # A fresh breakdown must still be eligible at the actual write boundary.
         # Recorded keys identify partial submissions that this script can resume.
-        if not failure and not any(entry["jira_key"] for entry in plan):
+        if not any(entry["jira_key"] for entry in plan):
             strategy = get_issue(server, user, token, strat_id,
                                  fields=["issuelinks"])
             if not isinstance(strategy, dict) or strategy.get("key") != strat_id:
@@ -858,19 +855,27 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
                     "artifacts with the recorded jira_key values.")
         repo_fields = {e["repository"]["field_id"] for e in plan
                        if e.get("repository")}
-        if not failure:
-            # The same field needs one create-screen check per run, not
-            # one per strategy.
-            checked = checked_fields if checked_fields is not None else set()
-            for field_id in repo_fields - checked:
-                _check_repository_field(server, user, token, field_id)
-                checked.add(field_id)
+        # The same field needs one create-screen check per run, not
+        # one per strategy.
+        checked = checked_fields if checked_fields is not None else set()
+        for field_id in repo_fields - checked:
+            _check_repository_field(server, user, token, field_id)
+            checked.add(field_id)
     except (JiraReadError, OSError, ValueError, http.client.HTTPException) as e:
         failure = safe_error_message(e)
     if failure:
         print(f"  ERROR: Submission blocked for {strat_id}: {failure}", file=sys.stderr)
         print(f"  No Jira writes were made for {strat_id} in this attempt.\n"
               f"  Report the failure. {recovery}", file=sys.stderr)
+        return 0, 1
+
+    # After the abort gates, before any writes: make the epic files writable.
+    failure = _unseal_epic_files(plan)
+    if failure:
+        print(f"  ERROR: Submission blocked for {strat_id}: {failure}", file=sys.stderr)
+        print("  No Jira writes were made for {strat_id} in this attempt.\n"
+              "  Report the failure. Make the epic files writable, then retry"
+              " the submission.", file=sys.stderr)
         return 0, 1
 
     # Fetch strategy assignee to propagate to epics

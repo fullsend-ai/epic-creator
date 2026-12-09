@@ -875,11 +875,13 @@ class TestSubmissionSafety:
             self, tmp_dir, submission_boundaries, monkeypatch, capsys):
         plan = self._plan()
         monkeypatch.setattr(submit_module.os, "access", lambda *a: False)
-        with patch("submit.verify_jira_auth") as auth:
+        with patch("submit.verify_jira_auth") as auth, \
+                patch("submit.has_existing_epics", return_value=False):
             assert submit_module._submit_strategy(
                 "s", "u", "t", "RHAISTRAT-9999", plan, False) == (0, 1)
-        auth.assert_not_called()
-        submission_boundaries[1].assert_not_called()
+        # Gates (auth, linked-epics, field checks) may read before the
+        # refusal; the safety contract is that no Jira write happens.
+        auth.assert_called_once_with("s", "u", "t")
         self._assert_no_writes(submission_boundaries)
         output = capsys.readouterr().err
         assert "Submission blocked for RHAISTRAT-9999" in output

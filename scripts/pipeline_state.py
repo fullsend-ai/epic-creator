@@ -324,7 +324,10 @@ def _compute_dag_metrics(ids_file):
 STATE_MANIFEST_FILE = "tmp/pipeline-manifest.json"
 VALIDATED_DOMAINS = ("artifacts/strat-tasks", "artifacts/epic-tasks",
                      "artifacts/epic-reviews", RESOLUTION_DIR)
-_WRITE_BITS = stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH
+# Seal strips owner write only: every unsealer (init, BATCH_START, submit,
+# post-epic-creator.sh) restores S_IWUSR, so clearing group/other bits here
+# would destroy permissions no path can bring back.
+_WRITE_BITS = stat.S_IWUSR
 
 
 def _hash_ids(ids):
@@ -361,8 +364,10 @@ def _record_manifest(ids):
             manifest = json.load(f)
     manifest.update(_hash_ids(ids))
     os.makedirs(os.path.dirname(STATE_MANIFEST_FILE), exist_ok=True)
-    with open(STATE_MANIFEST_FILE, "w") as f:
+    tmp = STATE_MANIFEST_FILE + ".tmp"
+    with open(tmp, "w") as f:
         json.dump(manifest, f, indent=1, sort_keys=True)
+    os.replace(tmp, STATE_MANIFEST_FILE)
 
 
 def _manifest_mismatches(manifest):
@@ -723,8 +728,15 @@ def _transition(state, dry_run):
         if not dry_run:
             _verify_run_report(state)
             problems = _verify_validated_state()
-            if not problems:
+            sealed = False
+            # A zero-strategy or never-consumed run validated nothing and
+            # pins nothing: do not seal files from earlier work.
+            validated_nothing = (
+                not os.path.exists(STATE_MANIFEST_FILE)
+                and not _read_ids("tmp/pipeline-all-ids.txt"))
+            if not problems and not validated_nothing:
                 _set_sealed(True)
+                sealed = True
                 # A write landing between the last comparison and the seal
                 # went unchecked: compare once more now that it is sealed.
                 if os.path.exists(STATE_MANIFEST_FILE):
@@ -732,15 +744,19 @@ def _transition(state, dry_run):
                         f"{p} while sealing"
                         for p in _manifest_mismatches(_load_manifest())]
             if problems:
+                if sealed:
+                    # A failed check must not freeze the tree: match the
+                    # first failure path, which leaves it writable.
+                    _set_sealed(False)
                 print("ERROR: late writer detected: the artifacts no longer"
                       " match the state the pipeline validated. DONE is"
                       " blocked.", file=sys.stderr)
                 for problem in problems:
                     print(f"  {problem}", file=sys.stderr)
-                print("An agent wrote after its wave was consumed, so"
-                      " stopping wave agents at consumption failed. Stop the"
-                      " run and report it. Do not restore, re-run or skip"
-                      " this phase.", file=sys.stderr)
+                print("A writer modified validated artifacts after the last"
+                      " phase was consumed, or the manifest is stale. Stop"
+                      " the run and report it. Do not restore, re-run or"
+                      " skip this phase.", file=sys.stderr)
                 sys.exit(1)
             if state.get("announce_complete"):
                 _run_script("python3 scripts/finish.py")
