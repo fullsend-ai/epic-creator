@@ -77,6 +77,10 @@ In plain terms: it passed the strategy rubric, a human signed off on it, and it'
 targeted at 3.6. That target-version filter is the one thing we bump each release —
 right now it's 3.6 only.
 
+The scheduled run selects these strategies with a JQL query in the runner;
+`epic-creator` itself doesn't check the labels or the Target Version. Strategies
+named explicitly (eval runs, one-off runs by the team) are decomposed as given.
+
 ## When we don't create epics
 
 We deliberately stay out of the way in these cases:
