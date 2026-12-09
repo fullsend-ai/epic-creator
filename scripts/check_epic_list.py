@@ -52,6 +52,8 @@ _EPIC_ID_RE = re.compile(
     r"(?:(?P<key>[A-Z][A-Z0-9]*-[0-9]+)-)?"
     r"(?P<epic>(?:BRANCH-[A-Z]+-)?E[0-9]{3})"
     r"(?![A-Za-z0-9])")
+# An inline Markdown link: [label](destination). Only the label names an epic.
+_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 
 
 def summary_path(artifacts_dir, strat_id):
@@ -143,11 +145,12 @@ def listed_epic_ids(section_lines, strat_id):
                            if _ID_HEADER_RE.search(c)), 0)
             # A header that is itself an ID (a table with no header row)
             # is still read as a row below.
-            if not _EPIC_ID_RE.search(cells[id_col] if cells else ""):
+            if not _EPIC_ID_RE.search(
+                    _LINK_RE.sub(r"\1", cells[id_col]) if cells else ""):
                 continue
         if _is_separator(cells) or id_col >= len(cells):
             continue
-        for match in _EPIC_ID_RE.finditer(cells[id_col]):
+        for match in _EPIC_ID_RE.finditer(_LINK_RE.sub(r"\1", cells[id_col])):
             if match.group("key") and match.group("key") != strat_id:
                 continue
             epic_id = f"{strat_id}-{match.group('epic')}"

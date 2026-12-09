@@ -254,6 +254,11 @@ class TestParsing:
         assert listed_epic_ids(lines, STRAT) == \
             [f"{STRAT}-E001", f"{STRAT}-E002"]
 
+    def test_link_destination_is_not_an_epic_id(self):
+        lines = ["| ID | Title |", "|--|--|",
+                 f"| [E002]({STRAT}-E003.md) | B |"]
+        assert listed_epic_ids(lines, STRAT) == [f"{STRAT}-E002"]
+
     def test_table_without_header_row(self):
         lines = ["| E001 | A |", "| E002 | B |"]
         assert listed_epic_ids(lines, STRAT) == \
