@@ -1,6 +1,8 @@
+import io
 from pathlib import Path
 import sys
-from unittest.mock import Mock
+import urllib.error
+from unittest.mock import Mock, patch
 
 import pytest
 import yaml
@@ -29,6 +31,7 @@ def test_fetches_components_with_architecture_bootstrap_skipped(
         monkeypatch.setenv("EPIC_SKIP_COMPONENT_FETCH", component_skip)
     credentials = ("https://jira.example.com", "user", "test-token")
     monkeypatch.setattr(fetch_components, "require_env", lambda: credentials)
+    monkeypatch.setattr(fetch_components, "verify_jira_auth", Mock())
     api = Mock(return_value=[{"name": "Widget B"}, {"name": " Widget A "}])
     monkeypatch.setattr(fetch_components, "api_call_with_retry", api)
 
@@ -56,13 +59,16 @@ def test_component_skip_preserves_fixture_without_credentials_or_network(
     component_output.write_bytes(fixture)
     credentials = Mock(side_effect=AssertionError("Unexpected credential lookup"))
     api = Mock(side_effect=AssertionError("Unexpected API request"))
+    auth = Mock(side_effect=AssertionError("Unexpected identity check"))
     monkeypatch.setattr(fetch_components, "require_env", credentials)
     monkeypatch.setattr(fetch_components, "api_call_with_retry", api)
+    monkeypatch.setattr(fetch_components, "verify_jira_auth", auth)
 
     fetch_components.main()
 
     credentials.assert_not_called()
     api.assert_not_called()
+    auth.assert_not_called()
     assert component_output.read_bytes() == fixture
 
 
@@ -89,6 +95,7 @@ def test_fetch_and_submit_share_working_directory_component_cache(
 
     credentials = ("https://jira.example.com", "user", "test-token")
     monkeypatch.setattr(fetch_components, "require_env", lambda: credentials)
+    monkeypatch.setattr(fetch_components, "verify_jira_auth", Mock())
     api = Mock(return_value=[{"name": "Widget B"}, {"name": " Widget A "}])
     monkeypatch.setattr(fetch_components, "api_call_with_retry", api)
 
@@ -99,3 +106,49 @@ def test_fetch_and_submit_share_working_directory_component_cache(
         credentials[1], credentials[2])
     assert expected.read_text() == "Widget A\nWidget B\n"
     assert submit._load_valid_components() == {"Widget A", "Widget B"}
+
+
+def test_failed_identity_check_stops_before_component_read(
+        component_output, monkeypatch, capsys):
+    credentials = ("https://jira.example.com", "user", "test-token")
+    monkeypatch.setattr(fetch_components, "require_env", lambda: credentials)
+    auth = Mock(side_effect=fetch_components.JiraReadError(
+        "Jira authentication check failed: HTTP 401."))
+    api = Mock(side_effect=AssertionError("Unexpected component read"))
+    monkeypatch.setattr(fetch_components, "verify_jira_auth", auth)
+    monkeypatch.setattr(fetch_components, "api_call_with_retry", api)
+
+    with pytest.raises(SystemExit) as failure:
+        fetch_components.main()
+
+    assert failure.value.code == 1
+    auth.assert_called_once_with(*credentials)
+    api.assert_not_called()
+    assert "Jira authentication check failed: HTTP 401." in capsys.readouterr().err
+    assert not component_output.exists()
+
+
+def test_rejected_token_is_reported_as_auth_error_not_missing_project(
+        component_output, monkeypatch, capsys):
+    """A bad token gets Jira's anonymous 404; the header must win."""
+    monkeypatch.setenv("JIRA_SERVER", "https://jira.example.com")
+    monkeypatch.setenv("JIRA_USER", "bot@example.com")
+    monkeypatch.setenv("JIRA_TOKEN", "test-token")
+    body = b"Issue does not exist or you do not have permission to see it."
+    error = urllib.error.HTTPError(
+        "https://jira.example.com/rest/api/3/myself", 404, "Not Found",
+        {"X-Seraph-LoginReason": "AUTHENTICATED_FAILED"}, io.BytesIO(body))
+
+    with patch("urllib.request.urlopen", side_effect=error) as request:
+        with pytest.raises(SystemExit) as failure:
+            fetch_components.main()
+
+    assert failure.value.code == 1
+    request.assert_called_once()
+    assert request.call_args.args[0].full_url.endswith("/rest/api/3/myself")
+    output = capsys.readouterr().err
+    assert "Jira rejected the credentials for JIRA_USER" in output
+    assert "AUTHENTICATED_FAILED" in output
+    assert "HTTP 404" not in output
+    assert "test-token" not in output
+    assert not component_output.exists()

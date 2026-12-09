@@ -559,6 +559,30 @@ class TestFetchSafety:
         assert read.call_args.args[1].startswith("/issue/RHAISTRAT-9001?")
         assert capsys.readouterr().out.strip() == "strategy.md"
 
+    def test_fetch_one_reports_rejected_token_instead_of_missing_issue(
+            self, tmp_path, monkeypatch, capsys):
+        monkeypatch.chdir(tmp_path)
+        script = os.path.join(os.path.dirname(__file__), "..", "scripts", "fetch_strategy.py")
+        error = urllib.error.HTTPError(
+            "https://jira.example.com/rest/api/3/issue/RHAISTRAT-9001", 404,
+            "Not Found", {"X-Seraph-LoginReason": "AUTHENTICATED_FAILED"},
+            io.BytesIO(b"Issue does not exist or you do not have permission to see it."))
+        with patch.dict(os.environ, {"JIRA_SERVER": "https://jira.example.com",
+                                    "JIRA_USER": "bot@example.com", "JIRA_TOKEN": "test-token"}), \
+             patch.object(sys, "argv", [script, "fetch-one", "RHAISTRAT-9001"]), \
+             patch("urllib.request.urlopen", side_effect=error) as request:
+            with pytest.raises(SystemExit) as failure:
+                runpy.run_path(script, run_name="__main__")
+
+        assert failure.value.code == 1
+        request.assert_called_once()
+        output = capsys.readouterr().err
+        assert "Jira rejected the credentials for JIRA_USER" in output
+        assert "HTTP 404" not in output
+        assert "Issue does not exist" not in output
+        assert "test-token" not in output
+        assert not (tmp_path / "artifacts").exists()
+
     @pytest.mark.parametrize("command", ["fetch", "fetch-one"])
     def test_cli_reports_auth_failure_and_recovery(
             self, tmp_path, monkeypatch, capsys, command):
