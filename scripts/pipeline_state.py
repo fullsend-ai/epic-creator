@@ -315,6 +315,9 @@ def _require_valid_ids(ids):
 
     Strategy IDs are interpolated into glob patterns that drive file
     deletion, so a wildcard or path-traversal ID must never reach them.
+    The policy is the pipeline's own key shape (`RHAISTRAT-<digits>`,
+    matched in full), not the generic Jira-key shape of jira_utils.py: a
+    key from another project is rejected too.
     """
     bad = [i for i in ids if not _STRAT_ID_RE.fullmatch(i)]
     if bad:
@@ -323,31 +326,61 @@ def _require_valid_ids(ids):
         sys.exit(2)
 
 
-def _clear_stale_epics(ids_file):
-    """Remove per-epic files left by an earlier decomposition attempt.
+def _stale_attempt_files(strat_id):
+    """Every artifact a strategy's earlier decomposition attempt left behind:
+    the decomposition summary, the decomposition review and the per-epic
+    files with their ai-signals sidecars. Only files that exist are returned.
+
+    Shared by the rejected-resolution cleanup and the DECOMPOSE-entry
+    cleanup so the two cannot drift.
+    """
+    from repository_resolution import epic_artifact_files
+    return [path for path in (
+        f"artifacts/epic-tasks/{strat_id}-decomposition.md",
+        f"artifacts/epic-reviews/{strat_id}-decomp-review.md",
+        *epic_artifact_files(strat_id),
+    ) if os.path.exists(path)]
+
+
+def _clear_stale_epics(ids_file, dry_run=False):
+    """Remove the artifacts of an earlier decomposition attempt.
 
     Runs on entry to DECOMPOSE, before any decompose agent is launched. A
     strategy the decompose agent will (re-)run for — no complete
-    decomposition summary — must start without epic files: submit.py,
+    decomposition summary — must start from scratch: submit.py,
     compute_ai_scores.py and compute_dag_metrics.py all glob the epic
     files on disk, so a file the new decomposition does not rewrite would
     be scored, counted and created in Jira as if it belonged to the new plan.
+    The whole previous attempt is stale, not just the epic files: an
+    incomplete summary and an old review would otherwise be read as progress
+    (check_id would not report the review as pending).
 
     Strategies whose summary is already complete are not re-decomposed and
     keep their files; the revise loop, which edits existing epic files, never
     passes through here.
+
+    Known gap: a strategy re-dispatched inside the DECOMPOSE phase (next-action
+    relaunching a still-pending ID) does not pass through this transition, so
+    files from that same run's earlier attempt are not cleared.
+
+    A dry run removes nothing. Returns the number of artifacts removed (or
+    that would be removed).
     """
     from check_decompose_progress import check_id
-    from repository_resolution import epic_artifact_files
     ids = _read_ids(ids_file)
     _require_valid_ids(ids)
+    count = 0
     for strat_id in ids:
         if check_id("decompose", strat_id) != "pending":
             continue
-        for stale in epic_artifact_files(strat_id):
+        for stale in _stale_attempt_files(strat_id):
+            count += 1
+            if dry_run:
+                continue
             os.remove(stale)
             print(f"  removed stale {stale} (re-decomposing {strat_id})",
                   file=sys.stderr)
+    return count
 
 
 # ---------- Transition logic ----------
@@ -372,7 +405,7 @@ def _verify_resolutions(dry_run):
     if dry_run:
         return f"verify {len(ids)} resolutions"
     from repository_resolution import (ResolutionError, SourceError,
-                                       epic_artifact_files, verify_strategy)
+                                       verify_strategy)
     _require_valid_ids(ids)
     try:
         records = [verify_strategy(strat_id) for strat_id in ids]
@@ -398,16 +431,10 @@ def _verify_resolutions(dry_run):
         # must not leave the extras behind to be picked up by the epic
         # globs in check_epics and _scan_epics.
         for strat_id in invalid:
-            stale_files = [
-                f"artifacts/epic-tasks/{strat_id}-decomposition.md",
-                f"artifacts/epic-reviews/{strat_id}-decomp-review.md",
-                *epic_artifact_files(strat_id),
-            ]
-            for stale in stale_files:
-                if os.path.exists(stale):
-                    os.remove(stale)
-                    print(f"  removed stale {stale} (resolution rejected)",
-                          file=sys.stderr)
+            for stale in _stale_attempt_files(strat_id):
+                os.remove(stale)
+                print(f"  removed stale {stale} (resolution rejected)",
+                      file=sys.stderr)
     return f"verified={len(ids) - len(invalid)} invalid={len(invalid)}"
 
 
@@ -440,8 +467,10 @@ def advance(state, dry_run=False):
         if phase == "RESOLVE_REPOSITORIES":
             summary += f": {_verify_resolutions(dry_run)}"
         # After verification, so the active list no longer holds dropped IDs.
-        if nxt == "DECOMPOSE" and not dry_run:
-            _clear_stale_epics("tmp/pipeline-active-ids.txt")
+        if nxt == "DECOMPOSE":
+            stale = _clear_stale_epics("tmp/pipeline-active-ids.txt", dry_run)
+            if dry_run:
+                summary += f" (would remove {stale} stale artifacts)"
         return nxt, summary
 
     # --- REVIEW_DECOMP → REVISE_DECOMP (skip IDs with a clean pass) ---

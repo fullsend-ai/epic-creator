@@ -23,6 +23,7 @@ def workdir(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     # Score computation shells out to scripts/ relative to cwd; not under test.
     monkeypatch.setattr(pipeline_state, "_compute_ai_scores", lambda *_: None)
+    monkeypatch.setattr(pipeline_state, "_compute_dag_metrics", lambda *_: None)
     for d in ("tmp", "artifacts/epic-reviews", "artifacts/epic-tasks"):
         (tmp_path / d).mkdir(parents=True)
     return tmp_path
@@ -201,7 +202,21 @@ class TestStaleEpicsClearedBeforeDecompose:
         _write_md(summary, {"parent_strat": "RHAISTRAT-1", "epic_count": 3})
         advance({"phase": "FETCH"})
         assert not [p for p in stale if p.exists()]
-        assert summary.exists()
+        assert not summary.exists()
+
+    def test_previous_review_is_cleared_with_the_attempt(self, workdir):
+        """An old review with a score must not make review_decomp look done
+        for a strategy that is about to be decomposed again."""
+        from check_decompose_progress import check_id
+        self._active(workdir, "RHAISTRAT-1")
+        summary = workdir / "artifacts/epic-tasks/RHAISTRAT-1-decomposition.md"
+        review = workdir / "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md"
+        _write_md(summary, {"parent_strat": "RHAISTRAT-1", "epic_count": 3})
+        _write_md(review, {"strat_id": "RHAISTRAT-1", **FAIL})
+        assert check_id("review_decomp", "RHAISTRAT-1") == "completed"
+        advance({"phase": "FETCH"})
+        assert not review.exists()
+        assert check_id("review_decomp", "RHAISTRAT-1") == "pending"
 
     def test_complete_decomposition_keeps_its_epic_files(self, workdir):
         """DECOMPOSE skips a strategy with a complete summary, so its epic
@@ -214,16 +229,28 @@ class TestStaleEpicsClearedBeforeDecompose:
         advance({"phase": "FETCH"})
         assert all(p.exists() for p in kept)
 
-    def test_dry_run_removes_nothing(self, workdir):
+    def test_dry_run_removes_nothing_and_reports_the_count(self, workdir):
         self._active(workdir, "RHAISTRAT-1")
         kept = self._epics(workdir, "RHAISTRAT-1")
-        assert advance({"phase": "FETCH"}, dry_run=True)[0] == "DECOMPOSE"
+        nxt, summary = advance({"phase": "FETCH"}, dry_run=True)
+        assert nxt == "DECOMPOSE"
+        assert f"would remove {len(kept)} stale artifacts" in summary
+        assert all(p.exists() for p in kept)
+
+    def test_dry_run_still_rejects_invalid_ids(self, workdir):
+        self._active(workdir, "RHAISTRAT-1", "*")
+        kept = self._epics(workdir, "RHAISTRAT-1")
+        with pytest.raises(SystemExit) as exc:
+            advance({"phase": "FETCH"}, dry_run=True)
+        assert exc.value.code == 2
         assert all(p.exists() for p in kept)
 
     @pytest.mark.parametrize("bad_id", ["*", "RHAISTRAT-*", "../RHAISTRAT-1",
-                                        "RHAISTRAT-1*"])
+                                        "RHAISTRAT-1*", "RHAI-5"])
     def test_invalid_id_removes_nothing(self, workdir, bad_id):
-        """A wildcard or traversal ID must fail the transition, not glob."""
+        """Glob safety: a wildcard or traversal ID must fail the transition,
+        not reach a glob. Only plain RHAISTRAT keys pass (fullmatch), so a
+        well-formed key of another Jira project (RHAI-5) is rejected too."""
         self._active(workdir, "RHAISTRAT-1", bad_id)
         kept = self._epics(workdir, "RHAISTRAT-1") + \
             self._epics(workdir, "RHAISTRAT-2")
@@ -232,11 +259,13 @@ class TestStaleEpicsClearedBeforeDecompose:
         assert exc.value.code == 2
         assert all(p.exists() for p in kept)
 
-    @pytest.mark.parametrize("phase", ["REVIEW_DECOMP", "REVISE_DECOMP",
-                                       "RE_REVISE"])
-    def test_revise_loop_never_clears_epic_files(self, workdir, phase):
-        """The revise agent edits existing epic files; the summaries here lack
-        decompose_complete, so only the phase keeps them from being cleared."""
+    @pytest.mark.parametrize("phase", ["DECOMPOSE", "REVIEW_DECOMP",
+                                       "REVISE_DECOMP", "RE_REVISE"])
+    def test_only_entry_transitions_clear_epic_files(self, workdir, phase):
+        """Every transition other than FETCH / RESOLVE_REPOSITORIES -> DECOMPOSE
+        leaves epic files alone. The revise agent edits existing epic files;
+        the summaries here lack decompose_complete, so only the phase keeps
+        them from being cleared."""
         _setup(workdir, {"RHAISTRAT-1": FAIL})
         (workdir / "tmp/pipeline-revise-ids.txt").write_text("RHAISTRAT-1\n")
         kept = self._epics(workdir, "RHAISTRAT-1")
