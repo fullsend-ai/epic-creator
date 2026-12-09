@@ -220,12 +220,17 @@ def _reset_revised_flag(decomp_path):
             f.write(body)
 
 
-def _review_passed(review_path, allow_issues=True):
+def _review_passed(review_path, allow_issues=True, threshold=10):
     """Whether the review approves the decomposition.
 
     A missing, unreadable, errored or self-contradictory review (pass: true
     with a failing score or a revise recommendation) is not a pass. With
     ``allow_issues=False`` the pass must also list no issues (a clean pass).
+
+    The pass-score threshold defaults to the legacy 10; callers pass the
+    bound workload's gate (ADR 0166) so routing, re-review and the
+    submission gate share one value — the same source as
+    ``_gate_pass_score``.
     """
     from artifact_utils import read_frontmatter
     try:
@@ -235,7 +240,7 @@ def _review_passed(review_path, allow_issues=True):
     score = data.get("score") if data else None
     return bool(data and data.get("pass") is True
                 and data.get("recommendation") == "accept"
-                and isinstance(score, int) and score >= 10
+                and isinstance(score, int) and score >= threshold
                 and not data.get("error")
                 and (allow_issues or not data.get("issues")))
 
@@ -600,32 +605,19 @@ def advance(state, dry_run=False):
         if phase == "DECOMPOSE" and not dry_run:
             _compute_ai_scores("tmp/pipeline-active-ids.txt")
             _compute_dag_metrics("tmp/pipeline-active-ids.txt")
-        if phase == "FETCH" and not dry_run:
-            _record_source_digests(state)
         if phase == "RESOLVE_REPOSITORIES":
             return nxt, f"{phase} → {nxt}: {_verify_resolutions(dry_run)}"
         return nxt, f"{phase} → {nxt}"
 
     # --- REVIEW_DECOMP → REVISE_DECOMP (skip IDs with a clean pass) ---
     if phase == "REVIEW_DECOMP":
-        # Revise unless a clean pass; minor issues are still revised.
+        # Revise unless a clean pass at the workload's gate score;
+        # minor issues are still revised.
         revise_ids = []
         for strat_id in _read_ids("tmp/pipeline-active-ids.txt"):
             review_path = f"artifacts/epic-reviews/{strat_id}-decomp-review.md"
-            clean_pass = False
-            if os.path.exists(review_path):
-                try:
-                    data, _ = read_frontmatter(review_path)
-                    score = data.get("score") if data else None
-                    clean_pass = bool(data and data.get("pass") is True
-                                      and data.get("recommendation") == "accept"
-                                      and isinstance(score, int)
-                                      and score >= _gate_pass_score(state)
-                                      and not data.get("issues")
-                                      and not data.get("error"))
-                except Exception:
-                    pass
-            if not clean_pass:
+            if not _review_passed(review_path, allow_issues=False,
+                                  threshold=_gate_pass_score(state)):
                 revise_ids.append(strat_id)
         if not revise_ids:
             return ("BATCH_DONE",
@@ -679,7 +671,9 @@ def advance(state, dry_run=False):
                     # submission. Repeating it would only re-sample the
                     # reviewer on an identical artifact.
                     elif (strat_id not in no_edit_done
-                          and not _review_passed(review_path)):
+                          and not _review_passed(
+                              review_path,
+                              threshold=_gate_pass_score(state))):
                         re_review_ids.append(strat_id)
                         no_edit_ids.append(strat_id)
                 except Exception:
@@ -712,16 +706,8 @@ def advance(state, dry_run=False):
         threshold = _gate_pass_score(state)
         for strat_id in revise_ids:
             review_path = f"artifacts/epic-reviews/{strat_id}-decomp-review.md"
-            if os.path.exists(review_path):
-                try:
-                    data, _ = read_frontmatter(review_path)
-                    score = data.get("score") if data else None
-                    if (data and (not data.get("pass", True)
-                                  or not isinstance(score, int)
-                                  or score < threshold)):
-                        failing_ids.append(strat_id)
-                except Exception:
-                    pass
+            if not _review_passed(review_path, threshold=threshold):
+                failing_ids.append(strat_id)
         cycle = state.get("revise_cycle", 0)
         if failing_ids and cycle < 2:
             if not dry_run:
