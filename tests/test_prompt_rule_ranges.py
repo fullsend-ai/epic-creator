@@ -26,15 +26,19 @@ GROUPS = {
 
 # Every rule review-agent.md cites by its own number -> terms that rule's text in decompose-agent.md contains.
 # A renumbering in decompose-agent.md breaks the match; a new single-rule citation must be added here.
-# Rules 3 and 4 are cited by Criterion 4's gated_by guidance (PR #77).
+# Rules 3 and 4 are cited by Criterion 4's gated_by guidance (PR #77); rule 6 by Criterion 2's onboarding-edge
+# check, rules 19 and 22 by Criterion 4's rule-mandated Investigations.
 CITED_RULES = {
     3: ("Investigation", "affected Implementations"),
     4: ("informational",),
+    6: ("repo-onboarding", "general implementation", "serial"),
     7: ("license-validation", "repo-onboarding", "parallel"),
     8: ("license-validation", "konflux-onboarding", "parallel"),
     10: ("konflux-onboarding", "general implementation", "parallel"),
     11: ("docs-authoring",),
     13: ("configuration references",),
+    19: ("Safety-critical", "fail-mode Investigation", "security Investigation"),
+    22: ("validation Investigation",),
     25: ("build pipeline green",),
 }
 
