@@ -81,6 +81,7 @@ Multiple independent unknowns can produce multiple Investigation epics, even for
 
 **Precondition:** This step only runs for strategies that were NOT triaged in Step 0. If Step 0 produced a below-threshold or docs-only result, the strategy is already a single epic — do not apply priority-split logic.
 
+- Consolidate overlapping HLRs first: before mapping, compare the HLRs pairwise. Two HLRs overlap when they describe the same capability, or would build the same data structure, UI surface, or API endpoint, in different words — a restatement, or a refinement of the same view (e.g. "show the running Pod's CPU and memory limits next to the previous revision" and "highlight which resource limits changed between the last two revisions" are one rollout-diff surface). Map overlapping HLRs to **one** epic, list all of them in that epic's HLR Traceability, and give it the highest priority among them. The priority split below never separates overlapping HLRs, whatever their priority labels. Overlap is about what gets built, not shared vocabulary: an HLR that adds a separate surface or touches a different component (e.g. an entry point from another component into this workflow) is not an overlap, even when it mentions the same feature. Note each consolidation in the decomposition summary's HLR Traceability Matrix.
 - Each P0/P1/P2 requirement must map to one or more epics
 - Every HLR must be covered — no orphaned requirements
 - Priority inheritance: prerequisite epic inherits the highest priority of all HLRs it transitively enables
@@ -97,7 +98,7 @@ Apply these rules to construct edges between epics:
 2. Same component + same team + same logical change → single epic. When splitting within a single component, split along two axes:
    - **Architectural sub-system boundaries**: backend API vs. frontend plugin, Go service vs. React UI, etc.
    - **Work-product type boundaries**: code implementation, content authoring (sample notebooks, tutorials, curated examples), and documentation are different kinds of work — they require different skills, different review criteria, and produce different PR review cycles. An epic that mixes code implementation with content authoring should be split even if the same team owns both. **Exception — incidental documentation touch-ups:** updating captions, screenshots, or references that fall out of a code change (no new content authored) is not a separate work stream — fold it into the originating epic as scope/acceptance criteria rather than a standalone `docs-authoring` epic. Only substantive content/documentation authoring (new tutorials, sample notebooks, curated examples, new or rewritten doc topics), or a strategy with `Documentation Support: Yes`, warrants a separate epic.
-   These axes take precedence when deciding where to draw epic boundaries within a component. Step 4 may additionally split by priority when features are genuinely deferrable — but the initial boundary structure should come from architecture and work-product type, not from walking down the HLR list. Never split such that two epics must build the same data structure, UI surface, or API endpoint independently.
+   These axes take precedence when deciding where to draw epic boundaries within a component. Step 4 then also splits by priority wherever the lower-priority features are distinct and deferrable (as Step 4 defines them) — but the initial boundary structure should come from architecture and work-product type, not from walking down the HLR list. Never split such that two epics must build the same data structure, UI surface, or API endpoint independently.
 
 ### Investigation Edges
 3. Investigation determines scope/existence of downstream work → blocking edge to all affected Implementations. Every downstream epic gated by an Investigation is a true gate (`remove` if the epic may not exist, `rewrite` if scope/approach changes, `add_remediation` if the investigation may reveal a problem requiring additional work) — record this in Step 8b when writing frontmatter. Bounded outcomes (≤3): conditional branches. Unbounded: phased decomposition.
@@ -250,6 +251,8 @@ python3 scripts/frontmatter.py set artifacts/epic-tasks/{ID}-decomposition.md \
     parent_strat="{ID}" epic_count=<N> critical_path_length=<N>
 ```
 
+`epic_count` and `critical_path_length` are provisional here: once all epic files exist, `scripts/compute_dag_metrics.py` recomputes both from the epic files' `dependencies` and overwrites them (the pipeline runs it after you set `decompose_complete=true` in Step 8c). Do not spend effort counting them by hand.
+
 Add `triage=<value> triage_rationale="<reason>"` for triaged strategies (Step 0).
 
 ### Scope constraint: decompose, don't design
@@ -330,6 +333,17 @@ python3 scripts/check_components.py {ID}
 
 A non-zero exit lists each `INVALID`, `CONFLICT` or `BAD FLAG` epic with the closest canonical names and an exact fix command when the name matches exactly. Correct each one (set `component` to the canonical name that fits, or set `needs_component=true` only when none fits — see Step 2) and re-run until it exits 0. `FLAGGED` lines are informational.
 
+**Docs-authoring self-check.** If any epic has `implementation_type: docs-authoring`, check each such epic against the `batch-read` output and the summary before you continue. It is usually the last epic written and has the most dependencies, so these rules are the ones most often missed on it:
+
+1. **Blocked by every Implementation epic (Rule 11).** List every main-plan epic with `type: Implementation` that is not itself `docs-authoring`. Compare that list with the docs epic's `dependencies`, ID by ID. Add each missing ID to `dependencies`, and add its edge to the summary's Dependency DAG and DAG Justification.
+2. **`gated_by` on an Investigation dependency (Rule 3, Step 8b).** If the docs epic's `dependencies` lists an Investigation epic, `gated_by` must name that Investigation and `gate_failure_impact.action` and `gate_failure_impact.fallback_approach` must both be set. If the Investigation's outcome does not change the docs scope beyond the Implementation epics the docs epic already depends on, remove the direct dependency (and its diagram arrow) instead. Only a main-plan docs epic may drop the edge this way. A branch epic's dependency on its selecting Investigation (`gated_by`) is always kept (see Conditional decomposition).
+3. **Every dependency is drawn in the diagram.** For each ID in the docs epic's `dependencies`, the summary's Mermaid Dependency DAG has an arrow from that epic to the docs epic. Every arrow into the docs epic has a matching `dependencies` entry.
+4. **Technical-review AC (Rule 24).** The docs epic's Acceptance Criteria include a "technically reviewed against implementation" criterion.
+
+Fix every gap in both the epic file and the summary before continuing.
+
+Outside the pipeline, run `python3 scripts/compute_dag_metrics.py {ID}` here, before setting `decompose_complete`.
+
 Then, as your **final action** — after every epic file is written and any divergence is fixed — mark the decomposition complete:
 
 ```
@@ -372,6 +386,6 @@ If an Investigation epic has ≤3 bounded outcomes that change downstream struct
 
 Otherwise, write each branch epic **exactly like a main-plan epic (Step 8b)** — the same body sections (Description / Scope / Acceptance Criteria / HLR Traceability) **and its own separate signal-rationale file** `{ID}-BRANCH-<letter>-ENNN-ai-signals.md` (Step 6, one per branch epic) — in addition to the branch-specific frontmatter above. A branch epic missing its `-ai-signals.md` file fails the same artifact contract as a main-plan epic.
 
-Document branches in the decomposition summary. Branch epics are excluded from the main-plan critical path; `epic_count` may count either main-plan epics only or all epics including branches.
+Document branches in the decomposition summary. `epic_count` counts every epic file, including branch files. `critical_path_length` is the number of epics on the longest dependency chain among main-plan epics only; branch chains are not counted. `scripts/compute_dag_metrics.py` sets both.
 
 Do not return a summary. Your work is complete when the decomposition summary and all epic files exist in `artifacts/epic-tasks/`.

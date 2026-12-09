@@ -88,6 +88,7 @@ Before marking the revision complete, verify:
 - All epic files have valid frontmatter with all required fields
 - No circular dependencies in the DAG
 - Every epic referenced in `dependencies` lists actually exists as a file
+- Every `docs-authoring` epic still depends on every non-`docs-authoring` Implementation epic, including any you added or split out, and each of those edges is in the Dependency DAG diagram (decompose.md Step 8c, docs-authoring self-check)
 - The `epic_count` you noted in Step 3 item 5 (the pending value — not the one currently persisted in the summary frontmatter, which is stale until Step 5) matches the actual number of epic files. If no corrections were applied, compare the existing summary `epic_count` instead.
 - `python3 scripts/check_components.py {ID}` exits 0 (fix every `INVALID`, `CONFLICT` and `BAD FLAG` line and re-run; `FLAGGED` lines are informational)
 
@@ -98,6 +99,8 @@ As your **final action** — only after Step 4 passes — run the single `frontm
 ```bash
 python3 scripts/frontmatter.py set artifacts/epic-tasks/{ID}-decomposition.md epic_count=<N> critical_path_length=<N> revised=<true|false>
 ```
+
+Pass your current `epic_count` and `critical_path_length` here; they are provisional. Once `revised` is set, the pipeline recomputes both from the epic files (`scripts/compute_dag_metrics.py`) and overwrites them. Do not run that script yourself during revision: it rewrites the summary frontmatter and re-inserts `revised: false`, which the pipeline reads as revision complete.
 
 Use `revised=true` if any file changed in Step 2 **or Step 4** (a revision that needed no Step 2 corrections but fixed an `INVALID` or other inconsistency during Step 4 must not be marked unchanged). Use `revised=false` only if no file changed at all.
 
