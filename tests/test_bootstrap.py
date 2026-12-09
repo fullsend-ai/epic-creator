@@ -82,6 +82,17 @@ def test_repository_mode_ensures_sources_before_architecture(tmp_path):
                      "fetch-components"]
 
 
+def test_repository_mode_with_skip_bootstrap_leaves_sources_to_the_launcher(
+        tmp_path):
+    """EPIC_SKIP_BOOTSTRAP means a launcher already prepared the inputs (the
+    fullsend pre-script, whose sandbox has no network) — never reload there."""
+    workdir = _checkout(tmp_path)
+    result, calls = _run(workdir, {"EPIC_CREATOR_REPOSITORY_MODE": "true",
+                                   "EPIC_SKIP_BOOTSTRAP": "1"})
+    assert result.returncode == 0, result.stderr
+    assert calls == ["fetch-architecture-context", "fetch-components"]
+
+
 def test_malformed_flag_fails_before_any_step(tmp_path):
     workdir = _checkout(tmp_path)
     result, calls = _run(workdir, {"EPIC_CREATOR_REPOSITORY_MODE": "yes"})

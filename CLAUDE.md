@@ -54,6 +54,12 @@ python3 scripts/repository_resolution.py verify <ID> ...  # verify results (exit
 python3 scripts/repository_resolution.py check-epics <ID> # validate epic repository assignments
 ```
 
+`scripts/bootstrap.sh` is the single bootstrap entry point every launcher
+calls. `scripts/fetch-architecture-context.sh` now runs under
+`set -euo pipefail`: a failed clone, sparse-checkout, pull or symlink exits
+non-zero instead of the previous exit 0, so a launcher that called it
+directly sees failures it used to miss.
+
 ### Frontmatter
 
 All task and review files use YAML frontmatter for structured metadata. Skills must use `scripts/frontmatter.py` to read schemas, set fields, and read validated data — never write YAML by hand.

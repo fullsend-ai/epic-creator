@@ -461,6 +461,20 @@ class TestEnsureSources:
         repository_resolution.ensure_sources("resolver.yaml", "nowhere")
         assert calls == ["nowhere"]
 
+    @pytest.mark.parametrize("damaged", ["{truncated", "[]", "{}"])
+    def test_reloads_when_the_cached_manifest_is_damaged(
+            self, workdir, monkeypatch, damaged):
+        """A malformed or structurally invalid cache is a cache miss: rebuild
+        it instead of failing every bootstrap until someone deletes the file."""
+        config, out = self._loaded(workdir, "version: 1\n")
+        (workdir / "sources/manifest.json").write_text(damaged)
+        calls = []
+        monkeypatch.setattr(repository_resolution, "load_sources",
+                            lambda c, o: calls.append(c) or f"{o}/manifest.json")
+        assert repository_resolution.ensure_sources(config, out) == \
+            f"{out}/manifest.json"
+        assert calls == [config]
+
     def test_reloads_when_a_snapshot_dir_is_missing(self, workdir, monkeypatch):
         """A manifest whose recorded snapshot directories are gone (a partial
         clean, a broken copy) is not reusable — reload, don't crash."""

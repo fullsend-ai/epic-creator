@@ -111,15 +111,22 @@ def ensure_sources(config=None, out=None):
     out = out or SOURCES_DIR
     manifest_path = f"{out}/manifest.json"
     if os.path.exists(manifest_path):
-        manifest, root = read_manifest(manifest_path)
+        # A damaged or truncated cache is a cache miss, not a fatal error:
+        # load_sources() below rebuilds it. Only config and fetch failures
+        # stay fatal.
         try:
-            digest = hashlib.sha256(Path(config).read_bytes()).hexdigest()
-        except OSError as e:
-            raise SourceConfigError(f"cannot read {config}: {e.strerror}") from e
-        if manifest.get("config_digest") == digest and all(
-                (Path(root) / s["snapshot"]).is_dir() for s in manifest["sources"]) \
-                and _self_sources_are_current(manifest):
-            return manifest_path
+            manifest, root = read_manifest(manifest_path)
+        except (SourceConfigError, KeyError, TypeError):
+            manifest = None
+        if isinstance(manifest, dict):
+            try:
+                digest = hashlib.sha256(Path(config).read_bytes()).hexdigest()
+            except OSError as e:
+                raise SourceConfigError(f"cannot read {config}: {e.strerror}") from e
+            if manifest.get("config_digest") == digest and all(
+                    (Path(root) / s["snapshot"]).is_dir() for s in manifest["sources"]) \
+                    and _self_sources_are_current(manifest):
+                return manifest_path
     return load_sources(config, out)
 
 

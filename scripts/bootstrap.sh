@@ -27,7 +27,12 @@ case "${EPIC_CREATOR_REPOSITORY_MODE:-}" in
   ""|false)
     ;;
   true)
-    python3 scripts/repository_resolution.py ensure-loaded
+    # A launcher that already prepared the sources (the fullsend pre-script,
+    # whose sandbox has no network) owns this step: skip it rather than
+    # re-validating or reloading into an offline fetch.
+    if [ -z "${EPIC_SKIP_BOOTSTRAP:-}" ]; then
+      python3 scripts/repository_resolution.py ensure-loaded
+    fi
     ;;
   *)
     echo "ERROR: EPIC_CREATOR_REPOSITORY_MODE must be 'true' or 'false'" >&2
