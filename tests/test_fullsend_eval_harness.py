@@ -187,6 +187,40 @@ def test_eval_profile_has_no_egress():
     assert profile["endpoints"] == []
 
 
+def test_local_profiles_list_binaries_as_strings():
+    """Profiles list `binaries` as plain path globs, the form fullsend's own scaffold
+    profiles use. OpenShell itself accepts both the string and the `- path: ...` object
+    forms (fullsend#8754), but fullsend's display-only report reader parses
+    `Binaries []string` and rejects the object form, so a profile written that way
+    fails to load there (the run's egress policy is unaffected)."""
+    paths = {
+        p
+        for harness in (PRODUCTION, EVAL)
+        for p in _load(harness)["openshell"]["profiles"]
+        if _local(p)
+    }
+    assert paths
+    for path in paths:
+        binaries = _load(FULLSEND_DIR / path)["binaries"]
+        assert binaries, path
+        assert all(isinstance(b, str) for b in binaries), (path, binaries)
+
+
+def test_production_profile_keeps_read_only_jira_egress():
+    base = _load(PRODUCTION)
+    (jira_path,) = [p for p in base["openshell"]["profiles"] if _identity(p, "id") == "jira"]
+    profile = _load(FULLSEND_DIR / jira_path)
+    assert profile["endpoints"] == [
+        {
+            "host": "redhat.atlassian.net",
+            "port": 443,
+            "protocol": "rest",
+            "enforcement": "enforce",
+            "access": "read-only",
+        }
+    ]
+
+
 def test_eval_provider_credentials_declared_by_profile():
     composed = _compose(_load(PRODUCTION), _load(EVAL))
     profiles = {
