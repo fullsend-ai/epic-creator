@@ -264,7 +264,8 @@ class TestRule19:
         _epic("E002", type="Investigation")
         _epic("E003", deps=["E001"], gated_by=f"{SID}-E001")
         _epic("E004", deps=["E002"], gated_by=f"{SID}-E002")
-        _assert_error(_errors(), "Rule 19")
+        # The ids are listed in a stable (sorted) order, whatever PYTHONHASHSEED is.
+        _assert_error(_errors(), "Rule 19", f"Investigation epics found: ['{SID}-E001', '{SID}-E002']")
 
     def test_branch_investigations_do_not_count(self, tmp_dir):
         _strategy(SAFETY_STRATEGY)
