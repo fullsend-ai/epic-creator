@@ -26,6 +26,10 @@ class JiraReadError(RuntimeError):
     """A Jira read could not safely establish whether work may proceed."""
 
 
+class JiraAuthError(JiraReadError):
+    """Jira rejected the credentials and answered as an anonymous caller."""
+
+
 class JiraConfigError(ValueError):
     """Invalid Jira configuration with a safe, actionable explanation."""
 
@@ -50,8 +54,37 @@ def safe_error_message(error):
 
 # ─── HTTP Layer ───────────────────────────────────────────────────────────────
 
+def check_login_reason(headers):
+    """Raise JiraAuthError when Jira reports that it rejected the credentials.
+
+    Jira Cloud does not answer a bad or expired token with 401: it serves the
+    anonymous view, so a private resource looks missing (404) or empty. The
+    only signal is the X-Seraph-LoginReason header. A missing header is not
+    proof of a failure (anonymous responses carry none); only a present value
+    other than OK is.
+    """
+    value = headers.get("X-Seraph-LoginReason") if headers is not None else None
+    if not isinstance(value, str):
+        return
+    reasons = [reason.strip() for reason in value.split(",") if reason.strip()]
+    rejected = [reason for reason in reasons if reason.upper() != "OK"]
+    if not rejected:
+        return
+    shown = ",".join(re.sub(r"[^A-Za-z0-9_]", "", reason)[:40]
+                     for reason in rejected) or "unknown"
+    raise JiraAuthError(
+        "Jira rejected the credentials for JIRA_USER "
+        f"(X-Seraph-LoginReason: {shown}); the response is the anonymous view, "
+        "so a 404 or empty result does not mean the resource is missing. "
+        "Check that JIRA_TOKEN is valid and not expired.") from None
+
+
 def make_request(url, user, token, body=None, method=None):
-    """HTTP request with Basic Auth. Returns parsed JSON or None for 204."""
+    """HTTP request with Basic Auth. Returns parsed JSON or None for 204.
+
+    Raises JiraAuthError, before any status handling, when the response says
+    Jira rejected the credentials (see check_login_reason).
+    """
     credentials = base64.b64encode(f"{user}:{token}".encode()).decode()
     headers = {
         "Authorization": f"Basic {credentials}",
@@ -62,7 +95,13 @@ def make_request(url, user, token, body=None, method=None):
         headers["Content-Type"] = "application/json"
         data = json.dumps(body).encode()
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=60) as resp:
+    try:
+        resp_cm = urllib.request.urlopen(req, timeout=60)
+    except urllib.error.HTTPError as e:
+        check_login_reason(e.headers)
+        raise
+    with resp_cm as resp:
+        check_login_reason(resp.headers)
         if resp.status == 204:
             return None
         resp_body = resp.read()
