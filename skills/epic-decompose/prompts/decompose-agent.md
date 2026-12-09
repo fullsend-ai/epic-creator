@@ -437,24 +437,19 @@ A non-zero exit lists each `INVALID`, `CONFLICT` or `BAD FLAG` epic with the clo
 
 Fix every gap in both the epic file and the summary before continuing.
 
-Then check the decomposition's structure:
-```
-python3 scripts/check_decomposition.py {ID}
-```
-
-The script (execute it — do not read its source) reads the epic files and the strategy and writes nothing. It validates: epic frontmatter against the schema; dependency cycles, dependencies on nonexistent epics, main-plan dependencies on branch epics, and branch `branch`/`gated_by` frontmatter; Rule 19 wiring for safety-critical strategies (fail-mode + security Investigations as separate epics both blocking the main Implementation); Rule 6 (every general implementation of a component with a `repo-onboarding` epic depends on that repo-onboarding epic); and Staff Engineer Input component exclusions (no main-plan Implementation epic may carry a component the Staff Engineer Input rules out changing — see Step 1.5). If it exits non-zero, fix every problem it lists and re-run it until it exits 0.
-
-If you deliberately judged a strategy that *looks* safety-critical to NOT be so, you may re-run with `--rule19-confirmed` instead of adding investigations — use this only when adding them would misrepresent the strategy. If you deliberately judged a Staff Engineer Input exclusion not to apply (see Step 1.5), you may re-run with `--sme-scope-confirmed` after logging the reasoning in the decomposition summary.
-
 Outside the pipeline, run `python3 scripts/compute_dag_metrics.py {ID}` here, before setting `decompose_complete`.
 
-Then, as your **final action** — after every epic file is written, any divergence is fixed, and both checks exit 0 — mark the decomposition complete:
+Then run the structural check as your **final action** — after every epic file is written and any divergence is fixed:
 
 ```
-python3 scripts/frontmatter.py set artifacts/epic-tasks/{ID}-decomposition.md decompose_complete=true
+python3 scripts/check_decomposition.py {ID} --set-complete
 ```
 
-The pipeline uses this field to detect that you have finished. Until it is set, the review agent is not launched. Do not set it earlier: anything you write or edit after setting it may be reviewed in a partially written state.
+The script (execute it — do not read its source) validates the decomposition: epic frontmatter against the schema, dependency cycles, dependencies on nonexistent epics, main-plan dependencies on branch epics, branch `branch`/`gated_by` frontmatter, component names against `.context/rhai-components.txt` (the `check_components.py` check above), Rule 19 wiring for safety-critical strategies (fail-mode + security Investigations as separate epics both blocking the main Implementation), Rule 6 (every general implementation of a component with a `repo-onboarding` epic depends on that repo-onboarding epic), and Staff Engineer Input component exclusions (no main-plan Implementation epic may carry a component the Staff Engineer Input rules out changing — see Step 1.5). If it exits non-zero, fix every problem it lists and re-run it — it only sets `decompose_complete=true` on a fully passing run.
+
+If you deliberately judged a strategy that *looks* safety-critical to NOT be so, you may re-run with `--rule19-confirmed` (together with `--set-complete`) instead of adding investigations — use this only when adding them would misrepresent the strategy. If you deliberately judged a Staff Engineer Input exclusion not to apply (see Step 1.5), you may re-run with `--sme-scope-confirmed` (together with `--set-complete`) after logging the reasoning in the decomposition summary.
+
+The pipeline uses `decompose_complete` to detect that you have finished. Until it is set, the review agent is not launched. Do not set it earlier: anything you write or edit after setting it may be reviewed in a partially written state.
 
 ### Conditional decomposition (when applicable)
 
