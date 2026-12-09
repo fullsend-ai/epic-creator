@@ -9,7 +9,8 @@
 #   opendatahub-io/architecture-context architecture/rhoai-3.6/component-map.json
 #   at 9fba53d415b6399dba720aa76204eb3a00c42b09.
 #   Repositories absent from that component map are omitted (71 of 119).
-# Updated 2026-12-04: re-validated against rhoai-3.7-ea.1/component-map.json.
+# Updated 2026-12-04: re-validated against rhoai-3.7-ea.1/component-map.json
+#   at 677f9ad7a205 (last change to that map, 2026-11-10).
 #   Removed agentic-starter-kits, workload-variant-autoscaler (no longer in map).
 #
 # Hints only: Phase 2 confirms or overrides every hint with architecture
