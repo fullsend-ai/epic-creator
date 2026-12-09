@@ -30,8 +30,8 @@ For each issue in the review's `issues` list, apply the appropriate correction:
 - **Priority inheritance error**: Adjust the priority field of prerequisite epics. An epic that transitively enables P0 work must be P0.
 
 ### DAG Coherence issues
-- **Unjustified blocking edge**: Remove the dependency from the downstream epic's `dependencies` list. Verify the edge isn't required by any DAG construction rule before removing.
-- **Missing blocking edge**: Add the dependency. Verify it's justified by a construction rule.
+- **Unjustified blocking edge**: Remove that one dependency from the downstream epic's `dependencies` list. Verify the edge isn't required by any DAG construction rule before removing. **Never clear an epic's whole `dependencies` list to resolve a single edge** — remove only the specific edge the review identified, leaving every rule-mandated edge (Investigation gates, onboarding chains, docs ordering) intact.
+- **Missing blocking edge**: Add the dependency. Verify it's justified by a construction rule. **Missing Rule 6 onboarding edge** (the review says a general implementation of component X does not depend on X's `repo-onboarding` epic): add the `repo-onboarding` epic id to that general implementation's `dependencies` — this edge is rule-mandated (the code is written into the repo onboarding creates). Add it to every general implementation epic of the SAME component, and to no other epic.
 - **Circular dependency**: Break the cycle by removing the least-justified edge.
 
 ### Epic Boundary issues
@@ -40,9 +40,12 @@ For each issue in the review's `issues` list, apply the appropriate correction:
 - **Multi-component/team epic**: Split into separate epics per the component/team tuple rule. Assign new epic IDs continuing the sequence (e.g., if last epic is E007, new ones are E008, E009).
 - **Oversized epic**: Split by sub-deliverable into smaller epics.
 - **Non-canonical component** (`INVALID`, `CONFLICT` or `BAD FLAG`): Run `python3 scripts/check_components.py {ID}` for the closest canonical names. Change only the epic's component fields (`component`, and `needs_component` where noted below) — e.g. `python3 scripts/frontmatter.py set <epic file> component="<canonical name>"` — to the canonical name that fits its scope (the owning or parent-level component). Only if no canonical component fits, keep the descriptive name and set `needs_component=true` instead, so the epic goes to human review rather than getting a misleading component. If the reviewer named a canonical component for a `needs_component: true` epic, set that component and `needs_component=false`.
+- **Implementation epic assigned a Staff-Engineer-excluded component** (the review says the Staff Engineer Input rules out changing component X but an Implementation epic has `component: X`): **reassign the component** — set the epic's `component` (and `team`, if ownership follows) to the component whose code actually changes, per the mechanism the Staff Engineer Input names (e.g. KEDA ScaledObjects managed by the platform → `Platform Operator`). Add the excluded component's passivity as an acceptance criterion on the epic. Do NOT delete the epic, drop its HLR coverage, or retype it — only the component (and team) fields change. Investigation epics keep the excluded component.
 
 ### Type Correctness issues
-- **Investigation should be Implementation**: Change the `type` field to Implementation. Remove downstream blocking edges if the epic doesn't actually determine downstream structure. Add concrete artifact description.
+- **Ungated Investigation dependency** (an epic lists an Investigation in `dependencies` without `gated_by`): the correct fix is to **set `gated_by` on the dependent epic** (to one of the Investigations it depends on, plus `gate_failure_impact`). Do NOT merge Investigation epics together, do NOT remove the Investigation from `dependencies`, and do NOT retype an Investigation as Implementation — `gated_by` is single-valued by design, so an epic blocked by two Investigations (e.g. Rule 19's fail-mode + security Investigations both gating the main Implementation) legitimately keeps both edges with one `gated_by`.
+- **Rule-mandated Investigations are untouchable**: never merge, delete, or retype the Rule 19 fail-mode Investigation and security Investigation (safety-critical strategies) or the Rule 22 validation Investigation. If a review issue seems to require changing them, resolve it by adjusting `gated_by`/`gate_failure_impact` metadata instead.
+- **Investigation should be Implementation**: Change the `type` field to Implementation — only for Investigations NOT mandated by a generation rule. Remove downstream blocking edges if the epic doesn't actually determine downstream structure. Add concrete artifact description.
 - **Implementation should be Investigation**: Change the `type` field to Investigation. Add downstream blocking edges to epics whose scope depends on this epic's outcome.
 
 ### AI Implementability Scoring issues
@@ -103,6 +106,7 @@ Before marking the revision complete, verify:
 - Every `docs-authoring` epic still depends on every non-`docs-authoring` Implementation epic, including any you added or split out, and each of those edges is in the Dependency DAG diagram (decompose-agent.md Step 8c, docs-authoring self-check)
 - The `epic_count` you noted in Step 3 item 5 (the pending value — not the one currently persisted in the summary frontmatter, which is stale until Step 5) matches the actual number of epic files. If no corrections were applied, compare the existing summary `epic_count` instead.
 - `python3 scripts/check_components.py {ID}` exits 0 (fix every `INVALID`, `CONFLICT` and `BAD FLAG` line and re-run; `FLAGGED` lines are informational)
+- `python3 scripts/check_decomposition.py {ID}` exits 0. It writes nothing, so it is safe to run before Step 5. It re-validates the DAG (cycles, dangling dependencies, branch epics), Rule 19 investigation wiring, Rule 6 repo-onboarding edges, and Staff Engineer Input component exclusions. If it exits non-zero, fix every problem it lists and re-run until it passes.
 
 ## Step 5: Mark Completion
 
