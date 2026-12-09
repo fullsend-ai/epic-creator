@@ -9,6 +9,7 @@ verifying each result before decomposition uses it.
 Usage:
     python3 scripts/repository_resolution.py flag
     python3 scripts/repository_resolution.py load
+    python3 scripts/repository_resolution.py ensure-loaded
     python3 scripts/repository_resolution.py prepare <ID>
     python3 scripts/repository_resolution.py verify <ID> ...
     python3 scripts/repository_resolution.py check-epics <ID>
@@ -110,16 +111,49 @@ def ensure_sources(config=None, out=None):
     out = out or SOURCES_DIR
     manifest_path = f"{out}/manifest.json"
     if os.path.exists(manifest_path):
-        manifest, root = read_manifest(manifest_path)
+        # A damaged cache — unparseable JSON or a structurally invalid
+        # manifest — is a cache miss, not a fatal error: load_sources()
+        # below rebuilds it. Only config and fetch failures stay fatal.
         try:
-            digest = hashlib.sha256(Path(config).read_bytes()).hexdigest()
-        except OSError as e:
-            raise SourceConfigError(f"cannot read {config}: {e.strerror}") from e
-        if manifest.get("config_digest") == digest and all(
-                (Path(root) / s["snapshot"]).is_dir() for s in manifest["sources"]) \
-                and _self_sources_are_current(manifest):
-            return manifest_path
+            manifest, root = read_manifest(manifest_path)
+        except SourceConfigError:
+            manifest = None
+        if manifest is not None:
+            try:
+                digest = hashlib.sha256(Path(config).read_bytes()).hexdigest()
+            except OSError as e:
+                raise SourceConfigError(f"cannot read {config}: {e.strerror}") from e
+            try:
+                reusable = (
+                    isinstance(manifest, dict)
+                    and manifest.get("config_digest") == digest
+                    and _manifest_snapshots_present(manifest, root)
+                    and _self_sources_are_current(manifest))
+            except (KeyError, TypeError, AttributeError):
+                reusable = False
+            if reusable:
+                return manifest_path
     return load_sources(config, out)
+
+
+def _manifest_snapshots_present(manifest, root):
+    """True when every declared source still has its snapshot directory.
+
+    Structural damage counts as absent: a manifest that is valid JSON can
+    still carry no `sources` list, or entries without a `snapshot`.
+    """
+    sources = manifest.get("sources")
+    if not isinstance(sources, list):
+        return False
+    for source in sources:
+        if not isinstance(source, dict):
+            return False
+        snapshot = source.get("snapshot")
+        if not isinstance(snapshot, str) or not snapshot.strip():
+            return False
+        if not (Path(root) / snapshot).is_dir():
+            return False
+    return True
 
 
 def _repo_head():
@@ -452,6 +486,19 @@ def cmd_load(args):
     print(load_sources())
 
 
+def cmd_ensure_loaded(args):
+    """Load the declared sources, or reuse a valid snapshot, for bootstrap.
+
+    Unlike `load`, this is safe to call on every bootstrap: a snapshot is
+    reused only when ensure_sources() proves it was produced from the
+    current resolver configuration, every snapshot directory is present,
+    and no `self` source has advanced. Anything else reloads here, on the
+    host, where the sources are reachable — never leaving the reload to a
+    sandbox that cannot fetch.
+    """
+    print(ensure_sources())
+
+
 def cmd_prepare(args):
     if len(args) != 1:
         print(__doc__, file=sys.stderr)
@@ -485,7 +532,8 @@ def cmd_check_epics(args):
     return 1 if errors else 0
 
 
-COMMANDS = {"flag": cmd_flag, "load": cmd_load, "prepare": cmd_prepare,
+COMMANDS = {"flag": cmd_flag, "load": cmd_load,
+            "ensure-loaded": cmd_ensure_loaded, "prepare": cmd_prepare,
             "verify": cmd_verify, "check-epics": cmd_check_epics}
 
 
