@@ -622,6 +622,8 @@ class TestHarnessWiring:
         (repo / "scripts").mkdir(parents=True)
         for name in ("fetch-architecture-context.sh", "fetch_components.py"):
             (repo / "scripts" / name).write_text("")
+        shutil.copy(os.path.join(self.ROOT, "scripts", "bootstrap.sh"),
+                    repo / "scripts" / "bootstrap.sh")
         log = workdir / "calls.log"
         (repo / "scripts" / "repository_resolution.py").write_text(
             "import os, sys\n"

@@ -478,6 +478,8 @@ def test_pre_runs_only_target_bootstrap_scripts(tmp_path, skip_flags, expected_e
         "    f\"{os.environ.get('EPIC_SKIP_COMPONENT_FETCH', 'unset')}\")\n",
         encoding="utf-8",
     )
+    shutil.copy(ROOT / "scripts" / "bootstrap.sh",
+                scripts / "bootstrap.sh")
     result = subprocess.run(
         ["bash", str(PRE)], cwd=tmp_path,
         env=_environment(tmp_path, TARGET_REPO_DIR=checkout, **skip_flags),
