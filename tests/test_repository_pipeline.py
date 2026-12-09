@@ -475,6 +475,29 @@ class TestEnsureSources:
             f"{out}/manifest.json"
         assert calls == [config]
 
+    @pytest.mark.parametrize("sources", [
+        None,                      # key missing/null
+        "architecture",            # not a list
+        ["architecture"],          # entry not a dict
+        [{"id": "architecture"}],  # entry without a snapshot
+        [{"id": "architecture", "snapshot": None}],
+    ])
+    def test_reloads_when_a_current_digest_manifest_has_damaged_sources(
+            self, workdir, monkeypatch, sources):
+        """Valid JSON with the right digest but damaged `sources` must reload,
+        not raise KeyError/TypeError out of the validation."""
+        import hashlib
+        config, out = self._loaded(workdir, "version: 1\n")
+        (workdir / "sources/manifest.json").write_text(json.dumps({
+            "config_digest": hashlib.sha256(b"version: 1\n").hexdigest(),
+            "sources": sources}))
+        calls = []
+        monkeypatch.setattr(repository_resolution, "load_sources",
+                            lambda c, o: calls.append(c) or f"{o}/manifest.json")
+        assert repository_resolution.ensure_sources(config, out) == \
+            f"{out}/manifest.json"
+        assert calls == [config]
+
     def test_reloads_when_a_snapshot_dir_is_missing(self, workdir, monkeypatch):
         """A manifest whose recorded snapshot directories are gone (a partial
         clean, a broken copy) is not reusable — reload, don't crash."""

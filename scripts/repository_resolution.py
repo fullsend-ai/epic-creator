@@ -111,23 +111,49 @@ def ensure_sources(config=None, out=None):
     out = out or SOURCES_DIR
     manifest_path = f"{out}/manifest.json"
     if os.path.exists(manifest_path):
-        # A damaged or truncated cache is a cache miss, not a fatal error:
-        # load_sources() below rebuilds it. Only config and fetch failures
-        # stay fatal.
+        # A damaged cache — unparseable JSON or a structurally invalid
+        # manifest — is a cache miss, not a fatal error: load_sources()
+        # below rebuilds it. Only config and fetch failures stay fatal.
         try:
             manifest, root = read_manifest(manifest_path)
-        except (SourceConfigError, KeyError, TypeError):
+        except SourceConfigError:
             manifest = None
-        if isinstance(manifest, dict):
+        if manifest is not None:
             try:
                 digest = hashlib.sha256(Path(config).read_bytes()).hexdigest()
             except OSError as e:
                 raise SourceConfigError(f"cannot read {config}: {e.strerror}") from e
-            if manifest.get("config_digest") == digest and all(
-                    (Path(root) / s["snapshot"]).is_dir() for s in manifest["sources"]) \
-                    and _self_sources_are_current(manifest):
+            try:
+                reusable = (
+                    isinstance(manifest, dict)
+                    and manifest.get("config_digest") == digest
+                    and _manifest_snapshots_present(manifest, root)
+                    and _self_sources_are_current(manifest))
+            except (KeyError, TypeError, AttributeError):
+                reusable = False
+            if reusable:
                 return manifest_path
     return load_sources(config, out)
+
+
+def _manifest_snapshots_present(manifest, root):
+    """True when every declared source still has its snapshot directory.
+
+    Structural damage counts as absent: a manifest that is valid JSON can
+    still carry no `sources` list, or entries without a `snapshot`.
+    """
+    sources = manifest.get("sources")
+    if not isinstance(sources, list):
+        return False
+    for source in sources:
+        if not isinstance(source, dict):
+            return False
+        snapshot = source.get("snapshot")
+        if not isinstance(snapshot, str) or not snapshot.strip():
+            return False
+        if not (Path(root) / snapshot).is_dir():
+            return False
+    return True
 
 
 def _repo_head():
