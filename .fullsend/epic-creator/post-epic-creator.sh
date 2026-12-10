@@ -29,6 +29,17 @@ echo "Summary: ${SUMMARY}"
 # target keeps its previous tmp/ and artifacts/ untouched, so a stale report
 # is never left behind. The publisher only reads the agent-writable checkout
 # as data; it is never run from it.
+#
+# The extracted tmp/ and artifacts/ roots are agent-controlled. A root that is
+# a symlink would pass the -d checks below and let the host-side chmod -R
+# reach whatever it points at, so reject it first, whatever the action is.
+for name in tmp artifacts; do
+  if [[ -L "${REPO_DIR}/${name}" ]]; then
+    echo "ERROR: ${REPO_DIR}/${name} is a symlink; refusing to publish" >&2
+    exit 1
+  fi
+done
+
 if [[ "${ACTION}" == "completed" ]]; then
   PUBLISHER="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/publish-run-report.py"
   if [[ ! -f "${PUBLISHER}" ]]; then
@@ -55,6 +66,11 @@ cleanup_stage() {
     echo "ERROR: rollback failed or never completed; previous tmp/artifacts may be in ${STAGE}/old. Staging directory kept for manual recovery." >&2
     return 0
   fi
+  # A sealed previous artifacts/ (see below) has no write bits and would
+  # block rm -rf, so restore owner write on the staging tree first.
+  # (No `--` before the path: BSD chmod does not support it, and a failing
+  # cleanup chmod would flip a successful publish to a failure.)
+  chmod -R u+w "${STAGE}" 2>/dev/null || true
   rm -rf -- "${STAGE}"
 }
 trap cleanup_stage EXIT
@@ -64,6 +80,10 @@ NAMES=()
 for name in tmp artifacts; do
   if [[ -d "${REPO_DIR}/${name}" ]]; then
     cp -R -p "${REPO_DIR}/${name}" "${STAGE}/new/${name}"
+    # A run that reached DONE sealed its artifact domains read-only (no write
+    # bits on files or directories), and cp -R keeps the mode bits with or
+    # without -p. Restore owner write on the copy that will be installed.
+    chmod -R u+w "${STAGE}/new/${name}"
     NAMES+=("${name}")
   fi
 done
@@ -106,6 +126,13 @@ trap 'on_signal 129' HUP
 for name in ${NAMES[@]+"${NAMES[@]}"}; do
   SWAPPED+=("${name}")
   if [[ -e "${TARGET_REPO_DIR}/${name}" || -L "${TARGET_REPO_DIR}/${name}" ]]; then
+    # A sealed previous copy cannot be renamed to another parent directory
+    # (that needs write on the directory itself); restore owner write first.
+    # A symlinked target is only renamed, never chmod'ed: chmod -R would
+    # follow it and change the mode of whatever it points at.
+    if [[ ! -L "${TARGET_REPO_DIR}/${name}" ]]; then
+      chmod -R u+w "${TARGET_REPO_DIR}/${name}" || { rollback; exit 1; }
+    fi
     mv -- "${TARGET_REPO_DIR}/${name}" "${STAGE}/old/${name}" || { rollback; exit 1; }
   fi
   mv -- "${STAGE}/new/${name}" "${TARGET_REPO_DIR}/${name}" || { rollback; exit 1; }

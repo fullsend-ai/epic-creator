@@ -25,6 +25,7 @@ import glob
 import http.client
 import os
 import re
+import stat
 import sys
 
 import yaml
@@ -776,6 +777,27 @@ def _publish_repository_info(server, user, token, plan, id_to_jira_key):
     return errors
 
 
+def _unseal_epic_files(plan):
+    """Make this submission's epic files writable before any Jira write.
+
+    pipeline_state.py seals the validated artifact directories read-only
+    when the pipeline reaches DONE. submit.py writes jira_key into each epic
+    file right after creating its Jira issue, so a sealed file would turn
+    into a created-but-unrecorded epic. Symlinked files are not chmodded.
+    Returns an error message when a file stays unwritable, else None.
+    """
+    for entry in plan:
+        path = entry["path"]
+        try:
+            if not os.path.islink(path) and not os.access(path, os.W_OK):
+                os.chmod(path, os.stat(path).st_mode | stat.S_IWUSR)
+        except OSError:
+            pass  # reported by the access check below
+        if not os.access(path, os.W_OK):
+            return f"Epic file {path} is sealed and could not be unsealed."
+    return None
+
+
 def _submit_strategy(server, user, token, strat_id, plan, dry_run,
                      artifacts_dir="artifacts", repo_mode=False,
                      checked_fields=None):
@@ -811,11 +833,11 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
         print(f"  [DRY RUN] Would label {strat_id} with {STRAT_LABEL}")
         return len(pending), 0
 
-    failure = None
     recovery = (
         "Check Jira credentials and access, then retry the same submission with "
         "its checks enabled. Preserve the original artifacts and recorded "
         "jira_key values for partial resumes.")
+    failure = None
     try:
         verify_jira_auth(server, user, token)
         # A fresh breakdown must still be eligible at the actual write boundary.
@@ -831,9 +853,9 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
                     "Review the existing epics instead of submitting a fresh "
                     "breakdown. To resume a partial submission, use its original "
                     "artifacts with the recorded jira_key values.")
-        repo_fields = {e["repository"]["field_id"] for e in plan
-                       if e.get("repository")}
         if not failure:
+            repo_fields = {e["repository"]["field_id"] for e in plan
+                           if e.get("repository")}
             # The same field needs one create-screen check per run, not
             # one per strategy.
             checked = checked_fields if checked_fields is not None else set()
@@ -846,6 +868,15 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
         print(f"  ERROR: Submission blocked for {strat_id}: {failure}", file=sys.stderr)
         print(f"  No Jira writes were made for {strat_id} in this attempt.\n"
               f"  Report the failure. {recovery}", file=sys.stderr)
+        return 0, 1
+
+    # After the abort gates, before any writes: make the epic files writable.
+    failure = _unseal_epic_files(plan)
+    if failure:
+        print(f"  ERROR: Submission blocked for {strat_id}: {failure}", file=sys.stderr)
+        print(f"  No Jira writes were made for {strat_id} in this attempt.\n"
+              "  Report the failure. Make the epic files writable, then retry"
+              " the submission.", file=sys.stderr)
         return 0, 1
 
     # Fetch strategy assignee to propagate to epics
