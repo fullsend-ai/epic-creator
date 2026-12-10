@@ -37,6 +37,8 @@ For each issue in the review's `issues` list, apply the appropriate correction:
 ### Epic Boundary issues
 - **Triage inconsistency** (`triage: below-threshold` or `docs-only` with `epic_count > 1`): The decomposer applied multi-epic logic after triage should have stopped the flow. Merge all epics back into a single epic `{ID}-E001.md`. Combine the scope, acceptance criteria, and HLR traceability from all existing epics into the single file. Delete the extra epic files and their AI signal files. Update the decomposition summary to reflect `epic_count: 1` and `critical_path_length: 1`.
 - **Scope duplication across sibling epics**: Two or more epics independently build the same data structure, UI surface, or API endpoint. Merge the overlapping epics into one, or re-split along an architectural sub-system boundary (e.g., backend vs. frontend) instead of the current axis. Deduplicate acceptance criteria and scope. Delete any epic files that were merged away and update the decomposition summary.
+- **Epic file not in the Epic List** (`UNLISTED` from `check_epic_list.py`): Decide which side is wrong. If the epic was merged into another epic or removed, delete its epic file and its `-ai-signals.md` file (and drop it from every other epic's `dependencies` and `gated_by`). If it belongs to the plan, add it to the summary's Epic List, Dependency DAG and HLR Traceability Matrix instead.
+- **Listed epic without a file** (`MISSING` from `check_epic_list.py`): Remove the row (and its DAG edges) if the epic was merged or removed; otherwise write the epic file and its `-ai-signals.md` file.
 - **Multi-component/team epic**: Split into separate epics per the component/team tuple rule. Assign new epic IDs continuing the sequence (e.g., if last epic is E007, new ones are E008, E009).
 - **Oversized epic**: Split by sub-deliverable into smaller epics.
 - **Non-canonical component** (`INVALID`, `CONFLICT` or `BAD FLAG`): Run `python3 scripts/check_components.py {ID}` for the closest canonical names. Change only the epic's component fields (`component`, and `needs_component` where noted below) — e.g. `python3 scripts/frontmatter.py set <epic file> component="<canonical name>"` — to the canonical name that fits its scope (the owning or parent-level component). Only if no canonical component fits, keep the descriptive name and set `needs_component=true` instead, so the epic goes to human review rather than getting a misleading component. If the reviewer named a canonical component for a `needs_component: true` epic, set that component and `needs_component=false`.
@@ -88,7 +90,7 @@ If no corrections were needed (review passed with no issues), skip the updates b
 
 If corrections were applied:
 
-1. Update the **Epic List** table to reflect any added, removed, or modified epics
+1. Update the **Epic List** table to reflect any added, removed, or modified epics — one row per epic file, including branch files (`BRANCH-A-E003`). When you merge or remove an epic, delete its epic file and its `-ai-signals.md` file too
 2. Update the **Dependency DAG** diagram
 3. Update the **HLR Traceability Matrix** if HLR mappings changed
 4. If you set `needs_component=true` on any epic, add a one-line justification for it to the summary (epic ID, the descriptive component name, and why no canonical component — not even a parent-level one — fits)
@@ -103,6 +105,7 @@ Before marking the revision complete, verify:
 - Every `docs-authoring` epic still depends on every non-`docs-authoring` Implementation epic, including any you added or split out, and each of those edges is in the Dependency DAG diagram (decompose-agent.md Step 8c, docs-authoring self-check)
 - The `epic_count` you noted in Step 3 item 5 (the pending value — not the one currently persisted in the summary frontmatter, which is stale until Step 5) matches the actual number of epic files. If no corrections were applied, compare the existing summary `epic_count` instead.
 - `python3 scripts/check_components.py {ID}` exits 0 (fix every `INVALID`, `CONFLICT` and `BAD FLAG` line and re-run; `FLAGGED` lines are informational)
+- `python3 scripts/check_epic_list.py {ID}` exits 0: every epic file on disk (and every `-ai-signals.md` file) belongs to an epic the summary's Epic List lists, and every listed epic has a file. Fix every `UNLISTED`, `MISSING` and `ERROR` line as described in Step 2 and re-run
 
 ## Step 5: Mark Completion
 
