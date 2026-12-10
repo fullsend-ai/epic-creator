@@ -661,6 +661,51 @@ class TestLateWriterAfterDone:
         assert not (target / "tmp/pipeline-state.yaml").exists()
         assert not list(target.glob(".epic-creator-stage.*"))
 
+    @pytest.mark.parametrize("name", ["tmp", "artifacts"])
+    def test_symlinked_extracted_root_is_rejected(
+            self, pipeline_dir, tmp_path, name):
+        """An agent-made symlink root must not reach the host-side chmod."""
+        self._reach_done(pipeline_dir)
+        pipeline_state._set_sealed(False)  # as in _late_writes
+        victim = tmp_path / "victim"
+        victim.mkdir()
+        (victim / "f").write_text("x")
+        victim.chmod(0o500)
+        (victim / "f").chmod(0o400)
+        shutil.rmtree(pipeline_dir / name, ignore_errors=True)
+        (pipeline_dir / name).symlink_to(victim)
+        target = self._previous_target(tmp_path)
+        try:
+            _, result = _publish_with_post_script(tmp_path, pipeline_dir)
+            assert result.returncode != 0
+            assert "symlink" in result.stderr
+            assert (victim.stat().st_mode & 0o200) == 0
+            assert ((victim / "f").stat().st_mode & 0o200) == 0
+            assert (target / "tmp/marker").read_text() == "previous tmp"
+        finally:
+            victim.chmod(0o700)
+
+    def test_symlinked_target_tree_is_not_chmodded(
+            self, pipeline_dir, tmp_path):
+        """A symlink left in the target is replaced, not followed."""
+        self._reach_done(pipeline_dir)
+        victim = tmp_path / "victim"
+        victim.mkdir()
+        (victim / "f").write_text("x")
+        victim.chmod(0o500)
+        (victim / "f").chmod(0o400)
+        target = tmp_path / "target"
+        target.mkdir()
+        (target / "tmp").symlink_to(victim)
+        try:
+            _, result = _publish_with_post_script(tmp_path, pipeline_dir)
+            assert result.returncode == 0, result.stderr + result.stdout
+            assert (victim.stat().st_mode & 0o200) == 0
+            assert ((victim / "f").stat().st_mode & 0o200) == 0
+            assert not (target / "tmp").is_symlink()
+        finally:
+            victim.chmod(0o700)
+
     def _signalling_mv(self, tmp_path, fail_restore=False):
         """A mv that signals the hook right after the first tree moves aside.
 

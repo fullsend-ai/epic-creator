@@ -29,6 +29,17 @@ echo "Summary: ${SUMMARY}"
 # target keeps its previous tmp/ and artifacts/ untouched, so a stale report
 # is never left behind. The publisher only reads the agent-writable checkout
 # as data; it is never run from it.
+#
+# The extracted tmp/ and artifacts/ roots are agent-controlled. A root that is
+# a symlink would pass the -d checks below and let the host-side chmod -R
+# reach whatever it points at, so reject it first, whatever the action is.
+for name in tmp artifacts; do
+  if [[ -L "${REPO_DIR}/${name}" ]]; then
+    echo "ERROR: ${REPO_DIR}/${name} is a symlink; refusing to publish" >&2
+    exit 1
+  fi
+done
+
 if [[ "${ACTION}" == "completed" ]]; then
   PUBLISHER="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/publish-run-report.py"
   if [[ ! -f "${PUBLISHER}" ]]; then
@@ -117,7 +128,11 @@ for name in ${NAMES[@]+"${NAMES[@]}"}; do
   if [[ -e "${TARGET_REPO_DIR}/${name}" || -L "${TARGET_REPO_DIR}/${name}" ]]; then
     # A sealed previous copy cannot be renamed to another parent directory
     # (that needs write on the directory itself); restore owner write first.
-    chmod -R u+w "${TARGET_REPO_DIR}/${name}" || { rollback; exit 1; }
+    # A symlinked target is only renamed, never chmod'ed: chmod -R would
+    # follow it and change the mode of whatever it points at.
+    if [[ ! -L "${TARGET_REPO_DIR}/${name}" ]]; then
+      chmod -R u+w "${TARGET_REPO_DIR}/${name}" || { rollback; exit 1; }
+    fi
     mv -- "${TARGET_REPO_DIR}/${name}" "${STAGE}/old/${name}" || { rollback; exit 1; }
   fi
   mv -- "${STAGE}/new/${name}" "${TARGET_REPO_DIR}/${name}" || { rollback; exit 1; }
