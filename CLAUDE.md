@@ -136,10 +136,14 @@ When `tmp/pipeline-state.yaml` exists and the phase is not DONE:
 1. A text-only response (no tool call) during pipeline execution terminates the CI process.
 2. After launching each wave of agents, your next Bash call MUST be
    `python3 scripts/pipeline_state.py wait-for-wave`. This is a blocking
-   synchronization barrier that reads artifact files on disk. On exit 3,
-   re-run the same command.
+   synchronization barrier that reads exit receipts written by the pipeline's
+   `SubagentStop` hook — one per agent whose process actually exited. On
+   exit 3, re-run the same command.
 3. Do not wait for agent-completion notifications — the wait-for-wave command
    is unrelated to the Agent tool's notification system.
+4. On wait-for-wave exit 4 (wave timeout), `TaskStop` that wave's agents
+   and continue with next-action; the incomplete strategies are routed
+   through the pipeline's retry cycle. Never perform a wave's work yourself.
 
 ## Eval Dataset Anonymization
 

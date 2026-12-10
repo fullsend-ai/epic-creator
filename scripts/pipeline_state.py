@@ -23,6 +23,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 
 import yaml
@@ -34,6 +35,15 @@ from repository_paths import MANIFEST_PATH, marker_path, request_path, result_pa
 STATE_FILE = "tmp/pipeline-state.yaml"
 WAVE_IDS_FILE = "tmp/pipeline-wave-ids.txt"
 DISPATCH_MARKER = "tmp/.dispatch-marker"
+# SubagentStop hook receipts: one per exited agent, at
+# <FINISHED_DIR>/<poll_phase>/<RHAISTRAT-ID>. A wave is complete when all
+# its agents' processes have exited (#85) — an agent cannot write artifacts
+# after its process ends, and only the hook writes receipts, so the
+# dispatcher cannot forge wave completion.
+FINISHED_DIR = "tmp/pipeline-finished"
+DEFAULT_WAVE_TIMEOUT = 3600  # seconds; EPIC_WAVE_TIMEOUT overrides
+WAVE_WAIT_WINDOW = 90  # seconds polled per wait-for-wave invocation
+WAVE_POLL_INTERVAL = 5  # seconds between receipt checks
 
 MAX_NEXT_ACTION_ITERATIONS = 50
 
@@ -180,6 +190,29 @@ def _read_ids(path):
         return []
     with open(path) as f:
         return [line.strip() for line in f if line.strip()]
+
+
+def _finished_path(poll_phase, strat_id):
+    return os.path.join(FINISHED_DIR, poll_phase, strat_id)
+
+
+def _finished(poll_phase, strat_id):
+    """Whether this wave's agent for this strategy has exited (receipt on disk)."""
+    return os.path.exists(_finished_path(poll_phase, strat_id))
+
+
+def _clear_finished():
+    """Drop all exit receipts; they are only meaningful within one batch."""
+    if os.path.isdir(FINISHED_DIR):
+        shutil.rmtree(FINISHED_DIR, ignore_errors=True)
+
+
+def _wave_timeout():
+    try:
+        return int(os.environ.get("EPIC_WAVE_TIMEOUT",
+                                  str(DEFAULT_WAVE_TIMEOUT)))
+    except ValueError:
+        return DEFAULT_WAVE_TIMEOUT
 
 
 def _write_ids(path, ids):
@@ -380,6 +413,10 @@ def advance(state, dry_run=False):
             state["batch"] = batch
             state["revise_cycle"] = 0
             state["no_edit_re_reviewed"] = []
+            # Exit receipts are per-batch: a fresh batch (including a retry
+            # batch) must not inherit them, or an agent that exited without
+            # completing could never be relaunched for its retry.
+            _clear_finished()
             batch_file = f"tmp/pipeline-batch-{batch}-ids.txt"
             _copy_ids(batch_file, "tmp/pipeline-active-ids.txt")
         return "FETCH", f"BATCH_START → FETCH: batch={batch}"
@@ -600,6 +637,7 @@ def cmd_init(args):
     os.makedirs("tmp", exist_ok=True)
     for f in glob.glob("tmp/pipeline-batch-*-ids.txt"):
         os.remove(f)
+    _clear_finished()
     # An empty ids file is a valid zero-strategy run only when discovery
     # wrote it in this run; a stale one from a previous run must not satisfy
     # REPORT before discovery has run.
@@ -637,11 +675,29 @@ def cmd_get_phase(args):
 
 
 def cmd_set_phase(args):
-    if not args or args[0] not in PHASES:
-        print(f"Usage: set-phase <PHASE>\nValid phases: {', '.join(PHASES)}",
+    # Only starting the pipeline and the zero-strategy shortcut are valid
+    # jumps (#85: the case-002 dispatcher ran `set-phase DONE` to skip
+    # phases). Every other phase is reached through next-action.
+    if args == ["BATCH_START"]:
+        state = _load_state()
+    elif args == ["REPORT"]:
+        state = _load_state()
+        ids_file = "tmp/pipeline-all-ids.txt"
+        if state.get("phase") != "INIT":
+            print("set-phase REPORT is only valid straight after init, not"
+                  f" from phase {state.get('phase')}.", file=sys.stderr)
+            sys.exit(1)
+        if not os.path.exists(ids_file) or _read_ids(ids_file):
+            print("set-phase REPORT is only valid for a zero-strategy run:"
+                  f" {ids_file} must exist and be empty.", file=sys.stderr)
+            sys.exit(1)
+    else:
+        print("Usage: set-phase BATCH_START | set-phase REPORT\n"
+              "set-phase only starts the pipeline (BATCH_START), or, for"
+              " a zero-strategy run, jumps to REPORT. Every other phase"
+              " is reached through next-action; phases cannot be skipped.",
               file=sys.stderr)
         sys.exit(1)
-    state = _load_state()
     state["phase"] = args[0]
     _save_state(state)
     print(args[0])
@@ -798,6 +854,20 @@ def cmd_next_action(args):
                     _run_script(cmd)
 
             _write_ids(WAVE_IDS_FILE, wave_ids)
+            # Receipts are per-wave: the phases the pipeline relaunches for
+            # the same IDs (RE_REVIEW, RE_REVISE, retry batches) must wait
+            # on THIS wave's agents exiting, not on receipts left by an
+            # earlier wave for the same (phase, ID).
+            for strat_id in wave_ids:
+                for p in phases_to_check:
+                    try:
+                        os.remove(_finished_path(p, strat_id))
+                    except FileNotFoundError:
+                        pass
+            # The timeout for this wave is measured from its dispatch.
+            state["wave_started_at"] = datetime.now(timezone.utc).strftime(
+                "%Y-%m-%dT%H:%M:%SZ")
+            _save_state(state)
 
             agents = []
             for strat_id in wave_ids:
@@ -869,30 +939,48 @@ def cmd_wait_for_wave(args):
               file=sys.stderr)
         sys.exit(1)
 
-    cmd_parts = [
-        sys.executable,
-        os.path.join(os.path.dirname(__file__),
-                     "check_decompose_progress.py"),
-        "--wait",
-        "--max-wait", "90",
-        "--phase", poll_phase,
-    ]
+    phases_to_check = [poll_phase]
     for p in config.get("parallel", []):
         if p.get("poll_phase"):
-            cmd_parts.extend(["--also-phase", p["poll_phase"]])
-    if not state.get("headless", True):
-        cmd_parts.append("--fast-poll")
-    cmd_parts.extend(["--id-file", WAVE_IDS_FILE])
+            phases_to_check.append(p["poll_phase"])
 
-    result = subprocess.run(cmd_parts)
-    if result.returncode == 0:
-        return
-    if result.returncode == 3:
-        print("Re-run: python3 scripts/pipeline_state.py wait-for-wave")
-        sys.exit(3)
-    print(f"wait-for-wave: check_decompose_progress.py exited with"
-          f" code {result.returncode}", file=sys.stderr)
-    sys.exit(result.returncode)
+    # Completion is process exit, not artifact state (#85): the
+    # SubagentStop hook writes one receipt per exited agent, and an agent
+    # cannot write after its process ends — so the artifacts are final
+    # when every receipt is present, whoever wrote them. Artifact markers
+    # alone would let the dispatcher stand in for a wave (#104).
+    waited = 0.0
+    while waited < WAVE_WAIT_WINDOW:
+        outstanding = [sid for sid in wave_ids
+                       if any(not _finished(p, sid)
+                              for p in phases_to_check)]
+        if not outstanding:
+            print(f"wait-for-wave: wave complete — all"
+                  f" {len(wave_ids)} agent(s) exited", file=sys.stderr)
+            return
+        time.sleep(WAVE_POLL_INTERVAL)
+        waited += WAVE_POLL_INTERVAL
+
+    started = state.get("wave_started_at")
+    if started:
+        try:
+            started_dt = datetime.strptime(
+                started, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+            elapsed = (datetime.now(timezone.utc)
+                       - started_dt).total_seconds()
+        except ValueError:
+            elapsed = 0
+        if elapsed > _wave_timeout():
+            print(f"wait-for-wave: wave timed out after {int(elapsed)}s"
+                  f" (limit {_wave_timeout()}s). Outstanding:"
+                  f" {', '.join(outstanding)}", file=sys.stderr)
+            print("TaskStop this wave's agents that are still running,"
+                  " then run next-action: the incomplete strategies are"
+                  " routed through the pipeline's retry cycle. Never do"
+                  " their work yourself.", file=sys.stderr)
+            sys.exit(4)
+    print("Re-run: python3 scripts/pipeline_state.py wait-for-wave")
+    sys.exit(3)
 
 
 def _check_agent_phase_complete(config):
@@ -952,6 +1040,15 @@ def cmd_set(args):
     if not args:
         print("Usage: set key=value ...", file=sys.stderr)
         sys.exit(1)
+    # The phase key is not settable (#85): phase transitions go through
+    # next-action (and set-phase BATCH_START / zero-strategy REPORT).
+    for arg in args:
+        if "=" in arg and arg.split("=", 1)[0] == "phase":
+            print("set: the phase key is not settable. Phases are reached"
+                  " through next-action; set-phase only starts the"
+                  " pipeline (BATCH_START) or jumps a zero-strategy run to"
+                  " REPORT.", file=sys.stderr)
+            sys.exit(1)
     state = _load_state()
     for arg in args:
         if "=" not in arg:
@@ -1041,7 +1138,9 @@ Resume the dispatch loop:
   3. If action == run_script: python3 scripts/pipeline_state.py run-phase, then go to 1
   4. If action == launch_wave:
      a. For each agent in agents: launch background Agent(prompt=vars + "\\n\\nRead " + prompt_file + " and follow all instructions exactly.", subagent_type if present)
-     b. python3 scripts/pipeline_state.py wait-for-wave (re-run on exit 3), then go to 1"""
+     b. python3 scripts/pipeline_state.py wait-for-wave (re-run on exit 3; on exit 4, TaskStop the wave's agents, then go to 1 — never do the work yourself)
+  On any failure: TaskStop every background agent still running, report and stop.
+  Never end the session with background agents running."""
 
 
 def cmd_dispatch_context(args):

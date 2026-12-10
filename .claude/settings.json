@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PROJECT_DIR:-$PWD}/scripts/subagent_stop_spike.sh\""
+            "command": "python3 \"${CLAUDE_PROJECT_DIR:-$PWD}/scripts/subagent_finished_hook.py\""
           }
         ]
       }

@@ -425,6 +425,21 @@ def _pipeline(workdir, *args):
         capture_output=True, text=True, timeout=60)
 
 
+def _force_phase(workdir, phase):
+    """Write the phase straight into the state file.
+
+    The set-phase CLI refuses every jump except BATCH_START (and the
+    guarded zero-strategy REPORT) by design (#85), so tests exercising the
+    validator/publisher against a *forged* state — exactly the threat
+    model: anything in the sandbox can write the state file — construct it
+    here rather than through the CLI the dispatcher is forbidden to use.
+    """
+    state_path = workdir / "tmp" / "pipeline-state.yaml"
+    state = yaml.safe_load(state_path.read_text()) or {}
+    state["phase"] = phase
+    state_path.write_text(yaml.dump(state, default_flow_style=False))
+
+
 def _iteration_dir(tmp_path):
     iteration = tmp_path / "iteration"
     output = iteration / "output"
@@ -516,12 +531,12 @@ class TestLateWriterAfterDone:
             self, pipeline_dir, tmp_path):
         """The publisher alone does not need REPORT to have run.
 
-        A direct ``set-phase DONE`` skips REPORT, but that state never reaches
+        A forged DONE state skips REPORT, but that state never reaches
         publication in Fullsend: see the validator-gate test below.
         """
         _summary(pipeline_dir, 12)
         _review(pipeline_dir, score=13, **{"pass": True})
-        assert _pipeline(pipeline_dir, "set-phase", "DONE").returncode == 0
+        _force_phase(pipeline_dir, "DONE")
         assert not (pipeline_dir / REPORT).exists()
         self._late_writes(pipeline_dir)
         target, result = _publish_with_post_script(tmp_path, pipeline_dir)
@@ -535,7 +550,7 @@ class TestLateWriterAfterDone:
         """The real gate: a DONE state with no report fails validation."""
         _summary(pipeline_dir, 12)
         _review(pipeline_dir, score=13, **{"pass": True})
-        assert _pipeline(pipeline_dir, "set-phase", "DONE").returncode == 0
+        _force_phase(pipeline_dir, "DONE")
         result = _validate(tmp_path, pipeline_dir)
         assert result.returncode != 0
         assert "run report is missing" in result.stdout
@@ -1169,12 +1184,11 @@ class TestZeroStrategyRun:
         result = self._init(pipeline_dir)
         assert result.returncode == 0, result.stderr
         assert not ids.exists()
-        assert _pipeline(pipeline_dir, "set-phase", "REPORT").returncode == 0
-        result = _pipeline(pipeline_dir, "run-phase")
-        assert result.returncode != 0
-        assert "No IDs to report on" in result.stderr
-        assert not (pipeline_dir / "artifacts/decompose-runs").exists() or \
-            not list((pipeline_dir / "artifacts/decompose-runs").glob("*"))
+        # The zero-strategy guard refuses the jump without this run's
+        # discovery: a stale (or absent) ids file cannot reach REPORT.
+        denied = _pipeline(pipeline_dir, "set-phase", "REPORT")
+        assert denied.returncode == 1
+        assert "zero-strategy run" in denied.stderr
 
     def test_empty_ids_file_written_after_init_is_accepted(
             self, pipeline_dir):

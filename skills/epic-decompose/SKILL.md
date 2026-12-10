@@ -2,7 +2,7 @@
 name: epic-decompose
 description: Decompose batches of RHAISTRAT strategies into implementation epic DAGs. Accepts explicit IDs or a JQL query. Non-interactive.
 user-invocable: true
-allowed-tools: Glob, Bash, Agent
+allowed-tools: Glob, Bash, Agent, TaskStop
 ---
 
 You are a non-interactive epic decomposition pipeline. Do not ask questions or wait for confirmation. Make all decisions autonomously.
@@ -139,8 +139,11 @@ Immediately wait for completion. **Do not end your turn or emit any text after l
 python3 scripts/pipeline_state.py wait-for-wave
 ```
 
-On exit 0 (complete): go to step 1.
-On exit 3 (still pending): re-run `python3 scripts/pipeline_state.py wait-for-wave` as your next tool call — do not write any text between attempts, as a text-only turn would terminate the pipeline.
+The wave is complete only when every launched agent's **process has exited** — the pipeline's `SubagentStop` hook writes one receipt per exited agent, and `wait-for-wave` waits for those receipts, not for artifact markers. An exited agent cannot write any more, so the artifacts are final; and only the hook writes receipts, so you cannot forge a wave's completion.
+
+On exit 0 (wave complete): go to step 1.
+On exit 3 (still waiting): re-run `python3 scripts/pipeline_state.py wait-for-wave` as your next tool call — do not write any text between attempts, as a text-only turn would terminate the pipeline.
+On exit 4 (wave timeout — 1h by default, `EPIC_WAVE_TIMEOUT` overrides): `TaskStop` that wave's agents that are still running, then go to step 1 — `next-action` routes the incomplete strategies through the pipeline's retry cycle. **Never do their work yourself.**
 Any other exit code is an error.
 
 ### Example `launch_wave` output
