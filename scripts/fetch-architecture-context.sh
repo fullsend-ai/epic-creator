@@ -2,6 +2,12 @@
 # Fetches the RHOAI architecture context via sparse checkout.
 # Safe to run multiple times — pulls updates if already cloned.
 
+# Every step here is required: a failed clone, sparse-checkout, pull or
+# symlink must fail the script, not be masked by the final echo. Callers
+# (scripts/bootstrap.sh) rely on the exit status to stop before fetching
+# components for a context that is not usable.
+set -euo pipefail
+
 if [ -n "${EPIC_SKIP_BOOTSTRAP:-}" ]; then
   echo "EPIC_SKIP_BOOTSTRAP set - skipping dependency bootstrapping step"
   exit 0

@@ -478,6 +478,8 @@ def test_pre_runs_only_target_bootstrap_scripts(tmp_path, skip_flags, expected_e
         "    f\"{os.environ.get('EPIC_SKIP_COMPONENT_FETCH', 'unset')}\")\n",
         encoding="utf-8",
     )
+    shutil.copy(ROOT / "scripts" / "bootstrap.sh",
+                scripts / "bootstrap.sh")
     result = subprocess.run(
         ["bash", str(PRE)], cwd=tmp_path,
         env=_environment(tmp_path, TARGET_REPO_DIR=checkout, **skip_flags),
@@ -500,7 +502,8 @@ def test_sandbox_bootstrap_reuses_prepared_inputs(tmp_path):
     scripts = checkout / "scripts"
     scripts.mkdir(parents=True)
     for name in (
-        "fetch-architecture-context.sh", "fetch_components.py", "jira_utils.py",
+        "bootstrap.sh", "fetch-architecture-context.sh", "fetch_components.py",
+        "jira_utils.py",
     ):
         shutil.copy2(ROOT / "scripts" / name, scripts / name)
 
@@ -531,17 +534,14 @@ def test_sandbox_bootstrap_reuses_prepared_inputs(tmp_path):
     sandbox_env["NETWORK_ATTEMPTS"] = str(network_attempts)
     env = _environment(tmp_path, **sandbox_env)
 
-    architecture_result = subprocess.run(
-        ["bash", str(scripts / "fetch-architecture-context.sh")],
-        cwd=checkout, env=env, capture_output=True, text=True, timeout=10,
-    )
-    component_result = subprocess.run(
-        [sys.executable, str(scripts / "fetch_components.py")],
+    # The sandbox runs the same entry point a launcher does; the skip flags in
+    # the harness env are what make it reuse the prepared inputs offline.
+    bootstrap_result = subprocess.run(
+        ["bash", str(scripts / "bootstrap.sh")],
         cwd=checkout, env=env, capture_output=True, text=True, timeout=10,
     )
 
-    assert architecture_result.returncode == 0, architecture_result.stderr
-    assert component_result.returncode == 0, component_result.stderr
+    assert bootstrap_result.returncode == 0, bootstrap_result.stderr
     assert architecture_sentinel.read_text(encoding="utf-8") == "prepared architecture\n"
     assert components.read_text(encoding="utf-8") == "Prepared Component\n"
     assert not network_attempts.exists()

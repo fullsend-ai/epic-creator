@@ -102,6 +102,7 @@ Before marking the revision complete, verify:
 - All epic files have valid frontmatter with all required fields
 - No circular dependencies in the DAG
 - Every epic referenced in `dependencies` lists actually exists as a file
+- Every `docs-authoring` epic still depends on every non-`docs-authoring` Implementation epic, including any you added or split out, and each of those edges is in the Dependency DAG diagram (decompose-agent.md Step 8c, docs-authoring self-check)
 - The `epic_count` you noted in Step 3 item 5 (the pending value — not the one currently persisted in the summary frontmatter, which is stale until Step 5) matches the actual number of epic files. If no corrections were applied, compare the existing summary `epic_count` instead.
 - `python3 scripts/check_components.py {ID}` exits 0 (fix every `INVALID`, `CONFLICT` and `BAD FLAG` line and re-run; `FLAGGED` lines are informational)
 - `python3 scripts/check_epic_list.py {ID}` exits 0: every epic file on disk (and every `-ai-signals.md` file) belongs to an epic the summary's Epic List lists, and every listed epic has a file. Fix every `UNLISTED`, `MISSING` and `ERROR` line as described in Step 2 and re-run

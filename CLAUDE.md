@@ -46,11 +46,19 @@ unset/empty/`true`/`false`; anything else is a hard error.
 # Repository resolution helper CLI (scripts/repository_resolution.py)
 python3 scripts/repository_resolution.py flag             # print on/off for the flag
 python3 scripts/repository_resolution.py load             # validate config, snapshot sources
+python3 scripts/repository_resolution.py ensure-loaded    # load sources or reuse a valid
+                                                          #  snapshot (workspace bootstrap)
 python3 scripts/repository_resolution.py prepare <ID>     # write the resolver request
 python3 scripts/repository_resolution.py verify <ID> ...  # verify results (exit 1 = invalid
                                                           #  result, 2 = config/source failure)
 python3 scripts/repository_resolution.py check-epics <ID> # validate epic repository assignments
 ```
+
+`scripts/bootstrap.sh` is the single bootstrap entry point every launcher
+calls. `scripts/fetch-architecture-context.sh` now runs under
+`set -euo pipefail`: a failed clone, sparse-checkout, pull or symlink exits
+non-zero instead of the previous exit 0, so a launcher that called it
+directly sees failures it used to miss.
 
 ### Frontmatter
 
