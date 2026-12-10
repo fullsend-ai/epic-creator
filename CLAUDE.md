@@ -64,7 +64,10 @@ Read operations use the Jira REST API via `scripts/fetch_strategy.py`.
 ### Write Operations (create epics, link dependencies, apply labels)
 
 Write operations use `scripts/submit.py`, run separately on the host after a
-decomposition (the skill itself never writes to Jira). It:
+decomposition (the skill itself never writes to Jira). It creates nothing for a
+strategy whose `artifacts/epic-reviews/{ID}-decomp-review.md` lacks `pass: true`
+(`_check_review_passed`), so `--all` submits only strategies with a passing
+review. For a strategy whose review passed, it:
 - Creates one Epic in the `RHAI` project per epic file of the strategy
   (`artifacts/epic-tasks/{ID}-E*.md`) and writes the new key back to that
   file's `jira_key` (a re-run skips epics that already have one). Conditional
@@ -72,13 +75,16 @@ decomposition (the skill itself never writes to Jira). It:
   attached as a plan to its gating Investigation epic
 - Adds `Blocks` links for the DAG's dependencies
 - Labels the source RHAISTRAT `epic-creator-auto-decomposed`, only when all
-  of its epics were created
+  of its epics that passed `epic-task` validation were created; a file that
+  fails validation is skipped with a warning and does not block the label
 
 `scripts/cleanup_epics.py` undoes a submission so the strategy can be
 decomposed again: it closes the auto-created epics as Obsolete, unlinks them
 from the strategy and removes the strategy label. It does not delete the epics
 or their `Blocks` links, and the `jira_key` values stay in the local epic files,
-so a re-submit from the same artifacts skips those epics.
+so a re-submit from the same artifacts skips those epics, re-applies the
+strategy label and re-runs the link and attachment phases on them; re-decompose
+to fresh artifacts before re-submitting.
 
 Required environment variables:
 
