@@ -102,7 +102,7 @@ If corrections were applied:
    python3 scripts/check_decomposition.py {ID}
    ```
 
-   The script re-validates the DAG (cycles, dangling dependencies, branch epics), Rule 19 investigation wiring, Rule 6 repo-onboarding edges, and Staff Engineer Input component exclusions. If it exits non-zero, fix every problem it lists and re-run until it passes; if a fix adds or removes epics or edges, update the values you noted in item 5.
+   The script re-validates the DAG (cycles, dangling dependencies, branch epics), Rule 19 investigation wiring, Rule 6 repo-onboarding edges, and Staff Engineer Input component exclusions. If it exits non-zero, fix every problem it lists and re-run until it passes; if a fix adds or removes epics or edges, redo items 1-3 for that change (the Dependency DAG must still match every epic's `dependencies`) and update the values you noted in item 5.
 
 ## Step 4: Verify Consistency
 

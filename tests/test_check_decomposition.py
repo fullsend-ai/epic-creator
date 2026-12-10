@@ -162,6 +162,27 @@ class TestLoading:
         assert result["errors"] == [] and result["main_plan"] == 1
 
 
+class TestIdentity:
+    # submit.py keys Jira issues and Blocks links by the frontmatter epic_id.
+    def test_epic_id_must_equal_the_file_name(self, tmp_dir):
+        _epic("E001")
+        write_frontmatter(os.path.join(DIR, f"{SID}-E002.md"),
+                          {"epic_id": f"{SID}-E001", "title": "copy", "parent_strat": SID,
+                           "component": "Dashboard", "team": "T", "type": "Implementation",
+                           "priority": "P0"}, "epic-task")
+        _assert_error(_errors(), f"{SID}-E002.md has epic_id='{SID}-E001'")
+
+    def test_parent_strat_must_be_the_strategy(self, tmp_dir):
+        _epic("E001", parent_strat="RHAISTRAT-1")
+        _assert_error(_errors(), f"{SID}-E001 has parent_strat='RHAISTRAT-1'")
+
+    def test_summary_of_another_strategy_blocks_set_complete(self, tmp_dir):
+        _epic("E001")
+        path = _summary(parent_strat="RHAISTRAT-1")
+        assert check_decomposition.main([SID, "--set-complete"]) == 1
+        assert read_frontmatter(path)[0].get("decompose_complete") is False
+
+
 class TestDag:
     def test_cycle(self, tmp_dir):
         _epic("E001", deps=["E002"])
@@ -193,6 +214,22 @@ class TestDag:
         assert _errors() == []
 
 
+class TestDependencyEntries:
+    # submit.py uses the entries verbatim: a number breaks its plan display, a padded id its links.
+    @pytest.mark.parametrize("entry", [5, "", f" {SID}-E001", None])
+    def test_entry_submission_cannot_use_is_reported_and_nothing_written(self, tmp_dir, entry):
+        _epic("E001")
+        write_frontmatter(os.path.join(DIR, f"{SID}-E002.md"),
+                          {"epic_id": f"{SID}-E002", "title": "t", "parent_strat": SID,
+                           "component": "Dashboard", "team": "T", "type": "Implementation",
+                           "priority": "P0", "dependencies": [entry]}, "epic-task")
+        _summary()
+        _assert_error(_errors(), f"{SID}-E002 has dependencies entry {entry!r}")
+        before = _snapshot()
+        assert check_decomposition.main([SID, "--set-complete"]) == 1
+        assert _snapshot() == before
+
+
 class TestBranchFrontmatter:
     @pytest.fixture
     def plan(self, tmp_dir):
@@ -218,6 +255,23 @@ class TestBranchFrontmatter:
     def test_well_formed_branch_is_quiet(self, plan):
         _epic("BRANCH-A-E003", deps=["E001"], branch="A", gated_by=f"{SID}-E001")
         assert _errors() == []
+
+    def test_branch_letter_must_match_the_file_name(self, plan):
+        _epic("BRANCH-A-E003", deps=["E001"], branch="B", gated_by=f"{SID}-E001")
+        _assert_error(_errors(), f"branch epic {SID}-BRANCH-A-E003 has branch='B'")
+
+    def test_lower_case_letter_is_accepted(self, plan):
+        _epic("BRANCH-A-E003", deps=["E001"], branch="a", gated_by=f"{SID}-E001")
+        assert _errors() == []
+
+    def test_gate_on_a_main_plan_implementation(self, plan):
+        _epic("BRANCH-A-E003", deps=["E002"], branch="A", gated_by=f"{SID}-E002")
+        _assert_error(_errors(), f"gated_by={SID}-E002, which is not a main-plan Investigation")
+
+    def test_gate_on_a_branch_epic(self, plan):
+        _epic("BRANCH-A-E003", deps=["E001"], branch="A", gated_by=f"{SID}-E001")
+        _epic("BRANCH-A-E004", deps=["BRANCH-A-E003"], branch="A", gated_by=f"{SID}-BRANCH-A-E003")
+        _assert_error(_errors(), f"gated_by={SID}-BRANCH-A-E003, which is not a main-plan Investigation")
 
 
 class TestRule19:
@@ -249,6 +303,14 @@ class TestRule19:
             "I2": {"type": "Investigation"},
             "M": {"type": "Implementation", "dependencies": ["I1"]},
             "N": {"type": "Implementation", "dependencies": ["I2"]},
+        })
+        assert not ok
+
+    def test_status_one_investigation_listed_twice_does_not_count_as_two(self):
+        ok, _ = rule19_status({
+            "I1": {"type": "Investigation"},
+            "I2": {"type": "Investigation"},
+            "M": {"type": "Implementation", "dependencies": ["I1", "I1"]},
         })
         assert not ok
 
@@ -307,6 +369,22 @@ class TestRule19:
         errors = _errors(rule19_confirmed=True)
         assert len(errors) == 1
         _assert_error(errors, "dangling")
+
+    @pytest.mark.parametrize("triage", ["below-threshold", "docs-only"])
+    def test_skipped_on_a_triaged_plan(self, tmp_dir, triage):
+        # Step 0 stops before the generation rules, so a triaged one-epic plan never gets Rule 19.
+        _strategy("# Strategy\n\nDocument the RBAC model for model endpoints.\n")
+        _epic("E001", implementation_type="docs-authoring")
+        _summary(triage=triage, triage_rationale="one epic")
+        result = check_strategy(SID)
+        assert result["errors"] == []
+        assert result["skipped"] == [f"Rule 19 (triage={triage}: Step 0 stops before the generation rules)"]
+
+    def test_untriaged_plan_still_fires(self, tmp_dir):
+        _strategy(SAFETY_STRATEGY)
+        _epic("E001")
+        _summary()
+        _assert_error(_errors(), "Rule 19")
 
 
 class TestRule6:
