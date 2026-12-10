@@ -321,15 +321,20 @@ def _require_valid_ids(ids):
     """
     bad = [i for i in ids if not _STRAT_ID_RE.fullmatch(i)]
     if bad:
-        print(f"Invalid strategy ID(s) in active list: {bad!r}; refusing to "
-              "delete files. Stop the run and report it.", file=sys.stderr)
+        print(f"Invalid strategy ID(s): {bad!r}; refusing to continue, as "
+              "IDs reach file-deletion globs. Stop the run and report it.",
+              file=sys.stderr)
         sys.exit(2)
 
 
 def _stale_attempt_files(strat_id):
-    """Every artifact a strategy's earlier decomposition attempt left behind:
-    the decomposition summary, the decomposition review and the per-epic
-    files with their ai-signals sidecars. Only files that exist are returned.
+    """Every artifact a strategy's earlier decomposition attempt left behind
+    under artifacts/epic-tasks and artifacts/epic-reviews: the decomposition
+    summary, the decomposition review and the per-epic files with their
+    ai-signals sidecars. Only files that exist are returned.
+
+    The per-epic repository-resolution slice request/result files under
+    artifacts/repo-resolution are not covered and are not cleared.
 
     Shared by the rejected-resolution cleanup and the DECOMPOSE-entry
     cleanup so the two cannot drift.
@@ -364,7 +369,9 @@ def _clear_stale_epics(ids_file, dry_run=False):
     files from that same run's earlier attempt are not cleared.
 
     A dry run removes nothing. Returns the number of artifacts removed (or
-    that would be removed).
+    that would be removed). A dry run from RESOLVE_REPOSITORIES does not
+    verify resolutions, so it still counts the artifacts of strategies a real
+    run would drop as rejected; rejected resolutions are not previewed.
     """
     from check_decompose_progress import check_id
     ids = _read_ids(ids_file)
@@ -448,6 +455,9 @@ def advance(state, dry_run=False):
     # --- BATCH_START: reset counters, populate active IDs ---
     if phase == "BATCH_START":
         batch = state.get("batch", 0) + 1
+        # The first point the strategy IDs enter the pipeline: reject a
+        # malformed one before any fetch agent is launched.
+        _require_valid_ids(_read_ids(f"tmp/pipeline-batch-{batch}-ids.txt"))
         if not dry_run:
             state["batch"] = batch
             state["revise_cycle"] = 0
@@ -470,7 +480,11 @@ def advance(state, dry_run=False):
         if nxt == "DECOMPOSE":
             stale = _clear_stale_epics("tmp/pipeline-active-ids.txt", dry_run)
             if dry_run:
-                summary += f" (would remove {stale} stale artifacts)"
+                note = (f"DECOMPOSE entry would remove {stale} stale "
+                        "artifacts; rejected resolutions are not previewed"
+                        if phase == "RESOLVE_REPOSITORIES"
+                        else f"would remove {stale} stale artifacts")
+                summary += f" ({note})"
         return nxt, summary
 
     # --- REVIEW_DECOMP → REVISE_DECOMP (skip IDs with a clean pass) ---

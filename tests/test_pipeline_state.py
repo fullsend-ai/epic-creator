@@ -237,6 +237,32 @@ class TestStaleEpicsClearedBeforeDecompose:
         assert f"would remove {len(kept)} stale artifacts" in summary
         assert all(p.exists() for p in kept)
 
+    def test_dry_run_from_resolve_repositories_words_the_preview(self, workdir):
+        """The dry run does not verify resolutions, so the preview says
+        so rather than implying the count is final."""
+        self._active(workdir, "RHAISTRAT-1")
+        kept = self._epics(workdir, "RHAISTRAT-1")
+        nxt, summary = advance({"phase": "RESOLVE_REPOSITORIES",
+                                "repository_mode": True}, dry_run=True)
+        assert nxt == "DECOMPOSE"
+        assert (f"(DECOMPOSE entry would remove {len(kept)} stale artifacts; "
+                "rejected resolutions are not previewed)") in summary
+        assert all(p.exists() for p in kept)
+
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_batch_start_rejects_invalid_ids_before_fetch(self, workdir,
+                                                          dry_run):
+        """A malformed ID fails when it first enters the pipeline, before
+        any fetch agent runs, and leaves no active list or batch counter."""
+        (workdir / "tmp/pipeline-batch-1-ids.txt").write_text(
+            "RHAISTRAT-1,\n")
+        state = {"phase": "BATCH_START", "batch": 0}
+        with pytest.raises(SystemExit) as exc:
+            advance(state, dry_run=dry_run)
+        assert exc.value.code == 2
+        assert state["batch"] == 0
+        assert not (workdir / "tmp/pipeline-active-ids.txt").exists()
+
     def test_dry_run_still_rejects_invalid_ids(self, workdir):
         self._active(workdir, "RHAISTRAT-1", "*")
         kept = self._epics(workdir, "RHAISTRAT-1")
