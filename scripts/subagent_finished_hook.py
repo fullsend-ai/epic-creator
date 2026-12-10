@@ -40,6 +40,7 @@ POLL_PHASE_BY_PROMPT = {
 ID_RE = re.compile(r"ID=(RHAISTRAT-\d+)")
 WAVE_RE = re.compile(r"WAVE=(\d+)")
 PROMPT_RE = re.compile(r"([a-z-]+)-agent\.md")
+SAFE_AGENT_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
 def _log(root, line):
@@ -80,7 +81,10 @@ def main():
         _log(root, "payload is not an object")
         return
     raw_agent_id = payload.get("agent_id")
-    agent_id = raw_agent_id if isinstance(raw_agent_id, str) else "unknown"
+    # The id names a file under tmp/: accept only a filename-safe value so a
+    # traversal or absolute id cannot escape the unattributed directory.
+    agent_id = (raw_agent_id if isinstance(raw_agent_id, str)
+                and SAFE_AGENT_ID_RE.fullmatch(raw_agent_id) else "unknown")
     event = payload.get("hook_event_name", "SubagentStop")
 
     transcript = payload.get("agent_transcript_path")

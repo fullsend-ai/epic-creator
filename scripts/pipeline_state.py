@@ -217,9 +217,15 @@ def _finished(poll_phase, strat_id, gen):
 
 
 def _clear_finished():
-    """Drop exit receipts and retry routes; both are batch-scoped."""
+    """Drop exit receipts (batch-scoped). Retry routes are NOT touched here."""
     if os.path.isdir(FINISHED_DIR):
         shutil.rmtree(FINISHED_DIR, ignore_errors=True)
+
+
+def _clear_retry_routes():
+    """Drop retry routes. Run-scoped: cleared at init, and by error_collect.py
+    once it has consumed them into the retry batch — never at BATCH_START, or
+    a strategy routed in an earlier batch would be lost before ERROR_COLLECT."""
     if os.path.exists(RETRY_NEEDED_FILE):
         os.remove(RETRY_NEEDED_FILE)
 
@@ -448,7 +454,8 @@ def advance(state, dry_run=False):
             state["no_edit_re_reviewed"] = []
             # Exit receipts are per-batch: a fresh batch (including a retry
             # batch) must not inherit them, or an agent that exited without
-            # completing could never be relaunched for its retry.
+            # completing could never be relaunched for its retry. Retry
+            # routes survive across batches until ERROR_COLLECT consumes them.
             _clear_finished()
             batch_file = f"tmp/pipeline-batch-{batch}-ids.txt"
             _copy_ids(batch_file, "tmp/pipeline-active-ids.txt")
@@ -676,6 +683,7 @@ def cmd_init(args):
     for f in glob.glob("tmp/pipeline-batch-*-ids.txt"):
         os.remove(f)
     _clear_finished()
+    _clear_retry_routes()
     # An empty ids file is a valid zero-strategy run only when discovery
     # wrote it in this run; a stale one from a previous run must not satisfy
     # REPORT before discovery has run.

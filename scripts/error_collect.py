@@ -64,6 +64,11 @@ def main():
             with open(state_file, "w") as f:
                 yaml.dump(state, f, default_flow_style=False, sort_keys=False)
 
+    # Routes are consumed: the retry batch must start clean, or the relaunch
+    # guard would see its strategies as already routed and skip them.
+    if error_ids and os.path.exists("tmp/pipeline-retry-needed.txt"):
+        os.remove("tmp/pipeline-retry-needed.txt")
+
     print(f"ERRORS={len(error_ids)}")
     if error_ids:
         print(f"Retry IDs: {' '.join(error_ids)}")

@@ -103,6 +103,18 @@ class TestSubagentStopHook:
         assert r.returncode == 0
         assert (workdir / FINISHED_DIR / "unattributed" / "a4.json").exists()
 
+    @pytest.mark.parametrize("bad_id", ["../../escape", "/tmp/abs-escape",
+                                        "a/b", "x" * 129])
+    def test_unsafe_agent_id_cannot_escape(self, workdir, bad_id):
+        p = {"hook_event_name": "SubagentStop", "agent_id": bad_id}
+        r = _run_hook(workdir, p)
+        assert r.returncode == 0
+        unattributed = workdir / FINISHED_DIR / "unattributed"
+        assert (unattributed / "unknown.json").exists()
+        assert [f.name for f in unattributed.iterdir()] == ["unknown.json"]
+        assert not (workdir / "escape.json").exists()
+        assert not os.path.exists("/tmp/abs-escape.json")
+
     def test_non_object_json_event(self, workdir):
         r = _run_hook(workdir, None, raw='[1, 2, 3]')
         assert r.returncode == 0
@@ -304,7 +316,7 @@ class TestLaunchSemantics:
         assert (workdir / "tmp/pipeline-retry-ids.txt").read_text().strip() == sid
         assert pipeline_state._load_state()["retry_cycle"] == 1
 
-    def test_batch_start_clears_receipts_and_routes(self, workdir):
+    def test_batch_start_clears_receipts_but_keeps_routes(self, workdir):
         (workdir / "tmp/pipeline-batch-1-ids.txt").write_text(
             "RHAISTRAT-9001\n")
         _state(workdir, "BATCH_START")
@@ -314,6 +326,48 @@ class TestLaunchSemantics:
             {**pipeline_state._load_state(), "batch": 0}, dry_run=False)
         assert next_phase == "FETCH"
         assert not os.path.exists(FINISHED_DIR)
+        # Routes are run-scoped: an earlier batch's route must survive.
+        assert "RHAISTRAT-9001" in (
+            workdir / "tmp/pipeline-retry-needed.txt").read_text()
+
+    def test_route_from_batch_one_is_retried_after_batch_two(self, workdir):
+        """Two batches: batch 1's strategy has a decomposition but no review
+        and was routed as exited-incomplete. Starting batch 2 must not erase
+        the route, and BATCH_DONE → ERROR_COLLECT must still retry it."""
+        s1, s2 = "RHAISTRAT-9001", "RHAISTRAT-9002"
+        (workdir / "tmp/pipeline-all-ids.txt").write_text(f"{s1}\n{s2}\n")
+        (workdir / "tmp/pipeline-batch-1-ids.txt").write_text(s1 + "\n")
+        (workdir / "tmp/pipeline-batch-2-ids.txt").write_text(s2 + "\n")
+        review = {"strat_id": s2, "score": 14, "pass": True,
+                  "recommendation": "accept", "issues": []}
+        for sid in (s1, s2):
+            (workdir / f"artifacts/epic-tasks/{sid}-decomposition.md"
+             ).write_text(f"---\nparent_strat: {sid}\nepic_count: 1\n"
+                          "critical_path_length: 1\n---\n")
+        (workdir / f"artifacts/epic-reviews/{s2}-decomp-review.md"
+         ).write_text("---\n" + yaml.dump(review) + "---\n")
+        # Batch 1 finishes with s1 routed (reviewer exited, no review).
+        pipeline_state._route_ids([s1])
+        _state(workdir, "BATCH_DONE", batch=1, total_batches=2)
+        nxt, _ = advance(pipeline_state._load_state(), dry_run=False)
+        assert nxt == "BATCH_START"
+        _state(workdir, "BATCH_START", batch=1, total_batches=2)
+        nxt, _ = advance(pipeline_state._load_state(), dry_run=False)
+        assert nxt == "FETCH"
+        # Batch 2 completes cleanly; s1's route is still there.
+        _state(workdir, "BATCH_DONE", batch=2, total_batches=2)
+        nxt, summary = advance(pipeline_state._load_state(), dry_run=False)
+        assert nxt == "ERROR_COLLECT"
+        assert "errors=1" in summary
+        r = subprocess.run(
+            [sys.executable, os.path.join(
+                os.path.dirname(__file__), "..", "scripts",
+                "error_collect.py")],
+            cwd=os.getcwd(), capture_output=True, text=True)
+        assert "ERRORS=1" in r.stdout, r.stdout + r.stderr
+        assert (workdir / "tmp/pipeline-retry-ids.txt"
+                ).read_text().strip() == s1
+        # Consumed: the retry batch starts with no stale routes.
         assert not os.path.exists("tmp/pipeline-retry-needed.txt")
 
 
