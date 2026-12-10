@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Tests for scripts/check_decomposition.py — structural checks before a decomposition is marked complete."""
+import argparse
 import os
 import sys
 
@@ -9,8 +10,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
 from artifact_utils import read_frontmatter, write_frontmatter
 import check_decomposition
-from check_decomposition import (check_strategy, extract_sme_section, find_cycle, is_safety_critical,
-                                 rule6_violations, rule19_status, sme_excluded_components)
+from check_decomposition import (check_strategy, dependency_entry_problems, extract_sme_section,
+                                 find_cycle, is_safety_critical, rule6_violations, rule19_status,
+                                 sme_excluded_components)
+import frontmatter
 
 SID = "RHAISTRAT-9200"
 DIR = "artifacts/epic-tasks"
@@ -23,6 +26,8 @@ SME_STRATEGY = (
     "Changing the KServe controller is ruled out: scale-to-zero must use KEDA "
     "ScaledObjects managed by the platform.\n\n## Technical Approach\n\nPatch KServe.\n"
 )
+# strat-creator's heading, which the real-tier strategies use.
+SME_SLASH_STRATEGY = SME_STRATEGY.replace("## Staff Engineer Input", "## Staff Engineer / SME Input")
 
 
 @pytest.fixture
@@ -228,6 +233,56 @@ class TestDependencyEntries:
         before = _snapshot()
         assert check_decomposition.main([SID, "--set-complete"]) == 1
         assert _snapshot() == before
+
+    # `frontmatter.py set <epic> dependencies=null` stores None, which the schema accepts for the
+    # optional field; submit.py then iterates it when it creates the Blocks links, after the Jira
+    # issues already exist.
+    @staticmethod
+    def _set(path, *fields):
+        """Run `frontmatter.py set <path> <field>=<value> ...`, as the agent does."""
+        frontmatter.cmd_set(argparse.Namespace(file=path, fields=list(fields), schema_type=None))
+
+    def test_null_dependencies_is_reported_in_both_modes(self, tmp_dir):
+        path = _epic("E001")
+        self._set(path, "dependencies=null")
+        assert read_frontmatter(path)[0]["dependencies"] is None
+        _summary()
+        for set_complete in (False, True):
+            errors = _errors(set_complete=set_complete)
+            assert len(errors) == 1, errors
+            _assert_error(errors, f"{SID}-E001 has dependencies=None", "must be a list",
+                          "dependencies=[]")
+
+    def test_null_dependencies_blocks_set_complete_and_writes_nothing(self, tmp_dir, capsys):
+        path = _epic("E001")
+        self._set(path, "dependencies=null")
+        summary = _summary()
+        before = _snapshot()
+        assert check_decomposition.main([SID, "--set-complete"]) == 1
+        assert _snapshot() == before
+        assert read_frontmatter(summary)[0].get("decompose_complete") is False
+        out = capsys.readouterr().out
+        assert "dependencies=[]" in out and "decompose_complete NOT set" in out
+
+    def test_null_dependencies_on_a_branch_epic_is_reported(self, tmp_dir):
+        _epic("E001", type="Investigation")
+        _epic("E002", deps=["E001"], gated_by=f"{SID}-E001")
+        _epic("BRANCH-A-E003", branch="A", gated_by=f"{SID}-E001", dependencies=None)
+        _assert_error(_errors(), f"{SID}-BRANCH-A-E003 has dependencies=None", "dependencies=[]")
+
+    def test_the_suggested_fix_passes(self, tmp_dir):
+        path = _epic("E001", dependencies=None)
+        summary = _summary()
+        assert check_decomposition.main([SID, "--set-complete"]) == 1
+        self._set(path, "dependencies=[]")
+        assert check_decomposition.main([SID, "--set-complete"]) == 0
+        assert read_frontmatter(summary)[0]["decompose_complete"] is True
+
+    def test_an_absent_key_or_an_empty_list_is_fine(self):
+        assert dependency_entry_problems("E", {}) == []
+        assert dependency_entry_problems("E", {"dependencies": []}) == []
+        [problem] = dependency_entry_problems("E", {"dependencies": None})
+        assert problem.startswith("E has dependencies=None")
 
 
 class TestBranchFrontmatter:
@@ -481,21 +536,45 @@ class TestStaffInputExclusions:
         assert check_decomposition.SME_WINDOW_BEFORE == 60
         assert sme_excluded_components(text, COMPONENTS) == excluded
 
-    def test_slash_sme_heading_is_not_recognised(self):
-        # Characterization of the known false negative: the real-tier template's
-        # heading does not contain "staff engineer input", so no section is found.
-        text = "## Staff Engineer / SME Input\n\nNo changes to KServe.\n"
-        assert extract_sme_section(text) == ""
-        assert sme_excluded_components(text, COMPONENTS) == set()
+    @pytest.mark.parametrize("heading", [
+        "## Staff Engineer Input",
+        "## Staff Engineer / SME Input",  # strat-creator's heading, used by the real-tier strategies
+        "### staff engineer / sme input",
+        "## Staff Engineer (SME) Input: signed off",
+    ])
+    def test_heading_variants_are_recognised(self, heading):
+        text = (f"# Strategy\n\n{heading}\n\nNo changes to KServe.\n\n"
+                "## Technical Approach\n\nNo changes to Dashboard.\n")
+        assert extract_sme_section(text).strip() == "No changes to KServe."
+        assert sme_excluded_components(text, COMPONENTS) == {"KServe"}
 
-    def test_implementation_on_the_excluded_component_fires(self, tmp_dir):
-        _strategy(SME_STRATEGY)
+    def test_slash_heading_section_ends_at_the_next_heading_of_the_same_level(self):
+        text = ("## Staff Engineer / SME Input\n\nIntro.\n\n### Detail\n\nNo changes to KServe.\n\n"
+                "## Technical Approach\n\nNo changes to Dashboard.\n")
+        section = extract_sme_section(text)
+        assert "No changes to KServe" in section and "Dashboard" not in section
+        assert sme_excluded_components(text, COMPONENTS) == {"KServe"}
+
+    @pytest.mark.parametrize("strategy", [SME_STRATEGY, SME_SLASH_STRATEGY], ids=["plain", "slash"])
+    def test_implementation_on_the_excluded_component_fires(self, tmp_dir, strategy):
+        _strategy(strategy)
         _epic("E001", component="KServe")
         _assert_error(_errors(), "rules out changing component 'KServe'", f"{SID}-E001",
                       "--sme-scope-confirmed")
 
-    def test_investigation_on_the_excluded_component_is_quiet(self, tmp_dir):
-        _strategy(SME_STRATEGY)
+    def test_implementation_on_the_excluded_component_blocks_set_complete_under_the_slash_heading(
+            self, tmp_dir):
+        _strategy(SME_SLASH_STRATEGY)
+        _epic("E001", component="KServe")
+        _summary()
+        before = _snapshot()
+        assert check_decomposition.main([SID, "--set-complete"]) == 1
+        assert _snapshot() == before
+        assert check_decomposition.main([SID, "--sme-scope-confirmed", "--set-complete"]) == 0
+
+    @pytest.mark.parametrize("strategy", [SME_STRATEGY, SME_SLASH_STRATEGY], ids=["plain", "slash"])
+    def test_investigation_on_the_excluded_component_is_quiet(self, tmp_dir, strategy):
+        _strategy(strategy)
         _epic("E001", type="Investigation", component="KServe")
         _epic("E002", component="Platform Operator", deps=["E001"], gated_by=f"{SID}-E001")
         assert _errors() == []

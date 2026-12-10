@@ -15,8 +15,9 @@ Checks (each problem names the epic and the fix):
                  validation `frontmatter.py read` applies).
     identity     a main-plan epic's `epic_id` equals its file name and every
                  epic's `parent_strat` is the strategy (submit.py keys Jira issues
-                 and links by `epic_id`); every `dependencies` entry is a
-                 non-empty epic id string with no surrounding whitespace.
+                 and links by `epic_id`); a present `dependencies` is a list
+                 (not `null`), and every entry is a non-empty epic id string
+                 with no surrounding whitespace.
     DAG          no dependency cycle among the epic files, branches included; no
                  dependency on an epic that has no file; no main-plan epic
                  depending on a branch epic.
@@ -33,9 +34,11 @@ Checks (each problem names the epic and the fix):
                  repo-onboarding epic lists that repo-onboarding epic in its
                  dependencies.
     Staff input  no main-plan Implementation epic carries a component that the
-                 strategy's Staff Engineer Input section rules out changing: a
-                 canonical component name next to an SME_EXCLUSION_PATTERNS phrase
-                 in one sentence. Investigation epics may carry it.
+                 strategy's Staff Engineer Input section (a heading such as
+                 `Staff Engineer Input` or `Staff Engineer / SME Input`) rules out
+                 changing: a canonical component name next to an
+                 SME_EXCLUSION_PATTERNS phrase in one sentence. Investigation
+                 epics may carry it.
                  --sme-scope-confirmed skips this check; it is also skipped when
                  .context/rhai-components.txt is missing.
 A main-plan Investigation that no epic depends on is reported as a warning.
@@ -146,10 +149,17 @@ def dependency_entry_problems(eid, fm):
 
     submit.py uses the entries verbatim (plan display, Blocks links), so a number
     or a padded id that dependencies() would drop or strip still breaks submission.
+    A `dependencies` value that is present but not a list (`null` included, which
+    the schema accepts for the optional field) is one problem: submit.py iterates it
+    when it creates the Blocks links, after the Jira issues already exist.
     """
-    deps = fm.get("dependencies")
-    if not isinstance(deps, list):
+    if "dependencies" not in fm:
         return []
+    deps = fm["dependencies"]
+    if not isinstance(deps, list):
+        return [f"{eid} has dependencies={deps!r}: `dependencies` must be a list (Jira submission "
+                "iterates it). Fix with: python3 scripts/frontmatter.py set <epic file> "
+                "dependencies=[] (or dependencies=<id>,<id>)"]
     return [f"{eid} has dependencies entry {d!r}: every entry must be an epic id string with no "
             "surrounding whitespace (Jira submission uses the entries verbatim). Fix with: "
             "python3 scripts/frontmatter.py set <epic file> dependencies=<id>,<id>"
@@ -263,14 +273,16 @@ def rule6_violations(epics, main_ids):
 
 
 def extract_sme_section(text):
-    """Return the body of the strategy's 'Staff Engineer Input' section, or ''.
+    """Return the body of the strategy's Staff Engineer Input section, or ''.
 
-    The section runs from its heading to the next heading of the same or a
-    higher level.
+    The section's heading contains "staff engineer" and, later on the same line,
+    "input" (case-insensitive), so both `Staff Engineer Input` and strat-creator's
+    `Staff Engineer / SME Input` match. The section runs from its heading to the
+    next heading of the same or a higher level.
     """
     if not text:
         return ""
-    m = re.search(r"(?im)^#{1,6}[^\n]*staff engineer input[^\n]*$", text)
+    m = re.search(r"(?im)^#{1,6}[^\n]*staff engineer[^\n]*input[^\n]*$", text)
     if not m:
         return ""
     level = len(m.group(0)) - len(m.group(0).lstrip("#"))
