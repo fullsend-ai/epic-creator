@@ -16,9 +16,10 @@ Creator itself owns regardless of the workload — the issue type it
 creates (`Epic`), how it links (`Blocks`), its `epic-creator-*` output
 labels, the processed marker, the upstream station's approval labels,
 and the descriptor `version`. What a workload genuinely chooses —
-source project and issue type, `description_fallback`, `skip_policy`,
-`handoff_type`, `identity_fields`, the submission project, and the
-whole `planning` block — stays explicit in each descriptor.
+source project and issue type, `source.content` (the content mode),
+`skip_policy`, `handoff_type`, `identity_fields`, the submission
+project, and the whole `planning` block — stays explicit in each
+descriptor.
 
 Values are templates: `{name}` refers to the descriptor's own field of
 that name in the same block, so the default `id_pattern`

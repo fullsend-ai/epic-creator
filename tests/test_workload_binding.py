@@ -165,3 +165,53 @@ class TestBatchStartAllowsUnboundSources:
         nxt, _ = advance(state)
         assert nxt == "DECOMPOSE"
         assert "RHAISTRAT-1" in state["source_digests"]
+
+
+class TestForeignSourcePurge:
+    def test_purge_removes_downstream_and_resolution_records(self, workdir):
+        """Review-round finding: the purge dropped the strategy and its
+        epic/review files but left artifacts/repo-resolution/{sid}-* —
+        and the leftover resolve-complete marker would make
+        RESOLVE_REPOSITORIES treat a purged ID as already resolved."""
+        import pipeline_state as ps
+        (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
+        rels = ["artifacts/strat-tasks/RHAISTRAT-1.md",
+                "artifacts/epic-tasks/RHAISTRAT-1-decomposition.md",
+                "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md",
+                "artifacts/repo-resolution/RHAISTRAT-1-result.json",
+                "artifacts/repo-resolution/RHAISTRAT-1-resolve-complete"]
+        for rel in rels:
+            p = workdir / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("x")
+        # fetched under a different workload — must be purged
+        (workdir / rels[0]).write_text(
+            "---\n" + yaml.dump({"strat_id": "RHAISTRAT-1",
+                                 "workload_id": "other-workload"})
+            + "---\nbody\n")
+        ps._purge_foreign_sources({"workload_id": "rhaistrat-strategy"})
+        for rel in rels:
+            assert not (workdir / rel).exists(), rel
+
+    def test_same_workload_source_survives_purge(self, workdir):
+        import pipeline_state as ps
+        (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
+        src = workdir / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        src.write_text("---\n" + yaml.dump(
+            {"strat_id": "RHAISTRAT-1",
+             "workload_id": "rhaistrat-strategy"}) + "---\nbody\n")
+        ps._purge_foreign_sources({"workload_id": "rhaistrat-strategy"})
+        assert src.exists()
+
+
+class TestInitReprocessMarker:
+    def test_init_reprocess_writes_marker_and_fresh_init_clears_it(self, workdir):
+        """--reprocess is the operator's escape from the workload skip
+        policy (round-8 review: fetch-one refused an already-processed
+        issue and nothing in the pipeline could pass --reprocess). init
+        records it; a new init must not inherit a stale marker."""
+        import pipeline_state as ps
+        ps.cmd_init(["--reprocess"])
+        assert (workdir / "tmp/fetch-reprocess").exists()
+        ps.cmd_init([])
+        assert not (workdir / "tmp/fetch-reprocess").exists()

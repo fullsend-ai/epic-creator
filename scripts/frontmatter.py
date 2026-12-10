@@ -173,7 +173,7 @@ def cmd_schema(args):
     if args.workload:
         import yaml
         contract = _workload_contract(args.workload)
-        print("---\n")
+        print("---")
         print(yaml.dump({"workload_contract": contract},
                         default_flow_style=False, sort_keys=False), end="")
 

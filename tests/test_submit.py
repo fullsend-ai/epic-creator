@@ -1184,6 +1184,30 @@ class TestWorkloadSubmissionResolution:
             _label_strategy("s", "u", "t", "RHAISTRAT-9999")
         assert add.call_args.args[4] == ["epic-creator-auto-decomposed"]
 
+    def test_label_refreshes_freshness_anchor(self, tmp_dir):
+        """Round-8 review finding: adding the processed label bumps the
+        issue `updated` value the submission recheck compares against, so
+        a resumed partial submission was refused as a changed source.
+        After labeling, the live value re-anchors source_updated."""
+        with patch("submit._current_workload", return_value=self.WL), \
+             patch("submit.add_labels"), \
+             patch("submit.get_issue",
+                   return_value={"fields": {"updated": "T2"}}) as gi, \
+             patch("submit._refresh_source_updated") as refresh:
+            assert _label_strategy("s", "u", "t", "RHAISTRAT-9999",
+                                   "artifacts") is True
+        assert refresh.call_args.args == ("artifacts", "RHAISTRAT-9999", "T2")
+        assert gi.call_args.kwargs == {"fields": ["updated"]}
+
+    def test_anchor_refresh_failure_still_labels(self, tmp_dir):
+        """The label write succeeded; an unreadable live issue must not
+        turn it into a failure — warn and stay resumable-until-refetched."""
+        with patch("submit._current_workload", return_value=self.WL), \
+             patch("submit.add_labels"), \
+             patch("submit.get_issue",
+                   side_effect=RuntimeError("read failed")):
+            assert _label_strategy("s", "u", "t", "RHAISTRAT-9999") is True
+
     def test_components_path_resolves_from_descriptor(self, tmp_dir):
         with open("wl-components.txt", "w") as f:
             f.write("Comp A\n")

@@ -481,7 +481,21 @@ def _create_dependency_links(server, user, token, plan, id_to_jira_key):
 
 
 
-def _label_strategy(server, user, token, strat_id):
+def _refresh_source_updated(artifacts_dir, strat_id, live_updated):
+    """Post-label refresh of the freshness anchor (ADR 0166).
+
+    The submission-time recheck compares the issue-level Jira ``updated``
+    value against the strategy file's ``source_updated`` from fetch time.
+    Labeling the source is a write to that same issue, so it bumps
+    ``updated``; without this refresh, resuming a partial submission is
+    refused as a "changed source" by our own label write."""
+    strat_path = os.path.join(artifacts_dir, "strat-tasks",
+                              f"{strat_id}.md")
+    update_frontmatter(strat_path, {"source_updated": live_updated},
+                       "strat-task")
+
+
+def _label_strategy(server, user, token, strat_id, artifacts_dir="artifacts"):
     """Apply the processed label to the source strategy.
 
     The label is the bound workload's processed_label (ADR 0166); the
@@ -492,6 +506,20 @@ def _label_strategy(server, user, token, strat_id):
     try:
         add_labels(server, user, token, strat_id, [label])
         print(f"  Labeled {strat_id} with {label}")
+        # Our label write bumps the issue `updated` the freshness recheck
+        # compares against; re-anchor it so a resume is not refused.
+        try:
+            live = get_issue(server, user, token, strat_id,
+                             fields=["updated"])
+            live_updated = (live.get("fields") or {}).get("updated") or ""
+            if live_updated:
+                _refresh_source_updated(artifacts_dir, strat_id,
+                                        live_updated)
+        except Exception as e:
+            print(f"  WARNING: labeled {strat_id} but could not refresh "
+                  f"its source_updated anchor ({safe_error_message(e)}); "
+                  "a resume may be refused until re-fetched",
+                  file=sys.stderr)
         return True
     except Exception as e:
         print(f"  ERROR labeling {strat_id}: {e}", file=sys.stderr)
@@ -854,7 +882,13 @@ def _recheck_live_source(server, user, token, strat_id, workload,
     except Exception:
         source_fm = None
     fetched_updated = (source_fm or {}).get("source_updated") or ""
-    if fetched_updated and live_updated != fetched_updated:
+    if live_updated and not fetched_updated:
+        # The recheck cannot run without its anchor. Do not refuse a
+        # legitimate submit, but say so — a fetch that failed to record
+        # the source timestamp is a defect worth noticing.
+        print(f"  WARNING: {strat_id} carries no source_updated anchor; "
+              "freshness recheck skipped", file=sys.stderr)
+    elif fetched_updated and live_updated != fetched_updated:
         return (f"{strat_id} changed since fetch "
                 f"({fetched_updated} -> {live_updated}); re-fetch and "
                 f"re-plan")
@@ -1044,7 +1078,8 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
     all_created = len(id_to_jira_key) == len(plan)
     if all_created:
         print("  Phase 5: Labeling source strategy...")
-        if not _label_strategy(server, user, token, strat_id):
+        if not _label_strategy(server, user, token, strat_id,
+                               artifacts_dir):
             errors += 1
     else:
         print(f"  Phase 5: SKIP labeling — "
