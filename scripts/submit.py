@@ -853,14 +853,15 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
                     "Review the existing epics instead of submitting a fresh "
                     "breakdown. To resume a partial submission, use its original "
                     "artifacts with the recorded jira_key values.")
-        repo_fields = {e["repository"]["field_id"] for e in plan
-                       if e.get("repository")}
-        # The same field needs one create-screen check per run, not
-        # one per strategy.
-        checked = checked_fields if checked_fields is not None else set()
-        for field_id in repo_fields - checked:
-            _check_repository_field(server, user, token, field_id)
-            checked.add(field_id)
+        if not failure:
+            repo_fields = {e["repository"]["field_id"] for e in plan
+                           if e.get("repository")}
+            # The same field needs one create-screen check per run, not
+            # one per strategy.
+            checked = checked_fields if checked_fields is not None else set()
+            for field_id in repo_fields - checked:
+                _check_repository_field(server, user, token, field_id)
+                checked.add(field_id)
     except (JiraReadError, OSError, ValueError, http.client.HTTPException) as e:
         failure = safe_error_message(e)
     if failure:
