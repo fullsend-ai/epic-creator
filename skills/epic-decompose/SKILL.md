@@ -146,6 +146,8 @@ On exit 3 (still waiting): re-run `python3 scripts/pipeline_state.py wait-for-wa
 On exit 4 (wave timeout — 1h by default, `EPIC_WAVE_TIMEOUT` overrides): `TaskStop` that wave's agents that are still running, then go to step 1 — `next-action` routes the incomplete strategies through the pipeline's retry cycle. **Never do their work yourself.**
 Any other exit code is an error.
 
+`next-action` refuses (exit 1, naming the outstanding IDs) to advance or relaunch while a dispatched wave has not been collected — i.e. while any launched agent has no exit receipt and was not routed after a timeout. If you see that refusal, run `wait-for-wave`; artifacts alone never release a wave.
+
 ### Example `launch_wave` output
 
 ```yaml

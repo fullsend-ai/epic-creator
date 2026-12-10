@@ -216,6 +216,14 @@ def _finished(poll_phase, strat_id, gen):
     return os.path.exists(_finished_path(poll_phase, strat_id, gen))
 
 
+def _mark_wave_collected(state):
+    """Record that the dispatched wave was collected (exit 0 or the exit-4
+    timeout), releasing next-action's outstanding-wave gate."""
+    if state.get("wave_collected") is False:
+        state["wave_collected"] = True
+        _save_state(state)
+
+
 def _clear_finished():
     """Drop exit receipts (batch-scoped). Retry routes are NOT touched here."""
     if os.path.isdir(FINISHED_DIR):
@@ -880,6 +888,29 @@ def cmd_next_action(args):
             remaining = []
             gen = _wave_gen(state)
             routed_flags = set(_routed_ids())
+
+            # Outstanding-wave gate (#85): a dispatched wave is open until
+            # wait-for-wave collects it (exit 0 / exit-4 timeout). Artifact
+            # state alone must not advance or relaunch: a completed
+            # artifact does not mean its agent's process has exited. Until
+            # every wave ID has a current-generation receipt (or was routed
+            # after a timeout), refuse. Strategies never launched in this
+            # wave keep the artifact-based skip below.
+            if (state.get("wave_collected") is False
+                    and state.get("wave_phase") == phase):
+                open_ids = [
+                    sid for sid in _read_ids(WAVE_IDS_FILE)
+                    if sid not in routed_flags
+                    and any(not _finished(p, sid, gen)
+                            for p in phases_to_check)]
+                if open_ids:
+                    print(f"next-action: wave in phase {phase} is still"
+                          f" outstanding ({', '.join(open_ids)} have not"
+                          " exited). Run: python3 scripts/pipeline_state.py"
+                          " wait-for-wave", file=sys.stderr)
+                    sys.exit(1)
+                state["wave_collected"] = True
+                _save_state(state)
             for strat_id in all_ids:
                 pending = [p for p in phases_to_check
                            if check_id(p, strat_id) == "pending"]
@@ -940,6 +971,8 @@ def cmd_next_action(args):
             # WAVE var routes each agent's exit receipt into this gen.
             gen += 1
             state["wave_gen"] = gen
+            state["wave_phase"] = phase
+            state["wave_collected"] = False
             # The timeout for this wave is measured from its dispatch.
             state["wave_started_at"] = datetime.now(timezone.utc).strftime(
                 "%Y-%m-%dT%H:%M:%SZ")
@@ -1044,6 +1077,7 @@ def cmd_wait_for_wave(args):
         if not outstanding:
             print(f"wait-for-wave: wave complete — all"
                   f" {len(wave_ids)} agent(s) exited", file=sys.stderr)
+            _mark_wave_collected(state)
             return
         time.sleep(WAVE_POLL_INTERVAL)
         waited += WAVE_POLL_INTERVAL
@@ -1066,6 +1100,7 @@ def cmd_wait_for_wave(args):
         if not outstanding:
             print(f"wait-for-wave: wave complete — all"
                   f" {len(wave_ids)} agent(s) exited", file=sys.stderr)
+            _mark_wave_collected(state)
             return
         if started and elapsed > _wave_timeout():
             # Persist the outstanding IDs: with no receipt the relaunch
@@ -1073,6 +1108,7 @@ def cmd_wait_for_wave(args):
             # would relaunch with a fresh deadline forever. The flag
             # routes them to the bounded batch retry instead.
             _route_ids(outstanding)
+            _mark_wave_collected(state)
             print(f"wait-for-wave: wave timed out after {int(elapsed)}s"
                   f" (limit {_wave_timeout()}s). Outstanding:"
                   f" {', '.join(outstanding)}", file=sys.stderr)

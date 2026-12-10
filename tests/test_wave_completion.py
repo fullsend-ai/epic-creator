@@ -265,6 +265,99 @@ class TestLaunchSemantics:
         assert e.value.code == 4
         assert sid in (workdir / "tmp/pipeline-retry-needed.txt").read_text()
 
+    @pytest.mark.parametrize("artifact", ["completed", "pending"])
+    def test_next_action_refuses_while_wave_outstanding(
+            self, workdir, capsys, monkeypatch, artifact):
+        """Skipping wait-for-wave must not advance or relaunch: a launched
+        agent with no exit receipt keeps the wave open whatever its
+        artifacts say."""
+        import check_decompose_progress
+        monkeypatch.setattr(check_decompose_progress, "check_id",
+                            lambda phase, sid: artifact)
+        sid = "RHAISTRAT-9001"
+        (workdir / "tmp/pipeline-all-ids.txt").write_text(sid + "\n")
+        (workdir / "tmp/pipeline-active-ids.txt").write_text(sid + "\n")
+        _state(workdir, "DECOMPOSE", wave_gen=3)
+        cmd_next_action([])  # launches gen 4 (pending) or advances (done)
+        state = pipeline_state._load_state()
+        if artifact == "completed":
+            # Never launched in this phase: artifact-based skip stands.
+            assert state["phase"] != "DECOMPOSE"
+            return
+        assert state["wave_collected"] is False
+        capsys.readouterr()
+        with pytest.raises(SystemExit) as e:
+            cmd_next_action([])  # agents have not exited yet
+        assert e.value.code == 1
+        assert "wait-for-wave" in capsys.readouterr().err
+        assert pipeline_state._load_state()["phase"] == "DECOMPOSE"
+
+    def test_completed_artifact_without_receipt_does_not_advance(
+            self, workdir, capsys, monkeypatch):
+        """A launched strategy whose artifact completes before its process
+        exits is not collected by next-action."""
+        import check_decompose_progress
+        sid = "RHAISTRAT-9001"
+        (workdir / "tmp/pipeline-all-ids.txt").write_text(sid + "\n")
+        (workdir / "tmp/pipeline-active-ids.txt").write_text(sid + "\n")
+        _state(workdir, "DECOMPOSE", wave_gen=0)
+        cmd_next_action([])  # launch gen 1
+        monkeypatch.setattr(check_decompose_progress, "check_id",
+                            lambda phase, s: "completed")
+        capsys.readouterr()
+        with pytest.raises(SystemExit) as e:
+            cmd_next_action([])
+        assert e.value.code == 1
+        assert pipeline_state._load_state()["phase"] == "DECOMPOSE"
+
+    def test_next_action_proceeds_once_wave_exited(
+            self, workdir, capsys, monkeypatch):
+        """Receipts present (dispatcher skipped the wait but the agents
+        exited): the gate releases and the artifact-based flow resumes."""
+        import check_decompose_progress
+        sid = "RHAISTRAT-9001"
+        (workdir / "tmp/pipeline-all-ids.txt").write_text(sid + "\n")
+        (workdir / "tmp/pipeline-active-ids.txt").write_text(sid + "\n")
+        _state(workdir, "DECOMPOSE", wave_gen=0)
+        cmd_next_action([])  # launch gen 1
+        _receipt(workdir, "decompose", 1, sid)
+        monkeypatch.setattr(check_decompose_progress, "check_id",
+                            lambda phase, s: "completed")
+        cmd_next_action([])
+        state = pipeline_state._load_state()
+        assert state["phase"] != "DECOMPOSE"
+        assert state["wave_collected"] is True
+
+    def test_timeout_collects_wave_and_releases_gate(self, workdir,
+                                                     monkeypatch, capsys):
+        monkeypatch.setattr(pipeline_state, "WAVE_WAIT_WINDOW", 0.01)
+        monkeypatch.setattr(pipeline_state, "WAVE_POLL_INTERVAL", 0.01)
+        monkeypatch.setenv("EPIC_WAVE_TIMEOUT", "60")
+        sid = "RHAISTRAT-9001"
+        (workdir / "tmp/pipeline-all-ids.txt").write_text(sid + "\n")
+        (workdir / "tmp/pipeline-active-ids.txt").write_text(sid + "\n")
+        _state(workdir, "DECOMPOSE", wave_gen=0)
+        cmd_next_action([])  # launch gen 1
+        pipeline_state._save_state({**pipeline_state._load_state(),
+                                    "wave_started_at":
+                                    "2026-12-09T23:00:00Z"})
+        with pytest.raises(SystemExit) as e:
+            cmd_wait_for_wave([])
+        assert e.value.code == 4
+        assert pipeline_state._load_state()["wave_collected"] is True
+        capsys.readouterr()
+        cmd_next_action([])  # routed → no refusal, no relaunch
+        assert "launch_wave" not in capsys.readouterr().out
+
+    def test_wait_for_wave_exit_0_collects_wave(self, workdir):
+        sid = "RHAISTRAT-9001"
+        (workdir / "tmp/pipeline-wave-ids.txt").write_text(sid + "\n")
+        _state(workdir, "DECOMPOSE", wave_gen=1, wave_phase="DECOMPOSE",
+               wave_collected=False)
+        _receipt(workdir, "decompose", 1, sid)
+        cmd_wait_for_wave([])
+        assert pipeline_state._load_state()["wave_collected"] is True
+
     def test_batch_done_unions_routed_into_error_decision(self, workdir):
         """A routed strategy with CLEAN artifacts is still retried: the
         plain error rules alone would miss it."""
