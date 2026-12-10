@@ -27,7 +27,7 @@ renaming later without a behavioral change:
 - `source.{project, issue_type, id_pattern}` ~ `inputs[].jira.{project, issue_type, key_prefixes}`
 - `handoff_type` ~ `from_type`
 - `ready_labels` ~ `gate.labels_all`
-- `attachment_template` / `description_fallback` ~ `body_source.{attachment, fallback}`
+- `attachment_template` / `source.content` (content mode; was `description_fallback` in early drafts) ~ `body_source.{attachment, fallback}`
 - `skip_policy: processed-label` + `processed_label` ~ `skip_if.labels_any` / `label_on_input`
 - `submission.parent` + `dependency_link_type` ~ `relation`
 - `submission.labels.*` ~ `conventions.labels.*`

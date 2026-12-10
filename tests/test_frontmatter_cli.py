@@ -419,7 +419,8 @@ class TestSchemaWorkloadContract:
             capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
         import yaml
-        doc = yaml.safe_load(r.stdout.replace("---\n\n", "\n", 1))
+        docs = [d for d in yaml.safe_load_all(r.stdout) if d]
+        doc = next(d for d in docs if "workload_contract" in d)
         contract = doc["workload_contract"]
         assert contract["workload_id"] == "rhai-initiative"
         assert "HLR Coverage" in contract["rubric"]["criteria"]

@@ -445,6 +445,12 @@ def check_binding(state, dry_run=False, artifacts_dir="artifacts"):
     return True
 
 
+def _valid_issue_id(sid):
+    """The IDs files are shared input: every use of an ID in a path
+    goes through this, not just the purge."""
+    return bool(re.fullmatch(r"[A-Z][A-Z0-9]*-\d+", sid))
+
+
 def _policy_file_for(state, stage):
     """Resolve a stage's policy document from the bound workload (ADR 0166).
 
@@ -470,11 +476,6 @@ def _policy_file_for(state, stage):
     return path
 
 
-def _valid_issue_id(sid):
-    """The IDs files are shared input: every use of an ID in a path
-    goes through this, not just the purge."""
-    return bool(re.fullmatch(r"[A-Z][A-Z0-9]*-\d+", sid))
-
 
 def _artifact_template_for(state):
     """The artifact-template policy is a bound value alongside
@@ -498,22 +499,25 @@ def _artifact_template_for(state):
     return path
 
 
-def _record_source_digests(state):
+def _record_source_digests(state, artifacts_dir="artifacts"):
     """Bind fetched strategy files into state at the FETCH boundary.
 
     The source revision is whatever FETCH produced for the active IDs;
-    a bound source that changes later refuses resume.
+    a bound source that changes later refuses resume. The digest and
+    submission's binding check (check_binding's artifacts_dir) must
+    read the same directory; a submit run under a different
+    --artifacts-dir fails closed on the mismatch.
     """
     digests = state.setdefault("source_digests", {})
     for sid in _read_ids("tmp/pipeline-active-ids.txt"):
         if not _valid_issue_id(sid):
             continue
-        src = f"artifacts/strat-tasks/{sid}.md"
+        src = os.path.join(artifacts_dir, "strat-tasks", f"{sid}.md")
         if os.path.exists(src):
             digests[sid] = _sha256_file(src)
 
 
-def _purge_foreign_sources(state):
+def _purge_foreign_sources(state, artifacts_dir="artifacts"):
     """Remove strategy files that were not fetched under the bound
     workload (ADR 0166).
 
@@ -535,7 +539,7 @@ def _purge_foreign_sources(state):
             print(f"binding purge: refusing non-issue id {sid!r}",
                   file=sys.stderr)
             continue
-        src = f"artifacts/strat-tasks/{sid}.md"
+        src = os.path.join(artifacts_dir, "strat-tasks", f"{sid}.md")
         if not os.path.exists(src):
             continue
         try:
@@ -549,9 +553,13 @@ def _purge_foreign_sources(state):
                   file=sys.stderr)
             # The strategy's downstream artifacts were produced under
             # the foreign workload too — stale epic files would
-            # otherwise ride into this run's submission glob.
+            # otherwise ride into this run's submission glob, and the
+            # repo-resolution records (request, result, verification,
+            # completion marker) would make RESOLVE_REPOSITORIES treat
+            # a purged ID as already resolved.
             for pattern in (f"artifacts/epic-tasks/{sid}-*.md",
-                            f"artifacts/epic-reviews/{sid}-*.md"):
+                            f"artifacts/epic-reviews/{sid}-*.md",
+                            f"artifacts/repo-resolution/{sid}-*"):
                 for stale in glob.glob(pattern):
                     os.remove(stale)
                     print(f"  removed stale {stale}", file=sys.stderr)
@@ -564,10 +572,15 @@ def _gate_pass_score(state):
     wid = state.get("workload_id")
     if not wid:
         return 10
-    from workload import load_registry
-    wl = load_registry().get(wid)
-    if wl is None:
-        raise SystemExit(f"routing: bound workload {wid} is not in the registry")
+    try:
+        from workload import load_registry
+        wl = load_registry().get(wid)
+        if wl is None:
+            raise LookupError(wid)
+    except Exception:
+        raise SystemExit(
+            f"routing: bound workload {wid} is not loadable from the "
+            "registry; refusing to route on a default threshold")
     return (wl.get("_scoring") or {}).get("pass_score", 10)
 
 
@@ -796,6 +809,10 @@ def cmd_init(args):
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--announce-complete", action="store_true")
     parser.add_argument("--workload", help="workload descriptor ID (ADR 0166)")
+    parser.add_argument("--reprocess", action="store_true",
+                        help="let fetch override the workload's skip "
+                             "policy (already-processed label / existing "
+                             "child epics) for this run")
     opts = parser.parse_args(args)
     # Workload binding (ADR 0166): persist chosen descriptor + digests at init
     workload_state = {}
@@ -846,6 +863,14 @@ def cmd_init(args):
         os.remove("tmp/pipeline-all-ids.txt")
     if os.path.exists(DISPATCH_MARKER):
         os.remove(DISPATCH_MARKER)
+    # --reprocess marker: only the run that set it may override the
+    # workload's skip policy; a stale marker must not leak into a new run.
+    REPROCESS_MARKER = "tmp/fetch-reprocess"
+    if opts.reprocess:
+        with open(REPROCESS_MARKER, "w") as f:
+            f.write("run may pass --reprocess to fetch-one\n")
+    elif os.path.exists(REPROCESS_MARKER):
+        os.remove(REPROCESS_MARKER)
     # Clear stale resolve-completion markers: preparation only runs for
     # strategies whose marker is absent, so a leftover marker would make
     # a changed strategy reuse the previous run's request and result.

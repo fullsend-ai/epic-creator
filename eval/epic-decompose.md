@@ -181,8 +181,9 @@ protocol adherence graded from tool evidence.
 
 **Known edge cases:** triage paths legitimately produce one epic; `BRANCH-[A-Z]-` infix
 in conditional decompositions; final review may legitimately fail after the revise cap;
-`--reprocess` is parsed but dead; `scripts/attach_decomposition.py` referenced in
-CLAUDE.md does not exist (Jira write side is `scripts/submit.py`, not invoked by this
+`--reprocess` (skill → init marker → fetch agent) is the operator's escape
+from the workload skip policy and fetch-one's processed/linked-epics refusal;
+the Jira write side is `scripts/submit.py`, not invoked by this
 skill — no Jira writes occur during a run).
 
 **Reward:** `decomposition_quality` (normalized 1–5) is the reward; boolean judges

@@ -149,7 +149,8 @@ workload at entry — `python3 scripts/pipeline_state.py init --workload
 <ID>` (omission keeps the legacy single-workload flow, same behavior),
 or the `WORKLOAD_ID` env var for one-shot invocations — and every
 stage resolves from it: intake door checks (`id_pattern`, project,
-issue type, approval labels, `description_fallback`), planning
+issue type, approval labels, `source.content` — the content mode:
+combined / description / attachment / attachment-else-description), planning
 policies (`POLICY_FILE` bound from `planning.<stage>` into the agent
 vars), the review gate (the scoring policy's `pass_score`), and submission
 (destination, labels, link type, processed label).

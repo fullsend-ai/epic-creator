@@ -122,13 +122,6 @@ def load_registry(workloads_dir=WORKLOADS_DIR) -> dict:
             raise ValueError(f"duplicate intake binding {key}: {wid} vs {bindings[key]}")
         # compute digests
         data["_digest"] = _digest(data)
-        for pk in POLICY_KEYS:
-            pp = data.get("planning", {}).get(pk)
-            if pp:
-                data[f"_digest_{pk}"] = _policy_digest(pp)
-        # parse the scoring policy once: code-enforced thresholds
-        # (pass_score, zero_fails) read from here, not duplicated in
-        # the descriptor
         # Policy paths are followed as instructions ($POLICY_FILE) —
         # confine them under workloads/policies no matter what the
         # descriptor says (the schema pattern is the first line of
@@ -136,11 +129,16 @@ def load_registry(workloads_dir=WORKLOADS_DIR) -> dict:
         policies_root = (pathlib.Path(workloads_dir) / "policies").resolve()
         for pk in POLICY_KEYS:
             pp = data.get("planning", {}).get(pk)
-            if pp and not pathlib.Path(pp).resolve().is_relative_to(
-                    policies_root):
-                raise ValueError(
-                    f"workload {wid}: policy path {pp!r} escapes "
-                    f"{policies_root}")
+            if pp:
+                data[f"_digest_{pk}"] = _policy_digest(pp)
+                if not pathlib.Path(pp).resolve().is_relative_to(
+                        policies_root):
+                    raise ValueError(
+                        f"workload {wid}: policy path {pp!r} escapes "
+                        f"{policies_root}")
+        # parse the scoring policy once: code-enforced thresholds
+        # (pass_score, zero_fails) read from here, not duplicated in
+        # the descriptor
         scoring_path = data.get("planning", {}).get("scoring")
         if scoring_path:
             scoring = yaml.safe_load(
@@ -170,7 +168,7 @@ def policy_digests(wl: dict) -> dict:
             if f"_digest_{pk}" in wl}
 
 
-def select_workload(workload_id: str | None, source_issue: dict | None = None, registry=None):
+def select_workload(workload_id: str | None = None, source_issue: dict | None = None, registry=None):
     """Choose workload: explicit --workload wins, else auto-select by (project, issue_type)."""
     reg = registry or load_registry()
     if workload_id:

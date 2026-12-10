@@ -52,6 +52,8 @@ repository yourself. Repository keys come only from verified result files.
    repository — for example an API change and a dependent operator
    change, or code versus documentation — are separate epics. The
    architectural and work-product axes of Step 5 Rule 2 still apply.
+   Overlapping HLRs (Step 4) in the same repository are one change and
+   stay one epic.
 4. **Slices outside the resolved set, or an unresolved strategy.** When a
    slice of the work clearly belongs to a repository outside the resolved
    set — or when the strategy itself is unresolved — resolve that work
