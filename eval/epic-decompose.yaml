@@ -57,6 +57,7 @@ permissions:
     - Write
     - Edit
     - Agent
+    - TaskStop
 
 # Replace the harness's project-root symlinks (scripts/, skills/, CLAUDE.md,
 # .claude/*) with real copies before each case, so pipeline writes cannot reach

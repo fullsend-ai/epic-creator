@@ -36,10 +36,13 @@ STATE_FILE = "tmp/pipeline-state.yaml"
 WAVE_IDS_FILE = "tmp/pipeline-wave-ids.txt"
 DISPATCH_MARKER = "tmp/.dispatch-marker"
 # SubagentStop hook receipts: one per exited agent, at
-# <FINISHED_DIR>/<poll_phase>/<RHAISTRAT-ID>. A wave is complete when all
-# its agents' processes have exited (#85) — an agent cannot write artifacts
-# after its process ends, and only the hook writes receipts, so the
-# dispatcher cannot forge wave completion.
+# <FINISHED_DIR>/<poll_phase>/<wave_gen>/<RHAISTRAT-ID>. A wave completes
+# when its agents' processes have exited (#85) — an agent cannot write
+# artifacts after its process ends, and only the hook writes receipts.
+# Receipts are scoped to the wave generation number the launched agent
+# carried in its prompt (WAVE=<gen>), so a stale exit from an older wave
+# — timed out, relaunched, or resumed after a compaction — can never
+# release the current wave, and the dispatcher cannot forge one.
 FINISHED_DIR = "tmp/pipeline-finished"
 DEFAULT_WAVE_TIMEOUT = 3600  # seconds; EPIC_WAVE_TIMEOUT overrides
 WAVE_WAIT_WINDOW = 90  # seconds polled per wait-for-wave invocation
@@ -192,13 +195,17 @@ def _read_ids(path):
         return [line.strip() for line in f if line.strip()]
 
 
-def _finished_path(poll_phase, strat_id):
-    return os.path.join(FINISHED_DIR, poll_phase, strat_id)
+def _wave_gen(state):
+    return int(state.get("wave_gen", 0))
 
 
-def _finished(poll_phase, strat_id):
-    """Whether this wave's agent for this strategy has exited (receipt on disk)."""
-    return os.path.exists(_finished_path(poll_phase, strat_id))
+def _finished_path(poll_phase, strat_id, gen):
+    return os.path.join(FINISHED_DIR, poll_phase, str(gen), strat_id)
+
+
+def _finished(poll_phase, strat_id, gen):
+    """Whether THIS wave's agent for this strategy has exited (receipt on disk)."""
+    return os.path.exists(_finished_path(poll_phase, strat_id, gen))
 
 
 def _clear_finished():
@@ -680,6 +687,13 @@ def cmd_set_phase(args):
     # phases). Every other phase is reached through next-action.
     if args == ["BATCH_START"]:
         state = _load_state()
+        if state.get("phase") != "INIT":
+            print("set-phase BATCH_START and the zero-strategy REPORT jump"
+                  f" start a fresh run only, not from phase {state.get('phase')}."
+                  " A run in progress resumes through next-action; use"
+                  " wait-for-wave first if a wave may still be active.",
+                  file=sys.stderr)
+            sys.exit(1)
     elif args == ["REPORT"]:
         state = _load_state()
         ids_file = "tmp/pipeline-all-ids.txt"
@@ -825,11 +839,28 @@ def cmd_next_action(args):
                     phases_to_check.append(p["poll_phase"])
 
             remaining = []
+            gen = _wave_gen(state)
             for strat_id in all_ids:
-                for pphase in phases_to_check:
-                    if check_id(pphase, strat_id) == "pending":
-                        remaining.append(strat_id)
-                        break
+                pending = [p for p in phases_to_check
+                           if check_id(p, strat_id) == "pending"]
+                if not pending:
+                    continue
+                exited = [p for p in phases_to_check
+                          if check_id(p, strat_id) == "pending"
+                          and _finished(p, strat_id, gen)]
+                # A subagent whose process exited (receipt) will never
+                # write more. Relaunching it in this phase would loop a
+                # broken agent forever; instead let the phase advance and
+                # BATCH_DONE route it through the retry cycle. Receipts
+                # are generation-scoped, so this only fires for agents
+                # launched by THIS wave — re-review/re-revise relaunches
+                # for the same ID are unaffected.
+                if exited and len(exited) == len(pending):
+                    print(f"  {strat_id}: agent exited without completing"
+                          f" ({', '.join(exited)}) — routed to the retry"
+                          " cycle at BATCH_DONE", file=sys.stderr)
+                    continue
+                remaining.append(strat_id)
 
             if not remaining:
                 if config.get("post_verify"):
@@ -854,16 +885,12 @@ def cmd_next_action(args):
                     _run_script(cmd)
 
             _write_ids(WAVE_IDS_FILE, wave_ids)
-            # Receipts are per-wave: the phases the pipeline relaunches for
-            # the same IDs (RE_REVIEW, RE_REVISE, retry batches) must wait
-            # on THIS wave's agents exiting, not on receipts left by an
-            # earlier wave for the same (phase, ID).
-            for strat_id in wave_ids:
-                for p in phases_to_check:
-                    try:
-                        os.remove(_finished_path(p, strat_id))
-                    except FileNotFoundError:
-                        pass
+            # Receipts are generation-scoped: bump per launch so receipts
+            # from an older wave for the same (phase, ID) — a timed-out
+            # or pre-compaction launch — can never release this one. The
+            # WAVE var routes each agent's exit receipt into this gen.
+            gen += 1
+            state["wave_gen"] = gen
             # The timeout for this wave is measured from its dispatch.
             state["wave_started_at"] = datetime.now(timezone.utc).strftime(
                 "%Y-%m-%dT%H:%M:%SZ")
@@ -875,7 +902,7 @@ def cmd_next_action(args):
                 if config.get("subagent_type"):
                     entry["subagent_type"] = config["subagent_type"]
                 entry["prompt_file"] = config["prompt"]
-                var_lines = []
+                var_lines = [f"WAVE={gen}"]
                 agent_vars = dict(config.get("vars", {}))
                 if state.get("repository_mode"):
                     agent_vars.update(config.get("repository_vars", {}))
@@ -890,7 +917,7 @@ def cmd_next_action(args):
                     if par.get("subagent_type"):
                         pentry["subagent_type"] = par["subagent_type"]
                     pentry["prompt_file"] = par["prompt"]
-                    pvar_lines = []
+                    pvar_lines = [f"WAVE={gen}"]
                     for k, v in par.get("vars", {}).items():
                         pvar_lines.append(
                             f"{k}={v.replace('{ID}', strat_id)}")
@@ -943,16 +970,18 @@ def cmd_wait_for_wave(args):
     for p in config.get("parallel", []):
         if p.get("poll_phase"):
             phases_to_check.append(p["poll_phase"])
+    gen = _wave_gen(state)
 
     # Completion is process exit, not artifact state (#85): the
-    # SubagentStop hook writes one receipt per exited agent, and an agent
-    # cannot write after its process ends — so the artifacts are final
-    # when every receipt is present, whoever wrote them. Artifact markers
-    # alone would let the dispatcher stand in for a wave (#104).
+    # SubagentStop hook writes one receipt per exited agent into this
+    # wave's generation, and an agent cannot write after its process
+    # ends — so the artifacts are final when every receipt is present,
+    # whoever wrote them. Artifact markers alone would let the
+    # dispatcher stand in for a wave (#104).
     waited = 0.0
     while waited < WAVE_WAIT_WINDOW:
         outstanding = [sid for sid in wave_ids
-                       if any(not _finished(p, sid)
+                       if any(not _finished(p, sid, gen)
                               for p in phases_to_check)]
         if not outstanding:
             print(f"wait-for-wave: wave complete — all"
@@ -970,7 +999,17 @@ def cmd_wait_for_wave(args):
                        - started_dt).total_seconds()
         except ValueError:
             elapsed = 0
-        if elapsed > _wave_timeout():
+        # Receipts win over the deadline: re-check before declaring the
+        # timeout, so an exit landing during the final poll is not
+        # misreported (a complete wave is complete, however late).
+        outstanding = [sid for sid in wave_ids
+                       if any(not _finished(p, sid, gen)
+                              for p in phases_to_check)]
+        if not outstanding:
+            print(f"wait-for-wave: wave complete — all"
+                  f" {len(wave_ids)} agent(s) exited", file=sys.stderr)
+            return
+        if started and elapsed > _wave_timeout():
             print(f"wait-for-wave: wave timed out after {int(elapsed)}s"
                   f" (limit {_wave_timeout()}s). Outstanding:"
                   f" {', '.join(outstanding)}", file=sys.stderr)
@@ -1133,6 +1172,11 @@ def cmd_diagnose(args):
 
 DISPATCH_LOOP = """\
 Resume the dispatch loop:
+  0. If tmp/pipeline-wave-ids.txt exists, you may be mid-wave: run
+     python3 scripts/pipeline_state.py wait-for-wave BEFORE next-action
+     (re-run on exit 3; on exit 4, TaskStop the wave's agents first),
+     so an already-launched wave is collected — never relaunched — on
+     recovery. Then continue with 1.
   1. python3 scripts/pipeline_state.py next-action
   2. If action == done: exit loop, run teardown
   3. If action == run_script: python3 scripts/pipeline_state.py run-phase, then go to 1

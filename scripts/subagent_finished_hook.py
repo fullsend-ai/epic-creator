@@ -8,14 +8,21 @@ dispatcher cannot forge a receipt: only this hook, registered for the
 SubagentStop event, writes them.
 
 Contract: one empty file per exited agent at
-    tmp/pipeline-finished/<poll_phase>/<RHAISTRAT-ID>
-Attribution parses the subagent's transcript for the two things its prompt
-always carries: the strategy ID (`ID=RHAISRAT-…` from the wave vars) and the
-phase prompt file. Unattributable exits go to
+    tmp/pipeline-finished/<poll_phase>/<wave_gen>/<RHAISTRAT-ID>
+The wave generation scopes receipts to the launch that carried it in its
+prompt (`ID=` and `WAVE=` come from the wave vars; the prompt-file name
+gives the poll phase), so an exit from an older wave can never release the
+current one. Attribution reads ONLY the subagent's first user message —
+never later tool output or assistant text, which can legitimately discuss
+other strategies. Unattributable exits go to
     tmp/pipeline-finished/unattributed/<agent_id>.json
 and never satisfy a wave. A one-line diagnostic log is appended to
     tmp/subagent-stop.log
-The hook must never fail the session: all errors are logged and swallowed.
+
+Invariants the design relies on: this is the ONLY SubagentStop hook and it
+never blocks the stop decision — a blocking stop hook could resume an agent
+whose receipt is already published, which would be unsound. The hook must
+never fail the session: every error path logs and returns 0.
 """
 
 import json
@@ -31,6 +38,7 @@ POLL_PHASE_BY_PROMPT = {
     "revise-agent.md": "revise_decomp",
 }
 ID_RE = re.compile(r"ID=(RHAISTRAT-\d+)")
+WAVE_RE = re.compile(r"WAVE=(\d+)")
 PROMPT_RE = re.compile(r"([a-z-]+)-agent\.md")
 
 
@@ -42,6 +50,25 @@ def _log(root, line):
         pass
 
 
+def _first_user_text(transcript_path):
+    """The subagent's launch prompt: the FIRST user message only."""
+    try:
+        with open(transcript_path, "rb") as f:
+            first = f.readline()
+        record = json.loads(first)
+    except (OSError, ValueError, TypeError):
+        return ""
+    if not isinstance(record, dict):
+        return ""
+    message = record.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, list):
+        return " ".join(
+            block.get("text", "") for block in content
+            if isinstance(block, dict))
+    return content if isinstance(content, str) else ""
+
+
 def main():
     root = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     try:
@@ -49,27 +76,23 @@ def main():
     except Exception as e:  # noqa: BLE001 — the hook must never crash
         _log(root, f"unparsed payload: {e}")
         return
-    agent_id = payload.get("agent_id") or "unknown"
+    if not isinstance(payload, dict):
+        _log(root, "payload is not an object")
+        return
+    raw_agent_id = payload.get("agent_id")
+    agent_id = raw_agent_id if isinstance(raw_agent_id, str) else "unknown"
     event = payload.get("hook_event_name", "SubagentStop")
 
-    strat_id = None
-    poll_phase = None
     transcript = payload.get("agent_transcript_path")
-    text = ""
-    try:
-        with open(transcript, "rb") as f:
-            # The prompt is in the subagent's first message.
-            text = f.read(512_000).decode("utf-8", errors="replace")
-    except OSError:
-        pass
-    id_m = ID_RE.search(text)
-    if id_m:
-        strat_id = id_m.group(1)
-    prompt_m = PROMPT_RE.search(text)
-    if prompt_m:
-        poll_phase = POLL_PHASE_BY_PROMPT.get(prompt_m.group(0))
+    text = (_first_user_text(transcript)
+            if isinstance(transcript, str) else "")
 
-    if not strat_id or not poll_phase:
+    id_m = ID_RE.search(text)
+    wave_m = WAVE_RE.search(text)
+    prompt_m = PROMPT_RE.search(text)
+    poll_phase = (POLL_PHASE_BY_PROMPT.get(prompt_m.group(0))
+                  if prompt_m else None)
+    if not (id_m and wave_m and poll_phase):
         out_dir = os.path.join(root, "tmp", "pipeline-finished",
                                "unattributed")
         os.makedirs(out_dir, exist_ok=True)
@@ -79,11 +102,12 @@ def main():
         return
 
     receipt = os.path.join(root, "tmp", "pipeline-finished", poll_phase,
-                           strat_id)
+                           wave_m.group(1), id_m.group(1))
     os.makedirs(os.path.dirname(receipt), exist_ok=True)
     with open(receipt, "w"):
         pass
-    _log(root, f"{event} agent={agent_id} {poll_phase} {strat_id}")
+    _log(root, f"{event} agent={agent_id} {poll_phase}"
+              f" {id_m.group(1)} wave={wave_m.group(1)}")
 
 
 if __name__ == "__main__":

@@ -313,7 +313,11 @@ class TestDecomposeVars:
             in variables
 
     def test_flag_off_passes_legacy_vars_only(self, workdir, capsys):
-        assert self._next_action(workdir, False, capsys) == "ID=RHAISTRAT-9001\n"
+        # WAVE= is the receipt-scoping generation, present in every mode;
+        # flag-off means no repository vars beyond the legacy set.
+        variables = self._next_action(workdir, False, capsys)
+        assert variables in ("WAVE=1\nID=RHAISTRAT-9001\n",)
+        assert "REPOSITORY_MODE" not in variables
 
 
 class TestEpicFrontmatter:

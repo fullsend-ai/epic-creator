@@ -139,7 +139,7 @@ Immediately wait for completion. **Do not end your turn or emit any text after l
 python3 scripts/pipeline_state.py wait-for-wave
 ```
 
-The wave is complete only when every launched agent's **process has exited** — the pipeline's `SubagentStop` hook writes one receipt per exited agent, and `wait-for-wave` waits for those receipts, not for artifact markers. An exited agent cannot write any more, so the artifacts are final; and only the hook writes receipts, so you cannot forge a wave's completion.
+The wave is complete only when every launched agent's **process has exited** — the pipeline's `SubagentStop` hook writes one receipt per exited agent, and `wait-for-wave` waits for those receipts, not for artifact markers. An exited agent cannot write any more, so the artifacts are final; and only the hook writes receipts, so you cannot forge a wave's completion. One honest boundary: the receipts live in the workspace, so the mechanism is cooperative synchronization — a dispatcher that *deliberately* fabricates a receipt file is outside what the pipeline can prevent, exactly like the seal-less artifact tree it replaces; the protection is against doing the work inline and forging the marker, not against a hostile actor with write access.
 
 On exit 0 (wave complete): go to step 1.
 On exit 3 (still waiting): re-run `python3 scripts/pipeline_state.py wait-for-wave` as your next tool call — do not write any text between attempts, as a text-only turn would terminate the pipeline.
