@@ -192,6 +192,29 @@ class TestCrossCheck:
         assert f"UNLISTED {STRAT}-E003" in result.stdout
 
 
+    def test_fenced_table_in_epic_list_does_not_count(self, tmp_dir):
+        # A fenced example table inside the Epic List is not part of the plan.
+        body = ("## Epic List\n\n" + _table("E001")
+                + "\nExample of a row:\n\n```markdown\n" + _table("E002")
+                + "```\n\n## Dependency DAG\n\nE001\n")
+        _summary(body)
+        _epic("E001")
+        _epic("E002")
+        result = _run(STRAT)
+        assert result.returncode == 1
+        assert f"UNLISTED {STRAT}-E002" in result.stdout
+        assert "1 listed" in result.stdout
+
+    def test_fenced_table_does_not_make_epic_missing(self, tmp_dir):
+        body = ("## Epic List\n\n" + _table("E001")
+                + "\n~~~\n" + _table("E002") + "~~~\n")
+        _summary(body)
+        _epic("E001")
+        result = _run(STRAT)
+        assert result.returncode == 0, result.stdout
+        assert "MISSING" not in result.stdout
+
+
 class TestMissingPlan:
     def test_missing_summary_is_an_error(self, tmp_dir):
         _epic("E001")

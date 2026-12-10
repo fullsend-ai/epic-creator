@@ -106,15 +106,19 @@ def _is_separator(cells):
 def epic_list_section(body):
     """Lines of the Epic List section (under a heading containing "Epic
     List", up to the next heading of the same or a higher level), or None
-    when the body has no such heading."""
+    when the body has no such heading. Lines inside code fences, and the
+    fence markers themselves, come back blank so a fenced example table is
+    never read as part of the plan."""
     lines = body.splitlines()
     in_fence = False
     start = level = None
     for i, line in enumerate(lines):
         if _FENCE_RE.match(line):
             in_fence = not in_fence
+            lines[i] = ""
             continue
         if in_fence:
+            lines[i] = ""
             continue
         heading = _HEADING_RE.match(line)
         if not heading:
