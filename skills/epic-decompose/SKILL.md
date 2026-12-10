@@ -83,11 +83,15 @@ If no IDs and no JQL, stop with usage instructions.
 ### 3. Bootstrap
 
 ```bash
-bash scripts/fetch-architecture-context.sh
-python3 scripts/fetch_components.py
+bash scripts/bootstrap.sh
 ```
 
-Retry each once on failure. If retry fails, stop: "bootstrap failed."
+One entry point for every launcher: it loads the resolver sources when
+repository mode needs them, then fetches the architecture context and the
+component list, honoring `EPIC_SKIP_BOOTSTRAP` and
+`EPIC_SKIP_COMPONENT_FETCH` when a launcher already prepared either.
+
+Retry once on failure. If the retry fails, stop: "bootstrap failed."
 
 ### 4. Resume check + batch
 

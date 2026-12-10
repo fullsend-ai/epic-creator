@@ -461,6 +461,43 @@ class TestEnsureSources:
         repository_resolution.ensure_sources("resolver.yaml", "nowhere")
         assert calls == ["nowhere"]
 
+    @pytest.mark.parametrize("damaged", ["{truncated", "[]", "{}"])
+    def test_reloads_when_the_cached_manifest_is_damaged(
+            self, workdir, monkeypatch, damaged):
+        """A malformed or structurally invalid cache is a cache miss: rebuild
+        it instead of failing every bootstrap until someone deletes the file."""
+        config, out = self._loaded(workdir, "version: 1\n")
+        (workdir / "sources/manifest.json").write_text(damaged)
+        calls = []
+        monkeypatch.setattr(repository_resolution, "load_sources",
+                            lambda c, o: calls.append(c) or f"{o}/manifest.json")
+        assert repository_resolution.ensure_sources(config, out) == \
+            f"{out}/manifest.json"
+        assert calls == [config]
+
+    @pytest.mark.parametrize("sources", [
+        None,                      # key missing/null
+        "architecture",            # not a list
+        ["architecture"],          # entry not a dict
+        [{"id": "architecture"}],  # entry without a snapshot
+        [{"id": "architecture", "snapshot": None}],
+    ])
+    def test_reloads_when_a_current_digest_manifest_has_damaged_sources(
+            self, workdir, monkeypatch, sources):
+        """Valid JSON with the right digest but damaged `sources` must reload,
+        not raise KeyError/TypeError out of the validation."""
+        import hashlib
+        config, out = self._loaded(workdir, "version: 1\n")
+        (workdir / "sources/manifest.json").write_text(json.dumps({
+            "config_digest": hashlib.sha256(b"version: 1\n").hexdigest(),
+            "sources": sources}))
+        calls = []
+        monkeypatch.setattr(repository_resolution, "load_sources",
+                            lambda c, o: calls.append(c) or f"{o}/manifest.json")
+        assert repository_resolution.ensure_sources(config, out) == \
+            f"{out}/manifest.json"
+        assert calls == [config]
+
     def test_reloads_when_a_snapshot_dir_is_missing(self, workdir, monkeypatch):
         """A manifest whose recorded snapshot directories are gone (a partial
         clean, a broken copy) is not reusable — reload, don't crash."""
@@ -622,6 +659,8 @@ class TestHarnessWiring:
         (repo / "scripts").mkdir(parents=True)
         for name in ("fetch-architecture-context.sh", "fetch_components.py"):
             (repo / "scripts" / name).write_text("")
+        shutil.copy(os.path.join(self.ROOT, "scripts", "bootstrap.sh"),
+                    repo / "scripts" / "bootstrap.sh")
         log = workdir / "calls.log"
         (repo / "scripts" / "repository_resolution.py").write_text(
             "import os, sys\n"
@@ -639,16 +678,13 @@ class TestHarnessWiring:
         calls = log.read_text().split() if log.exists() else []
         return result.returncode, calls
 
-    def test_pre_script_loads_sources_only_when_on(self, workdir):
-        assert self._pre_script(workdir, "true") == (0, ["flag", "load"])
+    def test_pre_script_ensures_sources_only_when_on(self, workdir):
+        assert self._pre_script(workdir, "true") == (0, ["ensure-loaded"])
 
-    @pytest.mark.parametrize("flag", [None, ""])
-    def test_pre_script_untouched_when_unset(self, workdir, flag):
+    @pytest.mark.parametrize("flag", [None, "", "false"])
+    def test_pre_script_untouched_when_off(self, workdir, flag):
         assert self._pre_script(workdir, flag) == (0, [])
-
-    def test_pre_script_skips_loading_when_false(self, workdir):
-        assert self._pre_script(workdir, "false") == (0, ["flag"])
 
     def test_pre_script_stops_on_malformed_flag(self, workdir):
         code, calls = self._pre_script(workdir, "yes")
-        assert code != 0 and calls == ["flag"]
+        assert code != 0 and calls == []
