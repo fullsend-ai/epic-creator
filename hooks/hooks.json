@@ -10,6 +10,16 @@
           }
         ]
       }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/scripts/subagent_finished_hook.py"
+          }
+        ]
+      }
     ]
   }
 }

@@ -197,10 +197,11 @@ class TestLaunchSemantics:
                                                         capsys):
         """A relaunched wave's receipts land in a new generation."""
         sid = "RHAISTRAT-9001"
+        (workdir / "tmp/pipeline-all-ids.txt").write_text(sid + "\n")
         (workdir / "tmp/pipeline-active-ids.txt").write_text(sid + "\n")
         _state(workdir, "DECOMPOSE", wave_gen=3)
-        _receipt(workdir, "decompose", 3, sid)
-        cmd_next_action([])  # pending contract, no gen-4 receipt → launch
+        _receipt(workdir, "decompose", 2, sid)  # older wave's receipt
+        cmd_next_action([])  # pending contract, no gen-3 receipt → launch
         state = pipeline_state._load_state()
         assert state["wave_gen"] == 4
         assert not _finished("decompose", sid, 4)
@@ -209,26 +210,111 @@ class TestLaunchSemantics:
     def test_exited_without_completing_routes_to_retry(self, workdir,
                                                        capsys):
         """A receipt in the CURRENT gen whose contract is still pending
-        routes to BATCH_DONE's retry instead of relaunching forever."""
+        routes to the bounded retry instead of relaunching forever."""
         sid = "RHAISTRAT-9001"
+        (workdir / "tmp/pipeline-all-ids.txt").write_text(sid + "\n")
         (workdir / "tmp/pipeline-active-ids.txt").write_text(sid + "\n")
         _state(workdir, "DECOMPOSE", wave_gen=4)
         _receipt(workdir, "decompose", 4, sid)  # exited, no decomposition
         cmd_next_action([])
         captured = capsys.readouterr()
         assert "routed to the retry cycle" in captured.err
-        # Phase advanced past DECOMPOSE: the next wave is the review.
-        assert "REVIEW_DECOMP" in captured.out
+        assert "RHAISTRAT-9001" in (
+            workdir / "tmp/pipeline-retry-needed.txt").read_text()
+        # No wave relaunches anywhere: the loop runs the routed ID through
+        # to the retry collector in the same call.
+        assert "ERROR_COLLECT" in captured.out
+        assert "launch_wave" not in captured.out
 
-    def test_batch_start_clears_receipts(self, workdir):
+    def test_routed_flag_routes_without_receipt(self, workdir, capsys):
+        """A timed-out agent (no receipt) is not relaunched: wait-for-wave
+        flagged it, and the flag alone suppresses relaunch."""
+        sid = "RHAISTRAT-9001"
+        (workdir / "tmp/pipeline-all-ids.txt").write_text(sid + "\n")
+        (workdir / "tmp/pipeline-active-ids.txt").write_text(sid + "\n")
+        _state(workdir, "DECOMPOSE", wave_gen=1)
+        pipeline_state._route_ids([sid])
+        cmd_next_action([])
+        captured = capsys.readouterr()
+        assert "already routed" in captured.err
+        assert "ERROR_COLLECT" in captured.out  # decomp missing → error
+        assert "launch_wave" not in captured.out
+
+    def test_timeout_persists_outstanding(self, workdir, monkeypatch):
+        monkeypatch.setattr(pipeline_state, "WAVE_WAIT_WINDOW", 0.01)
+        monkeypatch.setattr(pipeline_state, "WAVE_POLL_INTERVAL", 0.01)
+        monkeypatch.setenv("EPIC_WAVE_TIMEOUT", "60")
+        sid = "RHAISTRAT-9001"
+        (workdir / "tmp/pipeline-wave-ids.txt").write_text(sid + "\n")
+        _state(workdir, "DECOMPOSE", wave_gen=1,
+               wave_started_at="2026-12-09T23:00:00Z")
+        with pytest.raises(SystemExit) as e:
+            cmd_wait_for_wave([])
+        assert e.value.code == 4
+        assert sid in (workdir / "tmp/pipeline-retry-needed.txt").read_text()
+
+    def test_batch_done_unions_routed_into_error_decision(self, workdir):
+        """A routed strategy with CLEAN artifacts is still retried: the
+        plain error rules alone would miss it."""
+        sid = "RHAISTRAT-9001"
+        (workdir / "tmp/pipeline-all-ids.txt").write_text(sid + "\n")
+        decomp = {"parent_strat": sid, "epic_count": 1,
+                  "critical_path_length": 1}
+        (workdir / f"artifacts/epic-tasks/{sid}-decomposition.md").write_text(
+            "---\n" + yaml.dump(decomp, default_flow_style=False) + "---\n")
+        review = {"strat_id": sid, "score": 14, "pass": True,
+                  "recommendation": "accept", "issues": []}
+        (workdir / f"artifacts/epic-reviews/{sid}-decomp-review.md").write_text(
+            "---\n" + yaml.dump(review, default_flow_style=False) + "---\n")
+        pipeline_state._route_ids([sid])
+        _state(workdir, "BATCH_DONE")  # batch=1/total=1, retry_cycle=0
+        next_phase, summary = advance(pipeline_state._load_state(),
+                                      dry_run=False)
+        assert next_phase == "ERROR_COLLECT"
+        assert "errors=1" in summary
+
+    def test_wait_for_wave_is_benign_in_non_agent_phase(self, workdir,
+                                                        capsys):
+        """A stale wave file at a script/noop phase collects cleanly —
+        recovery must not abort over it."""
+        (workdir / "tmp/pipeline-wave-ids.txt").write_text("RHAISTRAT-1\n")
+        _state(workdir, "REPORT")
+        cmd_wait_for_wave([])  # returns 0, no SystemExit
+        assert "already collected" in capsys.readouterr().err
+
+    def test_error_collect_unions_routed_ids(self, workdir):
+        """The retry batch file carries routed IDs even when their own
+        artifacts look clean."""
+        sid = "RHAISTRAT-9001"
+        (workdir / "tmp/pipeline-all-ids.txt").write_text(sid + "\n")
+        (workdir / f"artifacts/epic-tasks/{sid}-decomposition.md").write_text(
+            "---\nparent_strat: {0}\nepic_count: 1\ncritical_path_length: 1\n---\n".format(sid))
+        review = {"strat_id": sid, "score": 14, "pass": True,
+                  "recommendation": "accept", "issues": []}
+        (workdir / f"artifacts/epic-reviews/{sid}-decomp-review.md").write_text(
+            "---\n" + yaml.dump(review, default_flow_style=False) + "---\n")
+        pipeline_state._route_ids([sid])
+        state = _state(workdir, "ERROR_COLLECT")
+        r = subprocess.run(
+            [sys.executable, os.path.join(
+                os.path.dirname(__file__), "..", "scripts",
+                "error_collect.py")],
+            cwd=os.getcwd(), capture_output=True, text=True)
+        assert "ERRORS=1" in r.stdout, r.stdout + r.stderr
+        assert (workdir / "tmp/pipeline-retry-ids.txt").read_text().strip() == sid
+        assert pipeline_state._load_state()["retry_cycle"] == 1
+
+    def test_batch_start_clears_receipts_and_routes(self, workdir):
         (workdir / "tmp/pipeline-batch-1-ids.txt").write_text(
             "RHAISTRAT-9001\n")
         _state(workdir, "BATCH_START")
         _receipt(workdir, "decompose", 4, "RHAISTRAT-9001")
+        pipeline_state._route_ids(["RHAISTRAT-9001"])
         next_phase, _ = advance(
             {**pipeline_state._load_state(), "batch": 0}, dry_run=False)
         assert next_phase == "FETCH"
         assert not os.path.exists(FINISHED_DIR)
+        assert not os.path.exists("tmp/pipeline-retry-needed.txt")
 
 
 class TestPhaseSkipGuards:

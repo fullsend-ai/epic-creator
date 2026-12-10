@@ -31,6 +31,16 @@ def main():
             if data and data.get("error"):
                 error_ids.append(strat_id)
 
+    # Include strategies routed by the relaunch guard (exited without
+    # completing / timed out). They are invisible to the plain rules
+    # above — a missing review or an incomplete summary is not an error
+    # to them — so without this union the retry batch would drop them.
+    if os.path.exists("tmp/pipeline-retry-needed.txt"):
+        with open("tmp/pipeline-retry-needed.txt") as f:
+            routed = {line.strip() for line in f if line.strip()}
+        error_ids = list(dict.fromkeys(
+            error_ids + [i for i in routed if i in all_ids]))
+
     if error_ids:
         os.makedirs("tmp", exist_ok=True)
         with open("tmp/pipeline-retry-ids.txt", "w") as f:

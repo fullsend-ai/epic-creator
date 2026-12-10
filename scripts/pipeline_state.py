@@ -44,6 +44,14 @@ DISPATCH_MARKER = "tmp/.dispatch-marker"
 # — timed out, relaunched, or resumed after a compaction — can never
 # release the current wave, and the dispatcher cannot forge one.
 FINISHED_DIR = "tmp/pipeline-finished"
+# Strategies whose wave agent exited (receipt, empty artifacts) or timed
+# out (no receipt) without completing, and which must therefore retry at
+# the batch level. BATCH_DONE and error_collect.py union this file into
+# their error IDs: without it, "routed to the retry cycle" would be a
+# promise the retry machinery cannot see, because the normal error rules
+# only catch a missing decomposition or a review with an error field
+# (#130 review).
+RETRY_NEEDED_FILE = "tmp/pipeline-retry-needed.txt"
 DEFAULT_WAVE_TIMEOUT = 3600  # seconds; EPIC_WAVE_TIMEOUT overrides
 WAVE_WAIT_WINDOW = 90  # seconds polled per wait-for-wave invocation
 WAVE_POLL_INTERVAL = 5  # seconds between receipt checks
@@ -209,9 +217,11 @@ def _finished(poll_phase, strat_id, gen):
 
 
 def _clear_finished():
-    """Drop all exit receipts; they are only meaningful within one batch."""
+    """Drop exit receipts and retry routes; both are batch-scoped."""
     if os.path.isdir(FINISHED_DIR):
         shutil.rmtree(FINISHED_DIR, ignore_errors=True)
+    if os.path.exists(RETRY_NEEDED_FILE):
+        os.remove(RETRY_NEEDED_FILE)
 
 
 def _wave_timeout():
@@ -220,6 +230,22 @@ def _wave_timeout():
                                   str(DEFAULT_WAVE_TIMEOUT)))
     except ValueError:
         return DEFAULT_WAVE_TIMEOUT
+
+
+def _route_ids(ids):
+    """Flag strategies for the batch-level retry cycle (unique, in place)."""
+    existing = set(_routed_ids())
+    fresh = [i for i in ids if i not in existing]
+    if not fresh:
+        return
+    os.makedirs(os.path.dirname(RETRY_NEEDED_FILE) or "tmp", exist_ok=True)
+    with open(RETRY_NEEDED_FILE, "a") as f:
+        for i in fresh:
+            f.write(i + "\n")
+
+
+def _routed_ids():
+    return _read_ids(RETRY_NEEDED_FILE)
 
 
 def _write_ids(path, ids):
@@ -565,7 +591,9 @@ def advance(state, dry_run=False):
             return ("BATCH_START",
                     f"{summary}\nBATCH_DONE → BATCH_START")
         if retry < 1:
-            # Check for errors
+            # Check for errors, plus anything routed by the relaunch guard
+            # (exited without completing / timed out): a missing review or
+            # an incomplete summary is invisible to the plain rules below.
             all_ids = _read_ids("tmp/pipeline-all-ids.txt")
             error_ids = []
             for strat_id in all_ids:
@@ -581,6 +609,9 @@ def advance(state, dry_run=False):
                 decomp_path = f"artifacts/epic-tasks/{strat_id}-decomposition.md"
                 if not os.path.exists(decomp_path):
                     error_ids.append(strat_id)
+            routed = _routed_ids()
+            error_ids = list(dict.fromkeys(
+                error_ids + [i for i in routed if i in all_ids]))
             error_ids = list(dict.fromkeys(error_ids))
             if error_ids:
                 return ("ERROR_COLLECT",
@@ -840,22 +871,32 @@ def cmd_next_action(args):
 
             remaining = []
             gen = _wave_gen(state)
+            routed_flags = set(_routed_ids())
             for strat_id in all_ids:
                 pending = [p for p in phases_to_check
                            if check_id(p, strat_id) == "pending"]
                 if not pending:
                     continue
-                exited = [p for p in phases_to_check
-                          if check_id(p, strat_id) == "pending"
-                          and _finished(p, strat_id, gen)]
+                # Routed strategies never relaunch in this batch: their
+                # agent exited without completing (receipt) or timed out
+                # (flagged by wait-for-wave), so a relaunch would loop
+                # the same failure with a fresh deadline forever. BATCH_DONE
+                # unions the route file into its error IDs and the bounded
+                # ERROR_COLLECT cycle retries them.
+                if strat_id in routed_flags:
+                    print(f"  {strat_id}: already routed to the retry cycle"
+                          f" ({', '.join(pending)} still pending) — not"
+                          " relaunched in this batch", file=sys.stderr)
+                    continue
+                exited = [p for p in pending
+                          if _finished(p, strat_id, gen)]
                 # A subagent whose process exited (receipt) will never
-                # write more. Relaunching it in this phase would loop a
-                # broken agent forever; instead let the phase advance and
-                # BATCH_DONE route it through the retry cycle. Receipts
-                # are generation-scoped, so this only fires for agents
-                # launched by THIS wave — re-review/re-revise relaunches
-                # for the same ID are unaffected.
+                # write more. Flag it for the batch retry instead of
+                # relaunching it here; receipts are generation-scoped,
+                # so re-review/re-revise relaunches for the same ID are
+                # unaffected.
                 if exited and len(exited) == len(pending):
+                    _route_ids([strat_id])
                     print(f"  {strat_id}: agent exited without completing"
                           f" ({', '.join(exited)}) — routed to the retry"
                           " cycle at BATCH_DONE", file=sys.stderr)
@@ -960,6 +1001,15 @@ def cmd_wait_for_wave(args):
     phase = state["phase"]
     config = PHASE_CONFIG.get(phase, {"type": "noop"})
 
+    # A wave file persists after collection (nothing deletes it), so the
+    # recovery step "wait before next-action" may land here in a
+    # script/noop phase. That means the wave was already collected —
+    # benign, not an error, or recovery would abort over stale state.
+    if config.get("type") != "agent":
+        print(f"wait-for-wave: no active wave in phase {phase}"
+              " (already collected) — continuing", file=sys.stderr)
+        return
+
     poll_phase = config.get("poll_phase")
     if not poll_phase:
         print(f"wait-for-wave: phase {phase} has no poll_phase",
@@ -1010,6 +1060,11 @@ def cmd_wait_for_wave(args):
                   f" {len(wave_ids)} agent(s) exited", file=sys.stderr)
             return
         if started and elapsed > _wave_timeout():
+            # Persist the outstanding IDs: with no receipt the relaunch
+            # guard in next-action has nothing to see, and the same wave
+            # would relaunch with a fresh deadline forever. The flag
+            # routes them to the bounded batch retry instead.
+            _route_ids(outstanding)
             print(f"wait-for-wave: wave timed out after {int(elapsed)}s"
                   f" (limit {_wave_timeout()}s). Outstanding:"
                   f" {', '.join(outstanding)}", file=sys.stderr)
