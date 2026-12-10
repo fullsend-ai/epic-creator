@@ -151,7 +151,8 @@ mode):
    (`compute_ai_scores.py`, `compute_dag_metrics.py`) → REVIEW_DECOMP → REVISE_DECOMP (skipped for IDs
    whose first review is a clean pass) → RE_REVIEW/RE_REVISE loop (cap 2 cycles) → BATCH_DONE →
    ERROR_COLLECT (one retry batch) → REPORT → DONE. After every wave the next Bash call
-   **must** be `pipeline_state.py wait-for-wave` (exit 3 → re-run).
+   **must** be `pipeline_state.py wait-for-wave` (exit 3 → re-run; exit 4 = wave timeout → `TaskStop`
+   the wave's agents, then `next-action` routes the incomplete strategies to the retry cycle).
 6. REPORT: `generate_run_report.py`; teardown: `batch_summary.py --counts-only` prints
    `decomposed=N reviewed=N passed=N failed=N errors=N total_epics=N`.
 

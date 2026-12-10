@@ -909,8 +909,7 @@ def cmd_next_action(args):
                           " exited). Run: python3 scripts/pipeline_state.py"
                           " wait-for-wave", file=sys.stderr)
                     sys.exit(1)
-                state["wave_collected"] = True
-                _save_state(state)
+                _mark_wave_collected(state)
             for strat_id in all_ids:
                 pending = [p for p in phases_to_check
                            if check_id(p, strat_id) == "pending"]
@@ -1161,6 +1160,17 @@ def cmd_advance(args):
                   f" not current phase {phase}", file=sys.stderr)
             sys.exit(1)
     if phase_type == "agent" and not dry_run:
+        # Same outstanding-wave gate as next-action (#85): artifact state
+        # alone must not move the pipeline past a wave whose agents have
+        # not all exited. wait-for-wave collects the wave (exit 0 or the
+        # exit-4 timeout), after which advance proceeds.
+        if (state.get("wave_collected") is False
+                and state.get("wave_phase") == phase):
+            print(f"advance: wave in phase {phase} is still outstanding"
+                  " (not collected). Run: python3"
+                  " scripts/pipeline_state.py wait-for-wave",
+                  file=sys.stderr)
+            sys.exit(1)
         if not _check_agent_phase_complete(config):
             print(f"advance: agent phase {phase} has pending agents."
                   f" Run: python3 scripts/pipeline_state.py"

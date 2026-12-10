@@ -310,6 +310,30 @@ class TestLaunchSemantics:
         assert e.value.code == 1
         assert pipeline_state._load_state()["phase"] == "DECOMPOSE"
 
+    def test_advance_refuses_while_wave_outstanding(
+            self, workdir, capsys, monkeypatch):
+        """The public advance command applies the same gate: completed
+        artifacts must not move the pipeline past a wave whose agents have
+        not exited; once the wave is collected it proceeds."""
+        import check_decompose_progress
+        sid = "RHAISTRAT-9001"
+        (workdir / "tmp/pipeline-all-ids.txt").write_text(sid + "\n")
+        (workdir / "tmp/pipeline-active-ids.txt").write_text(sid + "\n")
+        _state(workdir, "DECOMPOSE", wave_gen=0)
+        cmd_next_action([])  # launch gen 1
+        monkeypatch.setattr(check_decompose_progress, "check_id",
+                            lambda phase, s: "completed")
+        capsys.readouterr()
+        with pytest.raises(SystemExit) as e:
+            pipeline_state.cmd_advance([])
+        assert e.value.code == 1
+        assert "wait-for-wave" in capsys.readouterr().err
+        assert pipeline_state._load_state()["phase"] == "DECOMPOSE"
+        _receipt(workdir, "decompose", 1, sid)
+        cmd_wait_for_wave([])
+        pipeline_state.cmd_advance([])
+        assert pipeline_state._load_state()["phase"] != "DECOMPOSE"
+
     def test_next_action_proceeds_once_wave_exited(
             self, workdir, capsys, monkeypatch):
         """Receipts present (dispatcher skipped the wait but the agents
