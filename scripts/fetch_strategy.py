@@ -207,6 +207,21 @@ def content_fingerprint(fields, body, components, workload):
     return hashlib.sha256(canon.encode()).hexdigest()
 
 
+def _child_identity(workload):
+    """The own-children gate for block/skip checks (qodo #14).
+
+    rfe-creator's pattern: block only on children this station created —
+    named by our created label in the submission project, any Jira type.
+    Legacy (no workload) keeps main's type rule instead."""
+    if not workload:
+        return None
+    sub = workload.get("submission") or {}
+    labels = sub.get("labels") or {}
+    return {"project": sub.get("project", "RHAI"),
+            "created_label": labels.get(
+                "created", "epic-creator-auto-created")}
+
+
 def resolve_source_body(issue_data, workload, server=None, user=None,
                         token=None):
     """The strategy body per the workload's `content` mode (ADR 0166).
@@ -554,7 +569,9 @@ def cmd_fetch(args):
                     f"mode is attachment for workload {workload.get('id')}")
         if opts.skip_if_has_epics or enforce_child_epics:
             try:
-                has_epics = _has_existing_epics(issue, server, user, token)
+                has_epics = _has_existing_epics(issue, server, user,
+                                                token,
+                                                identity=_child_identity(workload))
             except (JiraReadError, ValueError, OSError, http.client.HTTPException) as e:
                 print(f"WARNING: Skipped {key}: could not check existing epics: "
                       f"{safe_error_message(e)}", file=sys.stderr)
@@ -646,7 +663,8 @@ def cmd_fetch_one(args):
             _refuse(f"{opts.key}: already processed ({plabel}); pass "
                     "--reprocess to fetch it again")
         if src.get("skip_policy") == "child-epics":
-            if _has_existing_epics(issue, server, user, token):
+            if _has_existing_epics(issue, server, user,
+                                   identity=_child_identity(workload)):
                 _refuse(f"{opts.key}: already has linked epics "
                         "(skip_policy: child-epics); pass --reprocess to "
                         "fetch it anyway")

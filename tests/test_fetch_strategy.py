@@ -274,7 +274,7 @@ class TestSkipIfHasEpicsFlag:
         monkeypatch.chdir(tmp_path)
         issues = self._make_issues(3)
 
-        def mock_has_epics(issue, s, u, t):
+        def mock_has_epics(issue, s, u, t, identity=None):
             return issue["key"] == "RHAISTRAT-2"
 
         ids_file = str(tmp_path / "ids.txt")
