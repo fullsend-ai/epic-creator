@@ -1375,3 +1375,117 @@ class TestLiveSourceRecheck:
                    return_value=False):
             assert _recheck_live_source(
                 "s", "u", "t", "RHAISTRAT-9999", self.WL) is None
+
+
+class TestIntentJournal:
+    """ADR 0166/0165: a pipeline-local, atomically persisted, locally
+    locked intent journal — intent saved BEFORE creation, ambiguous
+    outcomes reconciled before any retry (audit C41/C42)."""
+
+    def _plan(self, epic_count=1):
+        _setup_strategy(epic_count=epic_count)
+        epics = _scan_epics("artifacts", "RHAISTRAT-9999")
+        return _build_plan(epics, set())
+
+    def test_intent_persisted_before_create_and_receipt_after(self, tmp_dir):
+        plan = self._plan()
+        order = []
+        import submit as S
+        orig_append = S._journal_append
+        with patch("submit.create_issue", return_value="RHAI-501"), \
+             patch("submit.markdown_to_adf", return_value={}):
+            def spy_append(strat_id, record, *a, **k):
+                order.append(record["stage"])
+                orig_append(strat_id, record, *a, **k)
+                if record["stage"] == "intent":
+                    # at intent time, mock create succeeds and journal
+                    # can prove the entry exists BEFORE the create
+                    assert os.path.exists(
+                        "artifacts/submission-journal/RHAISTRAT-9999.jsonl")
+            with patch("submit._journal_append", side_effect=spy_append):
+                _create_epics("s", "u", "t", plan, "RHAISTRAT-9999")
+        assert order == ["intent", "receipt"]
+
+    def test_ambiguous_intent_adopts_existing_jira_issue(self, tmp_dir):
+        """Crash between intent and create: the rerun searches, finds
+        the made-it issue, adopts it — no second create, no orphan."""
+        plan = self._plan()
+        import submit as S
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "intent", "strat_id": "RHAISTRAT-9999",
+            "epic_id": "RHAISTRAT-9999-E001", "title": plan[0]["title"],
+            "project": S.TARGET_PROJECT, "issue_type": S.TARGET_ISSUE_TYPE,
+            "parent": "RHAISTRAT-9999", "ts": "2026-12-11T00:00:00Z"})
+        with patch("submit.create_issue") as create, \
+             patch("submit.markdown_to_adf", return_value={}):
+            with patch("submit.api_call_with_retry", return_value={
+                    "issues": [{"key": "RHAI-42",
+                                "fields": {"summary": "found"}}],
+                    "isLast": True}):
+                id_map, errors = _create_epics("s", "u", "t", plan,
+                                               "RHAISTRAT-9999")
+        create.assert_not_called()
+        assert errors == 0
+        assert id_map["RHAISTRAT-9999-E001"] == "RHAI-42"
+        data, _ = read_frontmatter(
+            "artifacts/epic-tasks/RHAISTRAT-9999-E001.md")
+        assert data["jira_key"] == "RHAI-42"
+
+    def test_ambiguous_intent_supersedes_then_creates(self, tmp_dir):
+        """The search proves nothing matching is visible: the intent is
+        superseded and the create proceeds (non-blind, as ever)."""
+        plan = self._plan()
+        import submit as S
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "intent", "strat_id": "RHAISTRAT-9999",
+            "epic_id": "RHAISTRAT-9999-E001", "title": plan[0]["title"],
+            "project": S.TARGET_PROJECT, "issue_type": S.TARGET_ISSUE_TYPE,
+            "parent": "RHAISTRAT-9999", "ts": "2026-12-11T00:00:00Z"})
+        with patch("submit.api_call_with_retry", return_value={
+                "issues": [{"key": "RHAISTRAT-9999"}],  # only the parent
+                "isLast": True}), \
+             patch("submit.create_issue", return_value="RHAI-501") as c, \
+             patch("submit.markdown_to_adf", return_value={}):
+            id_map, errors = _create_epics("s", "u", "t", plan,
+                                           "RHAISTRAT-9999")
+        c.assert_called_once()
+        assert id_map["RHAISTRAT-9999-E001"] == "RHAI-501"
+        records = S._journal_read("RHAISTRAT-9999")
+        stages = [r["stage"] for r in records]
+        assert "supersede" in stages
+        assert stages[-1] == "receipt"
+
+    def test_receipted_intent_never_reconciles(self, tmp_dir):
+        """A confirmed receipt is not ambiguity: no search, no adopt."""
+        plan = self._plan()
+        import submit as S
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "intent", "epic_id": "RHAISTRAT-9999-E001",
+            "title": plan[0]["title"], "project": S.TARGET_PROJECT,
+            "ts": "t"})
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "receipt", "epic_id": "RHAISTRAT-9999-E001",
+            "jira_key": "RHAI-501", "ts": "t2"})
+        with patch("submit.api_call_with_retry") as api, \
+             patch("submit.create_issue", return_value="RHAI-502"), \
+             patch("submit.markdown_to_adf", return_value={}):
+            _create_epics("s", "u", "t", plan, "RHAISTRAT-9999")
+        # api_call_with_retry is only used by reconcile: not called
+        api.assert_not_called()
+
+    def test_failed_reconcile_fails_closed_no_blind_create(self, tmp_dir):
+        """Reconcile cannot search: fail closed, never create blind."""
+        plan = self._plan()
+        import submit as S
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "intent", "epic_id": "RHAISTRAT-9999-E001",
+            "title": plan[0]["title"], "project": S.TARGET_PROJECT,
+            "ts": "t"})
+        with patch("submit.api_call_with_retry",
+                   side_effect=RuntimeError("net down")), \
+             patch("submit.create_issue") as create, \
+             patch("submit.markdown_to_adf", return_value={}):
+            id_map, errors = _create_epics("s", "u", "t", plan,
+                                           "RHAISTRAT-9999")
+        create.assert_not_called()
+        assert errors == 1
