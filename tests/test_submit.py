@@ -1184,29 +1184,16 @@ class TestWorkloadSubmissionResolution:
             _label_strategy("s", "u", "t", "RHAISTRAT-9999")
         assert add.call_args.args[4] == ["epic-creator-auto-decomposed"]
 
-    def test_label_refreshes_freshness_anchor(self, tmp_dir):
-        """Round-8 review finding: adding the processed label bumps the
-        issue `updated` value the submission recheck compares against, so
-        a resumed partial submission was refused as a changed source.
-        After labeling, the live value re-anchors source_updated."""
+    def test_label_only_no_post_label_jira_reads(self, tmp_dir):
+        """Fingerprint model (qodo #13): freshness excludes this
+        station's own labels, so labeling needs no post-write re-read
+        and no re-anchoring — one Jira write, nothing else."""
         with patch("submit._current_workload", return_value=self.WL), \
              patch("submit.add_labels"), \
-             patch("submit.get_issue",
-                   return_value={"fields": {"updated": "T2"}}) as gi, \
-             patch("submit._refresh_source_updated") as refresh:
+             patch("submit.get_issue") as gi:
             assert _label_strategy("s", "u", "t", "RHAISTRAT-9999",
                                    "artifacts") is True
-        assert refresh.call_args.args == ("artifacts", "RHAISTRAT-9999", "T2")
-        assert gi.call_args.kwargs == {"fields": ["updated"]}
-
-    def test_anchor_refresh_failure_still_labels(self, tmp_dir):
-        """The label write succeeded; an unreadable live issue must not
-        turn it into a failure — warn and stay resumable-until-refetched."""
-        with patch("submit._current_workload", return_value=self.WL), \
-             patch("submit.add_labels"), \
-             patch("submit.get_issue",
-                   side_effect=RuntimeError("read failed")):
-            assert _label_strategy("s", "u", "t", "RHAISTRAT-9999") is True
+        gi.assert_not_called()
 
     def test_components_path_resolves_from_descriptor(self, tmp_dir):
         with open("wl-components.txt", "w") as f:
@@ -1302,48 +1289,86 @@ class TestSourceWorkloadIdentity:
 
 
 class TestLiveSourceRecheck:
-    """ADR 0166: submission rechecks live source approval and freshness."""
+    """ADR 0166: submission rechecks live source approval and content
+    freshness by fingerint (strat-creator S1 pattern): recompute the
+    digest of what fetch consumed — station-written labels excluded —
+    and compare with the recorded one."""
 
     WL = {"id": "rhai-initiative",
-          "source": {"ready_labels": ["strat-creator-human-sign-off"]}}
+          "source": {"ready_labels": ["strat-creator-human-sign-off"],
+                     "content": "description",
+                     "processed_label": "epic-creator-auto-decomposed"}}
 
-    def _strat(self, tmp_dir, updated="2026-12-01T00:00:00.000+0000"):
+    def _issue(self, description="The description text", labels=None):
+        return {"key": "RHAISTRAT-9999", "fields": {
+            "summary": "S", "description": description,
+            "priority": {"name": "Major"}, "status": {"name": "Open"},
+            "labels": labels if labels is not None else
+            ["strat-creator-human-sign-off"],
+            "issuelinks": [], "attachment": [],
+        }}
+
+    def _strat(self, tmp_dir, fingerprint):
         os.makedirs("artifacts/strat-tasks", exist_ok=True)
         fm = {"strat_id": "RHAISTRAT-9999", "title": "T",
-              "workload_id": "rhai-initiative", "source_updated": updated}
+              "workload_id": "rhai-initiative",
+              "source_fingerprint": fingerprint}
         with open("artifacts/strat-tasks/RHAISTRAT-9999.md", "w") as f:
             f.write("---\n" + yaml.dump(fm) + "---\nbody\n")
 
     def _run(self, tmp_dir, live, capsys):
+        from fetch_strategy import content_fingerprint
         _setup_strategy()
-        self._strat(tmp_dir)
+        self._strat(tmp_dir, content_fingerprint(
+            live["fields"], "The description text", None, self.WL))
         wl = dict(self.WL, _scoring={"pass_score": 10})
         with patch("submit._current_workload", return_value=wl), \
              patch("submit.require_env", return_value=("s", "u", "t")), \
              patch("submit.get_issue", return_value=live), \
+             patch("repository_resolution.repository_mode",
+                   return_value=False), \
              patch("sys.argv", ["submit.py", "RHAISTRAT-9999"]):
             from submit import main
             main()
         return capsys.readouterr().out
 
     def test_removed_approval_label_skips(self, tmp_dir, capsys):
-        live = {"fields": {"labels": ["something-else"],
-                           "updated": "2026-12-01T00:00:00.000+0000"}}
-        out = self._run(tmp_dir, live, capsys)
+        out = self._run(tmp_dir, self._issue(
+            labels=["something-else"]), capsys)
         assert "no longer carries approval labels" in out
 
     def test_changed_source_skips(self, tmp_dir, capsys):
-        live = {"fields": {"labels": ["strat-creator-human-sign-off"],
-                           "updated": "2026-12-07T00:00:00.000+0000"}}
-        out = self._run(tmp_dir, live, capsys)
+        out = self._run(tmp_dir, self._issue(
+            description="Edited after fetch"), capsys)
         assert "changed since fetch" in out
 
-    def test_unchanged_source_proceeds(self, tmp_dir):
-        live = {"fields": {"labels": ["strat-creator-human-sign-off"],
-                           "updated": "2026-12-01T00:00:00.000+0000"}}
-        _setup_strategy()
-        self._strat(tmp_dir)
+    def test_own_processed_label_does_not_trip_freshness(self, tmp_dir):
+        """The qodo #13 core: our own label write is excluded from the
+        digest — a strategy that gained the processed label since fetch
+        is still fresh."""
+        from fetch_strategy import content_fingerprint
+        live = self._issue(labels=[
+            "strat-creator-human-sign-off",
+            "epic-creator-auto-decomposed"])
+        fetch_fp = content_fingerprint(
+            self._issue()["fields"], "The description text", None,
+            self.WL)
+        self._strat(tmp_dir, fetch_fp)
         from submit import _recheck_live_source
-        with patch("submit.get_issue", return_value=live):
+        with patch("submit.get_issue", return_value=live), \
+             patch("repository_resolution.repository_mode",
+                   return_value=False):
+            assert _recheck_live_source(
+                "s", "u", "t", "RHAISTRAT-9999", self.WL) is None
+
+    def test_unchanged_source_proceeds(self, tmp_dir):
+        from fetch_strategy import content_fingerprint
+        live = self._issue()
+        self._strat(tmp_dir, content_fingerprint(
+            live["fields"], "The description text", None, self.WL))
+        from submit import _recheck_live_source
+        with patch("submit.get_issue", return_value=live), \
+             patch("repository_resolution.repository_mode",
+                   return_value=False):
             assert _recheck_live_source(
                 "s", "u", "t", "RHAISTRAT-9999", self.WL) is None

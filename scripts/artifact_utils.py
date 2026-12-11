@@ -78,10 +78,10 @@ SCHEMAS = {
             "required": False,
             "default": "",
         },
-        "source_updated": {
+        "source_fingerprint": {
             "type": "string",
             "required": False,
-            "default": "",
+            "pattern": "^[0-9a-f]{64}$",
         },
     },
     "epic-task": {

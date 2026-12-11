@@ -380,36 +380,19 @@ def _verify_resolutions(dry_run):
     return f"verified={len(ids) - len(invalid)} invalid={len(invalid)}"
 
 
-def _source_digest(path):
-    """Content digest of a fetched strategy file for source binding.
+def _sha256_file(path):
+    """Plain digest of a bound source file.
 
-    `source_updated` is fetch-time bookkeeping the pipeline itself
-    rewrites in place (the post-label freshness re-anchor in submit's
-    _label_strategy). It is not source content, so the ONE anchor line
-    in the frontmatter is excluded from the hash — re-anchoring our own
-    timestamp must not trip the binding that guards the content the
-    plan depends on. The exclusion is scoped to the frontmatter block:
-    a body line that happens to start with `source_updated:` is content
-    and stays in the hash. Everything else, including the frontmatter
-    the fetch verified, stays in the hash. (The anchor's own integrity
-    is the freshness recheck's job: submit re-reads the live issue and
-    compares; with write access to artifacts an attacker can already
-    change what the plan sees, which is the binding digest's accepted
-    residual risk, not a new hole here.)
-    """
-    with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
-        text = f.read()
-    m = re.match(r"\A---[ \t]*\n(.*?\n)---[ \t]*\n", text, re.DOTALL)
-    if not m:
-        # No frontmatter at all: the whole file is (bad) content.
-        return hashlib.sha256(
-            text.encode("utf-8", "surrogateescape")).hexdigest()
-    head_stripped = re.sub(r"(?m)^source_updated:.*\n?", "", m.group(1))
-    # Delimiters and body are spliced back byte-exact; only anchor lines
-    # inside the frontmatter block are gone.
-    stripped = (text[:m.start(1)] + head_stripped + text[m.end(1):])
-    return hashlib.sha256(
-        stripped.encode("utf-8", "surrogateescape")).hexdigest()
+    The fingerprint freshness model keeps the strategy file read-only
+    after fetch (the old post-label re-anchor that rewrote it — and its
+    digest-exclusion chain across review rounds 9-11 — is gone), so the
+    binding digest is the whole file, no exclusions: any byte that
+    changes after the FETCH boundary refuses resume."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def check_binding(state, dry_run=False, artifacts_dir="artifacts"):
@@ -447,7 +430,7 @@ def check_binding(state, dry_run=False, artifacts_dir="artifacts"):
     recorded = state.get("source_digests") or {}
     for sid, dg in recorded.items():
         src = f"{artifacts_dir}/strat-tasks/{sid}.md"
-        if not os.path.exists(src) or _source_digest(src) != dg:
+        if not os.path.exists(src) or _sha256_file(src) != dg:
             print(f"binding check: bound source {sid} changed or missing",
                   file=sys.stderr)
             return False
@@ -552,7 +535,7 @@ def _record_source_digests(state, artifacts_dir="artifacts"):
             continue
         src = os.path.join(artifacts_dir, "strat-tasks", f"{sid}.md")
         if os.path.exists(src):
-            digests[sid] = _source_digest(src)
+            digests[sid] = _sha256_file(src)
 
 
 def _purge_foreign_sources(state, artifacts_dir="artifacts"):
