@@ -6,7 +6,7 @@ Phase tracking, config, and transition logic for epic-decompose.
 Usage:
     python3 scripts/pipeline_state.py init [--batch-size N] [--headless]
     python3 scripts/pipeline_state.py get-phase
-    python3 scripts/pipeline_state.py set-phase <PHASE>
+    python3 scripts/pipeline_state.py set-phase BATCH_START | REPORT
     python3 scripts/pipeline_state.py get-phase-config
     python3 scripts/pipeline_state.py run-phase
     python3 scripts/pipeline_state.py advance [--dry-run]

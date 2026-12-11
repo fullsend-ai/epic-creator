@@ -147,6 +147,12 @@ def _count_epic_files(root, strat_id):
     not followed; a directory that cannot be enumerated fails publication
     (fail-closed) rather than bypassing the check.
     """
+    # The same name rule as scripts/compute_dag_metrics.py find_epics: the
+    # two must accept identical files, because the gate compares the tree
+    # against the count that writer produced. tests/test_run_report.py
+    # (test_epic_name_pattern_parity) keeps them in sync across CI. The
+    # rule is duplicated here on purpose — the checkout is agent-writable
+    # (see this file's docstring) — so never import one from the other.
     pattern = re.compile(
         rf"^{re.escape(strat_id)}-(BRANCH-[A-Z]-)?E\d{{3}}\.md$")
     epic_dir = os.path.join(root, "artifacts", "epic-tasks")

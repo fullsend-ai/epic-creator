@@ -849,6 +849,45 @@ class TestLateWriterAfterDone:
         assert result.returncode != 0
 
 
+def test_epic_name_pattern_parity(tmp_path, monkeypatch):
+    """The host gate's epic-name rule and compute_dag_metrics.find_epics
+    decide the same count — the claim and the tree — on opposite sides of
+    the trust boundary, where importing one from the other is not allowed
+    (see publish-run-report.py's docstring). They are duplicated on
+    purpose; THIS test is the sync hook: if either rule changes, this goes
+    red before the two sides can disagree in production. Corpus from the
+    #110/#118 era: same-key-extension cousins, sidecars, the summary
+    itself, noncanonical digits and branch letters. check_epic_list
+    deliberately matches more loosely (it flags candidates) and
+    repository_resolution's cleanup globs deliberately include sidecar
+    cousins; both are out of parity scope by design."""
+    import compute_dag_metrics
+    monkeypatch.chdir(tmp_path)
+    sid = "RHAISTRAT-9002"
+    corpus = [
+        (f"{sid}-E001.md", True),
+        (f"{sid}-E100.md", True),
+        (f"{sid}-BRANCH-A-E001.md", True),
+        (f"{sid}-E001-ai-signals.md", False),      # sidecar
+        (f"{sid}-decomposition.md", False),          # the summary itself
+        (f"{sid}-E12.md", False),                    # not 3 digits
+        (f"{sid}-E1234.md", False),                  # more than 3 digits
+        (f"{sid}-BRANCH-AB-E001.md", False),         # one branch letter only
+        (f"{sid}-E001.ai-signals.md", False),        # suffix tricks
+        (f"RHAISTRAT-90021-E001.md", False),         # key extension cousin
+        ("RHAISTRAT-9002E001.md", False),            # missing separator
+    ]
+    for name, should_count in corpus:
+        epic_dir = tmp_path / "artifacts" / "epic-tasks"
+        epic_dir.mkdir(parents=True, exist_ok=True)
+        (epic_dir / name).write_text("body\n")
+        assert len(compute_dag_metrics.find_epics(sid)) == (
+            1 if should_count else 0), name
+        assert publisher._count_epic_files(str(tmp_path), sid) == (
+            1 if should_count else 0), name
+        (epic_dir / name).unlink()
+
+
 def test_count_epic_files_fails_closed(tmp_path):
     """A directory that cannot be enumerated is a refusal, not a bypass."""
     with pytest.raises(publisher.ReportError) as e:
