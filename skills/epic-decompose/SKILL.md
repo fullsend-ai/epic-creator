@@ -16,7 +16,7 @@ In particular, after you launch a wave's Agent(s), do **not** write narration su
 ## Setup
 
 Parse `$ARGUMENTS` for:
-- `--workload <id>` — workload descriptor from `workloads/` (ADR 0166); forward it to `init`. The workload is chosen once at entry: a `WORKLOAD_ID` env var is valid only for stateless one-shot invocations, and a run whose bound workload cannot be loaded stops rather than silently running unchecked. Omission keeps today's single-workload flow unchanged (flow guarantee); the legacy workload's rules are captured in its descriptor — same values, same words.
+- `--workload <id>` — workload descriptor from `workloads/` (ADR 0166); forward it to `init`. The workload is chosen once at entry, one of three ways: the flag; no flag — the first fetched issue's `(project, issue_type)` selects the descriptor that declares it (a Feature selects `rhaistrat-strategy` — today's flow, now through its descriptor; a ticket no descriptor claims refuses loudly); or the `WORKLOAD_ID` env var for stateless one-shot invocations. A run whose selected workload cannot be loaded stops rather than silently running unchecked.
 - `--jql "<query>"`, `--limit N`, `--batch-size N` (default 25), `--data-dir "<path>"`
 - `--headless`, `--announce-complete`, `--skip-if-has-epics`, `--reprocess` (let fetch override the workload's skip policy — already-processed label / existing child epics — for this run; forward to `init`)
 - Remaining arguments: explicit source issue IDs — anything matching the selected workload's `id_pattern`

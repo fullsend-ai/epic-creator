@@ -36,17 +36,18 @@ def _jira_fields():
     """Field list for Jira reads.
 
     Jira components are resolution hints (ADR-0176 Phase 1) — fetched
-    only in repository mode, so a flag-off run's Jira request and
-    strategy file stay byte-identical to main's. A bound workload adds
-    project and issuetype so intake door checks can verify the binding
-    (ADR 0166); a legacy run keeps today's exact request.
+    only in repository mode. project and issuetype are always present:
+    selection path 3 (ADR 0166) names the workload from the ticket's
+    (project, issue_type), so the pair must arrive with every ticket;
+    the door re-checks it against the bound descriptor. ``updated``
+    remains read only under a bound workload.
     """
     fields = ["summary", "description", "labels", "issuelinks",
-              "status", "priority", "attachment"]
+              "status", "priority", "attachment", "project", "issuetype"]
     if _repository_mode():
         fields.insert(3, "components")
     if _current_workload():
-        fields.extend(["project", "issuetype", "updated"])
+        fields.append("updated")
     return fields
 
 
@@ -465,6 +466,34 @@ def _clear_fetch_refusal(key):
         pass
 
 
+def _auto_select_workload(issue):
+    """ADR 0166 selection path 3: the ticket names the workload.
+
+    Without an explicit --workload/WORKLOAD_ID selection, the ticket's
+    (project, issue_type) picks the descriptor that declares it —
+    rfe/strat-creator's type_registry pattern, and the only answer for
+    RHAISTRAT, where Features and Initiatives share one key prefix.
+    A registry on disk that fails to load STOPS the run (fail-closed);
+    no registry directory at all (stateless legacies, eval fixtures)
+    keeps the unbound legacy flow.
+    """
+    import pathlib
+    if not pathlib.Path("workloads").is_dir():
+        return None
+    from workload import load_registry, select_workload
+    reg = load_registry()
+    wl = select_workload(source_issue=issue, registry=reg)
+    try:
+        from pipeline_state import bind_workload
+        bind_workload(wl["id"])
+    except Exception as e:
+        # Stateless one-shot (no run state) still runs under the
+        # in-memory selection; a state that exists but cannot be read
+        # fails closed in current_workload anyway.
+        print(f"workload auto-bind not persisted: {e}", file=sys.stderr)
+    return wl
+
+
 def _guard_reprocess(reprocess, key=None):
     """Code-side guard for the prompt rule (round-9/10 reviews): inside a
     bound run, overriding the workload's skip policy is honored only when
@@ -530,6 +559,8 @@ def cmd_fetch(args):
     processed_skipped = 0
     failed_checks = 0
     workload = _current_workload()
+    if workload is None and issues:
+        workload = _auto_select_workload(issues[0])
     # skip_policy (ADR 0166): a bound workload's policy is enforced, not
     # declarative — processed-label skips issues carrying the processed
     # label; child-epics runs the existing-epics check (the legacy flow's
@@ -646,6 +677,8 @@ def cmd_fetch_one(args):
     # skip_policy (ADR 0166) applies to explicit IDs too: an already
     # processed issue is not re-fetched unless the caller insists.
     workload = _current_workload()
+    if workload is None:
+        workload = _auto_select_workload(issue)
     _guard_reprocess(opts.reprocess, key=opts.key)
 
     def _refuse(message):

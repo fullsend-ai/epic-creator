@@ -822,6 +822,43 @@ def advance(state, dry_run=False):
 # ---------- CLI commands ----------
 
 
+def workload_binding(wid):
+    """The four binding keys for a workload id (ADR 0166 selection).
+
+    Shared by init's explicit --workload and the first-fetch
+    auto-selection: whatever selects a workload, the run binds the
+    same record — id, version, descriptor digest, per-policy digests."""
+    from workload import load_registry, policy_digests, select_workload
+    wl = select_workload(wid, registry=load_registry())
+    return {
+        "workload_id": wl["id"],
+        "workload_version": wl["version"],
+        "workload_digest": wl["_digest"],
+        "workload_policies": policy_digests(wl),
+    }
+
+
+def bind_workload(wid):
+    """Bind a first-fetch auto-selected workload into an existing run.
+
+    ADR 0166 selection path 3: the ticket's (project, issue_type) names
+    the workload. The run is chosen once — a state that already carries
+    a workload keeps it (contradictions die in current_workload and the
+    door). Stateless invocations (no pipeline state) have nowhere to
+    persist and run under their in-memory selection."""
+    if not os.path.exists(STATE_FILE):
+        return None
+    state = _load_state()
+    if state.get("workload_id"):
+        return state["workload_id"]
+    state.update(workload_binding(wid))
+    _save_state(state)
+    print(f"workload={state['workload_id']} "
+          f"digest={state['workload_digest'][:8]} "
+          "(selected from the first fetched issue)", file=sys.stderr)
+    return state["workload_id"]
+
+
 def cmd_init(args):
     parser = argparse.ArgumentParser(prog="pipeline_state.py init")
     parser.add_argument("--batch-size", type=int, default=25)
@@ -837,15 +874,7 @@ def cmd_init(args):
     workload_state = {}
     if opts.workload:
         try:
-            from workload import load_registry, policy_digests, select_workload
-            reg = load_registry()
-            wl = select_workload(opts.workload, registry=reg)
-            workload_state = {
-                "workload_id": wl["id"],
-                "workload_version": wl["version"],
-                "workload_digest": wl["_digest"],
-                "workload_policies": policy_digests(wl),
-            }
+            workload_state = workload_binding(opts.workload)
         except Exception as e:
             print(f"workload init failed: {e}", file=sys.stderr)
             sys.exit(2)
