@@ -100,7 +100,8 @@ def _check_id(phase, strat_id):
         # frontmatter.py seconds later. A file that exists without parseable
         # frontmatter is mid-write, not failed — same reasoning as the
         # decompose branch above. Returning "error" here released the
-        # wait-for-wave barrier early (ERRORS=1, pending=0 -> NEXT_POLL=0) in
+        # since-removed wait-for-wave barrier early (ERRORS=1, pending=0 ->
+        # NEXT_POLL=0) in
         # three cases of the 2026-08-19 eval run, letting the dispatcher
         # advance phases while the reviewer was still writing.
         try:

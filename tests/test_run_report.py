@@ -636,15 +636,34 @@ class TestLateWriterAfterDone:
             result.stderr + result.stdout)
 
 
-def test_count_epic_files_fails_closed(tmp_path):
-    """A directory that cannot be enumerated is a refusal, not a bypass."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("prr_count", PUBLISHER)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    with pytest.raises(mod.ReportError) as e:
-        mod._count_epic_files(tmp_path, "RHAISTRAT-1")
-    assert "cannot enumerate artifacts/epic-tasks" in str(e.value)
+    def test_publish_allows_an_error_review_without_a_summary(
+            self, pipeline_dir, tmp_path):
+        """An error review with no decomposition summary is a supported row
+        (status "error", no epic_count); it must not block publication."""
+        self._reach_done(pipeline_dir)
+        (pipeline_dir / f"artifacts/epic-tasks/{SID}-decomposition.md"
+         ).unlink()
+        for i in range(1, 13):
+            (pipeline_dir / f"artifacts/epic-tasks/{SID}-E{i:03d}.md"
+             ).unlink()
+        _review(pipeline_dir, error="decomposition summary missing",
+                score=0, **{"pass": False})
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode == 0, result.stderr + result.stdout
+        assert (target / REPORT).exists()
+
+    def test_publish_refuses_an_error_review_with_a_countless_summary(
+            self, pipeline_dir, tmp_path):
+        """An error review does not exempt a summary that lacks its count."""
+        self._reach_done(pipeline_dir)
+        _write_md(pipeline_dir / f"artifacts/epic-tasks/{SID}-decomposition.md",
+                  {"parent_strat": SID, "critical_path_length": 3,
+                   "decompose_complete": True})
+        _review(pipeline_dir, error="timeout", score=0, **{"pass": False})
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode != 0
+        assert "published without an integer epic_count" in (
+            result.stderr + result.stdout)
 
     def test_publisher_crash_leaves_previous_target_untouched(
             self, pipeline_dir, tmp_path):
@@ -828,6 +847,17 @@ def test_count_epic_files_fails_closed(tmp_path):
         (pipeline_dir / "tmp/pipeline-all-ids.txt").unlink()
         _, result = _publish_with_post_script(tmp_path, pipeline_dir)
         assert result.returncode != 0
+
+
+def test_count_epic_files_fails_closed(tmp_path):
+    """A directory that cannot be enumerated is a refusal, not a bypass."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("prr_count", PUBLISHER)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    with pytest.raises(mod.ReportError) as e:
+        mod._count_epic_files(tmp_path, "RHAISTRAT-1")
+    assert "cannot enumerate artifacts/epic-tasks" in str(e.value)
 
 
 class TestPublisherMatchesGenerator:

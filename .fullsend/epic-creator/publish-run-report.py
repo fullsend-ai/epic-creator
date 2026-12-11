@@ -294,9 +294,14 @@ def check_published_epic_files(root, rows):
         if not _is_int(expected):
             # A summary that reached publication without its required
             # epic_count is an invalid snapshot, not an exempt strategy:
-            # only a strategy with NO decomposition summary (row status
-            # still "missing") skips the comparison.
-            if row.get("status") != "missing":
+            # only a strategy with NO decomposition summary skips the
+            # comparison. That is a "missing" row, or an "error" row whose
+            # review failed before any summary existed (build_row reports
+            # that as status "error" with no epic_count).
+            if row.get("status") != "missing" and _frontmatter(
+                    root,
+                    f"artifacts/epic-tasks/{strat_id}-decomposition.md"
+            ) is not None:
                 raise ReportError(
                     f"artifacts/epic-tasks/{strat_id}-decomposition.md:"
                     f" published without an integer epic_count")
