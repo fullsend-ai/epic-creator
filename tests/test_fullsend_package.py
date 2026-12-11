@@ -71,6 +71,13 @@ def _fixture(iteration, *, phase="DONE", report=True):
         (repo / "artifacts" / directory).mkdir()
         (repo / "artifacts" / directory / name).write_text(
             "---\n" + yaml.safe_dump(data) + "---\nbody\n", encoding="utf-8")
+    # The publish-side count gate (#85) requires the tree to carry the
+    # claimed epics, so the fixture must write them.
+    for i in range(1, 8):
+        (repo / "artifacts" / "epic-tasks"
+         / f"{STRAT_ID}-E{i:03d}.md").write_text(
+            "---\n" + yaml.safe_dump({"epic_id": f"{STRAT_ID}-E{i:03d}"})
+            + "---\nbody\n", encoding="utf-8")
     if report:
         (repo / RUN_REPORT).write_text(
             "review:\n  pass: false\n", encoding="utf-8"

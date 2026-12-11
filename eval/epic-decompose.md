@@ -29,7 +29,7 @@ suggested_judges:
     description: "Independent 1-5 grading vs the source strategy: HLR coverage, boundaries, DAG justification, scope fidelity, AC testability"
   - name: pipeline_protocol
     type: llm
-    description: "Boolean process gate from tool evidence: init before dispatch, wait-for-wave after every wave, frontmatter only via scripts/frontmatter.py, non-interactive, teardown ran"
+    description: "Boolean process gate from tool evidence: init before dispatch, one blocking Agent message per wave with next-action once results return, frontmatter only via scripts/frontmatter.py, non-interactive, teardown ran"
 ---
 
 # epic-decompose — Evaluation Analysis
@@ -150,8 +150,11 @@ mode):
    verify the results, drop strategies whose result fails verification] → DECOMPOSE →
    (`compute_ai_scores.py`, `compute_dag_metrics.py`) → REVIEW_DECOMP → REVISE_DECOMP (skipped for IDs
    whose first review is a clean pass) → RE_REVIEW/RE_REVISE loop (cap 2 cycles) → BATCH_DONE →
-   ERROR_COLLECT (one retry batch) → REPORT → DONE. After every wave the next Bash call
-   **must** be `pipeline_state.py wait-for-wave` (exit 3 → re-run).
+   ERROR_COLLECT (one retry batch) → REPORT → DONE. Every wave is one message of
+   blocking Agent calls; the runtime holds the dispatcher's turn until every launched
+   agent's process has exited and returned, and the first pipeline call after the
+   results return **must** be `pipeline_state.py next-action` (#85 blocking-dispatch
+   protocol — there is no wait-for-wave command).
 6. REPORT: `generate_run_report.py`; teardown: `batch_summary.py --counts-only` prints
    `decomposed=N reviewed=N passed=N failed=N errors=N total_epics=N`.
 

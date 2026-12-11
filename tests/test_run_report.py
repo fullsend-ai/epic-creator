@@ -48,6 +48,11 @@ def _summary(workdir, epic_count):
     _write_md(workdir / f"artifacts/epic-tasks/{SID}-decomposition.md",
               {"parent_strat": SID, "epic_count": epic_count,
                "critical_path_length": 3, "decompose_complete": True})
+    # The publish-path gate (#85) requires the tree to carry exactly the
+    # claimed epics, so fixtures that model a publish flow must write them.
+    for i in range(1, (epic_count if isinstance(epic_count, int) else 0) + 1):
+        _write_md(workdir / f"artifacts/epic-tasks/{SID}-E{i:03d}.md",
+                  {"epic_id": f"{SID}-E{i:03d}"})
 
 
 def _review(workdir, **data):
@@ -493,6 +498,11 @@ class TestLateWriterAfterDone:
             12, "passed", 13)
 
     def _late_writes(self, workdir):
+        # A coherent rewrite downsizes: the summary claims 7 epics and the
+        # tree carries 7. A tree that claims a count it does not carry is
+        # the #85 deletion case, which the publish gate refuses outright.
+        for i in range(8, 13):
+            (workdir / f"artifacts/epic-tasks/{SID}-E{i:03d}.md").unlink()
         _summary(workdir, 7)
         _review(workdir, score=12, **{"pass": False})
 
@@ -578,6 +588,20 @@ class TestLateWriterAfterDone:
         assert (target / REPORT).read_text() == "previous report\n"
         assert not (target / "tmp/pipeline-state.yaml").exists()
         assert not (target / "artifacts/epic-tasks").exists()
+
+    def test_publish_gate_refuses_a_deleted_epic_file(
+            self, pipeline_dir, tmp_path):
+        """#85: the tree must carry what its summary claims. A deletion after
+        the summary was written is the case-002 damage shape; the publisher
+        must refuse the whole snapshot, not regenerate a report around it."""
+        self._reach_done(pipeline_dir)
+        (pipeline_dir / f"artifacts/epic-tasks/{SID}-E012.md").unlink()
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode != 0
+        assert "epic_count is 12 but artifacts/epic-tasks holds 11" in (
+            result.stderr + result.stdout)
+        # No report was published for the contradictory tree.
+        assert not (target / REPORT).exists()
 
     def test_publisher_crash_leaves_previous_target_untouched(
             self, pipeline_dir, tmp_path):

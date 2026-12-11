@@ -136,6 +136,30 @@ def _type_name(value):
     return type(value).__name__
 
 
+def _count_epic_files(root, strat_id):
+    """Count this strategy's epic files on disk in artifacts/epic-tasks.
+
+    Main-plan epics are ``{ID}-E###.md``; branch epics are
+    ``{ID}-BRANCH-<L>-E###.md`` (epic_count counts every epic file,
+    including branch files). Signal files carry an ``-ai-signals`` suffix
+    and never count. Symlinked entries are skipped, not followed — a tree
+    that disagrees with its count must fail publication, not read further.
+    """
+    pattern = re.compile(
+        rf"^{re.escape(strat_id)}-(BRANCH-[A-Z]+-)?E\d+\.md$")
+    epic_dir = os.path.join(root, "artifacts", "epic-tasks")
+    count = 0
+    try:
+        with os.scandir(epic_dir) as entries:
+            for entry in entries:
+                if entry.is_file(follow_symlinks=False) and pattern.match(
+                        entry.name):
+                    count += 1
+    except OSError:
+        return -1
+    return count
+
+
 def build_row(root, strat_id):
     entry = {"strat_id": strat_id, "status": "missing"}
     decomp = f"artifacts/epic-tasks/{strat_id}-decomposition.md"
@@ -247,10 +271,35 @@ def write_report(root, rel, report):
         raise
 
 
+def check_published_epic_files(root, rows):
+    """Host-side consistency gate (#85): every decomposition's epic_count
+    must match the epic files actually being published. A mismatch means a
+    file was created or deleted after the summary was written — a
+    self-contradicting snapshot that must never publish. This runs at the
+    post-sandbox boundary, where no agent can reach it, and deliberately
+    not inside build_row: build_row stays byte-identical to the
+    agent-writable generate_run_report.py copy, which the pin tests hold
+    to the same output."""
+    for row in rows:
+        expected = row.get("epic_count")
+        if not _is_int(expected):
+            continue
+        strat_id = row.get("strat_id")
+        if not isinstance(strat_id, str):
+            continue
+        on_disk = _count_epic_files(root, strat_id)
+        if on_disk >= 0 and on_disk != expected:
+            raise ReportError(
+                f"artifacts/epic-tasks/{strat_id}-decomposition.md:"
+                f" epic_count is {expected} but artifacts/epic-tasks"
+                f" holds {on_disk} epic files for {strat_id}")
+
+
 def publish(root):
     start, batch_size, ids = load_inputs(root)
     rel = f"artifacts/decompose-runs/{start.replace(':', '-')}.yaml"
     rows = [build_row(root, strat_id) for strat_id in ids]
+    check_published_epic_files(root, rows)
     report = {
         "started": start,
         "completed": datetime.now(timezone.utc).strftime(START_FMT),

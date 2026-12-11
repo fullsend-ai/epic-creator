@@ -145,6 +145,8 @@ def test_eval_values():
         "JIRA_SERVER": EVAL_JIRA_SERVER,
         "JIRA_USER": EVAL_JIRA_USER,
         "CLAUDE_CODE_SUBAGENT_MODEL": "${AGENT_EVAL_SUBAGENT_MODEL}",
+        # #85: waves are blocking; the runtime must refuse background agents.
+        "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
     }
     # Literals, so a host without Jira credentials passes fullsend's env validation.
     assert child["env"]["runner"] == {

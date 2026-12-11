@@ -9,6 +9,7 @@ import argparse
 import os
 import sys
 import time
+from datetime import datetime, timezone
 
 import yaml
 
@@ -39,7 +40,31 @@ def _decompose_complete(strat_id, data):
     return bool(data.get("decompose_complete"))
 
 
-def check_id(phase, strat_id):
+def check_id(phase, strat_id, since=None):
+    """Check one ID. Returns 'completed', 'pending', or 'error'.
+
+    ``since`` is the phase-entry freshness anchor (#85): when set, an
+    artifact last modified before it belongs to a previous cycle and
+    counts as pending, so revise/re-review cycles can never advance on
+    files the current cycle's agents did not write (rfe-creator's
+    AISDSC-33 lesson, ported for the blocking-dispatch protocol).
+    """
+    result = _check_id(phase, strat_id)
+    if result != "pending" and since is not None:
+        path = PHASE_CHECKS[phase](strat_id)
+        try:
+            mtime = datetime.fromtimestamp(
+                os.path.getmtime(path), tz=timezone.utc)
+            floor = datetime.strptime(
+                since, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        except (OSError, ValueError):
+            return result  # unparseable anchor: never block a run on it
+        if mtime < floor:
+            return "pending"
+    return result
+
+
+def _check_id(phase, strat_id):
     """Check one ID. Returns 'completed', 'pending', or 'error'."""
     path = PHASE_CHECKS[phase](strat_id)
     if not os.path.exists(path):
@@ -95,14 +120,14 @@ def check_id(phase, strat_id):
     return "completed"
 
 
-def _check_phase(phase, ids, fast):
+def _check_phase(phase, ids, fast, since=None):
     """Check one phase and return (completed, errors, pending, total, next_poll)."""
     completed = 0
     errors = 0
     pending_ids = []
 
     for strat_id in ids:
-        result = check_id(phase, strat_id)
+        result = check_id(phase, strat_id, since=since)
         if result == "completed":
             completed += 1
         elif result == "error":
@@ -173,6 +198,9 @@ def main():
     parser.add_argument("--wait", action="store_true",
                         help="Block until all agents complete, sleeping "
                              "internally between checks. Exit 0 when done.")
+    parser.add_argument("--since", metavar="TS", default=None,
+                        help="Freshness anchor (UTC, YYYY-MM-DDTHH:MM:SSZ):"
+                        " artifacts last modified before it count as pending")
     parser.add_argument("--max-wait", type=int, default=90,
                         help="Max seconds to wait in --wait mode before timing out (exit 3). "
                              "Default 90 (fits within 2-min bash timeout).")
@@ -201,7 +229,7 @@ def main():
             max_poll = 0
             for phase in phases:
                 completed, errors, pending, total, next_poll = \
-                    _check_phase(phase, ids, fast)
+                    _check_phase(phase, ids, fast, since=args.since)
                 print(_format_status(
                     phase, completed, errors, pending, total, next_poll),
                     flush=True)
@@ -219,7 +247,8 @@ def main():
                 pending_ids = set()
                 for phase in phases:
                     for strat_id in ids:
-                        if check_id(phase, strat_id) == "pending":
+                        if check_id(phase, strat_id,
+                                    since=args.since) == "pending":
                             pending_ids.add(strat_id)
                 id_list = sorted(pending_ids)
                 if len(id_list) > 5:
@@ -235,7 +264,7 @@ def main():
             time.sleep(max_poll)
     else:
         completed, errors, pending, total, next_poll = \
-            _check_phase(args.phase, ids, fast)
+            _check_phase(args.phase, ids, fast, since=args.since)
         parts = [f"COMPLETED={completed}/{total}"]
         if pending:
             parts.append(f"PENDING={pending}")

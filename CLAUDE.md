@@ -134,12 +134,16 @@ JIRA_TOKEN=your-api-token
 When `tmp/pipeline-state.yaml` exists and the phase is not DONE:
 
 1. A text-only response (no tool call) during pipeline execution terminates the CI process.
-2. After launching each wave of agents, your next Bash call MUST be
-   `python3 scripts/pipeline_state.py wait-for-wave`. This is a blocking
-   synchronization barrier that reads artifact files on disk. On exit 3,
-   re-run the same command.
-3. Do not wait for agent-completion notifications — the wait-for-wave command
-   is unrelated to the Agent tool's notification system.
+2. Each wave is ONE message: launch every agent of the wave as a **blocking**
+   Agent call in that single message — never `run_in_background`, never split
+   a wave across messages. Your turn does not resume until every launched
+   agent's process has exited and returned its result; agents cannot write
+   artifacts after their process exits, so the results make the artifacts
+   final.
+3. When a wave's results return, your next call MUST be `python3
+   scripts/pipeline_state.py next-action`. Do not poll artifact files, do not
+   wait on agent-completion notifications, and never perform a wave's work
+   yourself.
 
 ## Eval Dataset Anonymization
 

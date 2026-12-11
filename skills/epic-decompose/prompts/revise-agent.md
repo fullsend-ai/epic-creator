@@ -117,3 +117,5 @@ Pass your current `epic_count` and `critical_path_length` here; they are provisi
 Use `revised=true` if any file changed in Step 2 **or Step 4** (a revision that needed no Step 2 corrections but fixed an `INVALID` or other inconsistency during Step 4 must not be marked unchanged). Use `revised=false` only if no file changed at all.
 
 Do not return a summary. Your work is complete when you have set `revised`. The pipeline uses this field to detect that the revision agent has finished.
+
+When your work is complete, your final message must be exactly: `DONE {ID}` — one line, nothing else. The dispatcher's wave completes only when every launched agent's process has exited, and your final message is its result.
