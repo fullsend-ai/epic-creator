@@ -488,7 +488,13 @@ def _refresh_source_updated(artifacts_dir, strat_id, live_updated):
     value against the strategy file's ``source_updated`` from fetch time.
     Labeling the source is a write to that same issue, so it bumps
     ``updated``; without this refresh, resuming a partial submission is
-    refused as a "changed source" by our own label write."""
+    refused as a "changed source" by our own label write.
+
+    Known limit: a human edit to the source between the run's early
+    freshness recheck and this post-label refresh is masked by the new
+    anchor. The submit recheck runs immediately before the first write
+    of THIS invocation, so the window is one submit run; closing it
+    fully would re-read every field after each write (out of scope)."""
     strat_path = os.path.join(artifacts_dir, "strat-tasks",
                               f"{strat_id}.md")
     update_frontmatter(strat_path, {"source_updated": live_updated},
@@ -849,7 +855,10 @@ def _current_workload():
     """The run's selected workload descriptor, or None (legacy flow).
 
     Fail-closed (ADR 0166): a workload that is requested but cannot be
-    resolved stops the run — see workload.current_workload.
+    resolved stops the run — delegates to workload.current_workload.
+    Kept as a seam so tests can patch workload resolution at the call
+    site; current_workload is imported at call time for the same
+    reason artifact loading defers its import in fetch_strategy.
     """
     from workload import current_workload
     return current_workload()
@@ -883,11 +892,16 @@ def _recheck_live_source(server, user, token, strat_id, workload,
         source_fm = None
     fetched_updated = (source_fm or {}).get("source_updated") or ""
     if live_updated and not fetched_updated:
-        # The recheck cannot run without its anchor. Do not refuse a
-        # legitimate submit, but say so — a fetch that failed to record
-        # the source timestamp is a defect worth noticing.
+        # Under a bound workload fetch always records the anchor
+        # (ADR 0166); its absence is a defect, not a state to submit
+        # through — fail closed. Legacy files predate the field and have
+        # no freshness contract, so they warn and continue.
+        if workload:
+            return (f"{strat_id}: no source_updated anchor under a bound "
+                    f"workload ({workload.get('id')}); re-fetch and "
+                    f"re-plan")
         print(f"  WARNING: {strat_id} carries no source_updated anchor; "
-              "freshness recheck skipped", file=sys.stderr)
+              "freshness recheck skipped (legacy flow)", file=sys.stderr)
     elif fetched_updated and live_updated != fetched_updated:
         return (f"{strat_id} changed since fetch "
                 f"({fetched_updated} -> {live_updated}); re-fetch and "
@@ -898,7 +912,10 @@ def _recheck_live_source(server, user, token, strat_id, workload,
 def _verify_binding(artifacts_dir="artifacts"):
     """A bound run submits under the rules it was planned with (ADR 0166):
     re-check the state's binding digests before any Jira write. An
-    existing but unreadable state file fails closed."""
+    existing but unreadable state file fails closed — including for a
+    legacy (no-workload) invocation sharing the workspace: a corrupt
+    state may be a bound run in trouble, and submitting past it blind
+    is worse than stopping to look."""
     state_file = "tmp/pipeline-state.yaml"
     if not os.path.exists(state_file):
         return

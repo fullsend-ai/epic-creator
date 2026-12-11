@@ -387,6 +387,23 @@ def _sha256_file(path):
     return h.hexdigest()
 
 
+def _source_digest(path):
+    """Content digest of a fetched strategy file for source binding.
+
+    `source_updated` is fetch-time bookkeeping the pipeline itself
+    rewrites in place (the post-label freshness re-anchor in submit's
+    _label_strategy). It is not source content, so it is excluded from
+    the hash — re-anchoring our own timestamp must not trip the binding
+    that guards the content the plan depends on. Everything else,
+    including the frontmatter the fetch verified, stays in the hash.
+    """
+    with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
+        text = f.read()
+    stripped = re.sub(r"(?m)^source_updated:.*(?:\n|$)", "", text)
+    return hashlib.sha256(
+        stripped.encode("utf-8", "surrogateescape")).hexdigest()
+
+
 def check_binding(state, dry_run=False, artifacts_dir="artifacts"):
     """Re-check workload/policy/source digests at every boundary (ADR 0166).
 
@@ -423,7 +440,7 @@ def check_binding(state, dry_run=False, artifacts_dir="artifacts"):
     recorded = state.get("source_digests") or {}
     for sid, dg in recorded.items():
         src = f"{artifacts_dir}/strat-tasks/{sid}.md"
-        if not os.path.exists(src) or _sha256_file(src) != dg:
+        if not os.path.exists(src) or _source_digest(src) != dg:
             print(f"binding check: bound source {sid} changed or missing",
                   file=sys.stderr)
             return False
@@ -451,6 +468,32 @@ def _valid_issue_id(sid):
     return bool(re.fullmatch(r"[A-Z][A-Z0-9]*-\d+", sid))
 
 
+def _bound_workload_or_exit(state, legacy_default):
+    """Loaded descriptor for the bound workload, shared by every dispatch
+    helper (ADR 0166).
+
+    Legacy (no bound workload) resolves to the legacy default literal —
+    callers pass the pre-ADR file the legacy flow always used. A bound
+    workload that cannot be loaded stops dispatch with one standard
+    message instead of per-helper wording drift.
+    """
+    wid = state.get("workload_id")
+    if not wid:
+        if callable(legacy_default):
+            return legacy_default()
+        return legacy_default
+    try:
+        from workload import load_registry
+        wl = load_registry().get(wid)
+        if wl is None:
+            raise LookupError(wid)
+    except Exception:
+        raise SystemExit(
+            f"dispatch: bound workload {wid} is not loadable from the "
+            "registry; refusing to dispatch on defaults")
+    return wl
+
+
 def _policy_file_for(state, stage):
     """Resolve a stage's policy document from the bound workload (ADR 0166).
 
@@ -461,15 +504,9 @@ def _policy_file_for(state, stage):
     dispatch rather than launching an agent against an unknown policy.
     """
     wid = state.get("workload_id")
-    if not wid:
-        return f"workloads/policies/rhai/v1/{stage}.md"
-    try:
-        from workload import load_registry
-        wl = load_registry().get(wid)
-    except Exception as e:
-        raise SystemExit(f"dispatch: bound workload {wid} cannot be loaded: {e}")
-    if wl is None:
-        raise SystemExit(f"dispatch: bound workload {wid} is not in the registry")
+    wl = _bound_workload_or_exit(
+        state, lambda: {"planning": {
+            stage: f"workloads/policies/rhai/v1/{stage}.md"}})
     path = (wl.get("planning") or {}).get(stage)
     if not path:
         raise SystemExit(f"dispatch: workload {wid} has no planning.{stage} policy")
@@ -483,15 +520,9 @@ def _artifact_template_for(state):
     rules for what the stages write. Legacy default is the legacy
     workload's policy."""
     wid = state.get("workload_id")
-    if not wid:
-        return "workloads/policies/rhai/v1/artifacts.md"
-    try:
-        from workload import load_registry
-        wl = load_registry().get(wid)
-    except Exception as e:
-        raise SystemExit(f"dispatch: bound workload {wid} cannot be loaded: {e}")
-    if wl is None:
-        raise SystemExit(f"dispatch: bound workload {wid} is not in the registry")
+    wl = _bound_workload_or_exit(
+        state, lambda: {"planning": {
+            "artifact_template": "workloads/policies/rhai/v1/artifacts.md"}})
     path = (wl.get("planning") or {}).get("artifact_template")
     if not path:
         raise SystemExit(
@@ -514,7 +545,7 @@ def _record_source_digests(state, artifacts_dir="artifacts"):
             continue
         src = os.path.join(artifacts_dir, "strat-tasks", f"{sid}.md")
         if os.path.exists(src):
-            digests[sid] = _sha256_file(src)
+            digests[sid] = _source_digest(src)
 
 
 def _purge_foreign_sources(state, artifacts_dir="artifacts"):
@@ -557,9 +588,9 @@ def _purge_foreign_sources(state, artifacts_dir="artifacts"):
             # repo-resolution records (request, result, verification,
             # completion marker) would make RESOLVE_REPOSITORIES treat
             # a purged ID as already resolved.
-            for pattern in (f"artifacts/epic-tasks/{sid}-*.md",
-                            f"artifacts/epic-reviews/{sid}-*.md",
-                            f"artifacts/repo-resolution/{sid}-*"):
+            for pattern in (f"{artifacts_dir}/epic-tasks/{sid}-*.md",
+                            f"{artifacts_dir}/epic-reviews/{sid}-*.md",
+                            f"{artifacts_dir}/repo-resolution/{sid}-*"):
                 for stale in glob.glob(pattern):
                     os.remove(stale)
                     print(f"  removed stale {stale}", file=sys.stderr)

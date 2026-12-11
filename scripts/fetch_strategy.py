@@ -215,12 +215,21 @@ def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
                   file=sys.stderr)
     elif mode == "combined":
         # The description plus every readable text attachment, together
-        # (ADR 0166): everything on the ticket is content.
+        # (ADR 0166): the mode's contract is that everything on the
+        # ticket is content — no template scoping (the downstream agents
+        # already treat the strategy file, attachments included, as
+        # untrusted Jira data they never take instructions from). A
+        # failed download is fatal rather than warned: combined means
+        # the whole ticket is the content, and silently planning on a
+        # subset of it is worse than refusing to fetch.
         parts = []
         if description:
             parts.append(description)
         attachment_names = []
-        if server and user and token:
+        if not (server and user and token):
+            print(f"  {key}: WARNING: no credentials, combined body "
+                  "limited to the description", file=sys.stderr)
+        else:
             for a in attachments:
                 fn = a.get("filename", "")
                 if not fn.lower().endswith((".md", ".txt")):
@@ -232,8 +241,10 @@ def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
                     attachment_names.append(fn)
                 except (urllib.error.HTTPError, urllib.error.URLError,
                         ValueError, UnicodeDecodeError) as e:
-                    print(f"  {key}: WARNING: failed to download "
-                          f"{fn}: {e}", file=sys.stderr)
+                    raise SystemExit(
+                        f"{key}: failed to download attachment {fn} "
+                        f"(content mode is combined for workload {wid}): "
+                        f"{e}")
         description = "\n\n".join(parts) if parts else description
         if attachment_names:
             attachment_source = ", ".join(attachment_names)
@@ -438,6 +449,23 @@ def cmd_fetch_one(args):
     # skip_policy (ADR 0166) applies to explicit IDs too: an already
     # processed issue is not re-fetched unless the caller insists.
     workload = _current_workload()
+    if workload and opts.reprocess:
+        # Code-side guard for the prompt rule: inside a bound run, the
+        # override is honored only when the operator opted in at init
+        # (the tmp/fetch-reprocess marker). Outside a run — a human at
+        # the CLI — --reprocess is the operator's own act and stands.
+        marker = "tmp/fetch-reprocess"
+        state_file = "tmp/pipeline-state.yaml"
+        if os.path.exists(state_file) and not os.path.exists(marker):
+            try:
+                run_state = yaml.safe_load(open(state_file)) or {}
+            except Exception:
+                run_state = {}
+            if isinstance(run_state, dict) and run_state.get("workload_id"):
+                raise SystemExit(
+                    f"{opts.key}: --reprocess refused: this run is bound "
+                    f"to {run_state['workload_id']} and its operator did "
+                    "not opt in (no tmp/fetch-reprocess marker)")
     if workload and not opts.reprocess:
         src = workload.get("source", {})
         plabel = src.get("processed_label")

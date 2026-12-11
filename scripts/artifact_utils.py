@@ -32,6 +32,11 @@ SCHEMAS = {
         "strat_id": {
             "type": "string",
             "required": True,
+            # Deliberately widened from RHAISTRAT-\d+ with ADR 0166: the
+            # station accepts any tracker-shaped key because projects are
+            # a workload choice. The concrete validation lives at the
+            # workloads' intake door checks (the descriptor's stricter
+            # id_pattern) — the schema pattern only rejects non-keys.
             "pattern": r"^[A-Z][A-Z0-9]*-\d+$",
         },
         "title": {
