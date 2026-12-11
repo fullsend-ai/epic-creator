@@ -397,7 +397,11 @@ def cmd_fetch(args):
     for issue in issues:
         key = issue["key"]
         # The cheap skip runs before the door checks: an issue this run
-        # would not process must not abort the batch on a label mismatch.
+        # would not process must not abort the batch on a label mismatch
+        # (processed-label above). The child-epics check below skips on a
+        # FAILED lookup — a broken Jira answer is treated as "might have
+        # epics", erring away from re-decomposing a done strategy; the
+        # run reports the skip and the operator re-runs (or --reprocess).
         if enforce_processed:
             plabel = workload["source"].get("processed_label")
             if plabel and plabel in (issue["fields"].get("labels") or []):
@@ -479,7 +483,12 @@ def cmd_fetch_one(args):
                              "workload's processed label")
     # parse_known_args keeps the pre-ADR tolerance: callers (and the
     # dispatch harness) may append extra flags without this command
-    # failing on a usage error it never made before.
+    # failing on a usage error it never made before. The no-arguments
+    # case keeps the old exit contract too (usage on stderr, exit 1 —
+    # argparse's bare-usage exit is 2).
+    if not args:
+        parser.print_usage(sys.stderr)
+        raise SystemExit(1)
     opts, _extra = parser.parse_known_args(args)
     server, user, token = require_env()
     if not all([server, user, token]):

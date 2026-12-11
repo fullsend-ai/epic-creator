@@ -32,6 +32,7 @@ Usage:
 import argparse
 import json
 import os
+import yaml
 import sys
 
 from artifact_utils import (
@@ -179,7 +180,6 @@ def cmd_schema(args):
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
     if args.workload:
-        import yaml
         contract = _workload_contract(args.workload)
         print("---")
         print(yaml.dump({"workload_contract": contract},

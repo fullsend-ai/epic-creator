@@ -544,22 +544,30 @@ def _label_strategy(server, user, token, strat_id, artifacts_dir="artifacts"):
         print(f"  Labeled {strat_id} with {label}")
         # Our label write bumps the issue `updated` the freshness recheck
         # compares against; re-anchor it so a resume is not refused.
-        try:
-            live = get_issue(server, user, token, strat_id,
-                             fields=["updated"])
-            live_updated = (live.get("fields") or {}).get("updated") or ""
-            if live_updated:
-                _refresh_source_updated(artifacts_dir, strat_id,
-                                        live_updated)
-        except Exception as e:
-            print(f"  WARNING: labeled {strat_id} but could not refresh "
-                  f"its source_updated anchor ({safe_error_message(e)}); "
-                  "a resume may be refused until re-fetched",
-                  file=sys.stderr)
+        # Legacy flows have no freshness contract (no source_updated is
+        # ever written or checked), so they skip the extra Jira read.
+        if _current_workload():
+            _label_refresh_anchor(server, user, token, strat_id,
+                                  artifacts_dir)
         return True
     except Exception as e:
         print(f"  ERROR labeling {strat_id}: {e}", file=sys.stderr)
         return False
+
+
+def _label_refresh_anchor(server, user, token, strat_id, artifacts_dir):
+    """Post-label freshness re-anchor (see _refresh_source_updated)."""
+    try:
+        live = get_issue(server, user, token, strat_id,
+                         fields=["updated"])
+        live_updated = (live.get("fields") or {}).get("updated") or ""
+        if live_updated:
+            _refresh_source_updated(artifacts_dir, strat_id,
+                                    live_updated)
+    except Exception as e:
+        print(f"  WARNING: labeled {strat_id} but could not refresh "
+              f"its source_updated anchor ({safe_error_message(e)}); "
+              "a resume may be refused until re-fetched", file=sys.stderr)
 
 
 def _get_existing_attachments(server, user, token, jira_key):
