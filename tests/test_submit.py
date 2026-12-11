@@ -1207,7 +1207,10 @@ class TestSubmitFailsClosed:
     def test_unresolvable_workload_rejects(self, tmp_dir, monkeypatch):
         """A requested-but-unloadable workload stops submission before
         any Jira write — never falls back to legacy constants."""
-        monkeypatch.setenv("WORKLOAD_ID", "no-such-workload")
+        import pathlib
+        (pathlib.Path(".") / "tmp").mkdir(exist_ok=True)
+        (pathlib.Path(".") / "tmp/pipeline-state.yaml").write_text(
+            yaml.safe_dump({"workload_id": "no-such-workload"}))
         from submit import _current_workload
         with pytest.raises(SystemExit):
             _current_workload()

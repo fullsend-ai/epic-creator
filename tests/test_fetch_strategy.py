@@ -20,6 +20,15 @@ from fetch_strategy import (_find_strategy_attachment, _search_issues,
 from jira_utils import JiraReadError, safe_error_message
 
 
+
+def _bind_workload(root, wid):
+    """Test-side selection: write the binding like a run's state."""
+    import pathlib
+    (pathlib.Path(root) / "tmp").mkdir(exist_ok=True)
+    (pathlib.Path(root) / "tmp/pipeline-state.yaml").write_text(
+        yaml.safe_dump({"workload_id": wid}))
+
+
 class TestFindStrategyAttachment:
     """Tests for _find_strategy_attachment helper."""
 
@@ -776,7 +785,9 @@ class TestWorkloadIntake:
         repo = os.path.join(os.path.dirname(__file__), "..")
         monkeypatch.chdir(tmp_path)
         shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
-        monkeypatch.setenv("WORKLOAD_ID", "rhai-initiative")
+        (tmp_path / "tmp").mkdir(exist_ok=True)
+        (tmp_path / "tmp/pipeline-state.yaml").write_text(
+            yaml.safe_dump({"workload_id": "rhai-initiative"}))
         return tmp_path
 
     def _make_issue(self, key="RHAISTRAT-1234", description="Owner's desc",
@@ -883,7 +894,7 @@ class TestWorkloadIntake:
                                                 monkeypatch):
         """A requested-but-unknown workload stops the fetch — it must
         not silently run the unchecked legacy flow."""
-        monkeypatch.setenv("WORKLOAD_ID", "no-such-workload")
+        _bind_workload(workload_run, "no-such-workload")
         issue = self._make_issue(attachments=[])
         with pytest.raises(SystemExit, match="not in the registry"):
             _write_strategy(issue)
@@ -898,7 +909,9 @@ class TestSkipPolicy:
         repo = os.path.join(os.path.dirname(__file__), "..")
         monkeypatch.chdir(tmp_path)
         shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
-        monkeypatch.setenv("WORKLOAD_ID", "rhai-initiative")
+        (tmp_path / "tmp").mkdir(exist_ok=True)
+        (tmp_path / "tmp/pipeline-state.yaml").write_text(
+            yaml.safe_dump({"workload_id": "rhai-initiative"}))
         return tmp_path
 
     def _issue(self, key, labels):
@@ -963,7 +976,7 @@ class TestIntakeStrictness:
         repo = os.path.join(os.path.dirname(__file__), "..")
         monkeypatch.chdir(tmp_path)
         shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
-        monkeypatch.setenv("WORKLOAD_ID", "rhai-initiative")
+        _bind_workload(tmp_path, "rhai-initiative")
         issue = {"key": "RHAISTRAT-1",
                  "fields": {"summary": "s", "description": "d", "labels": [],
                             "issuelinks": [], "status": {}, "priority": {},
@@ -987,7 +1000,9 @@ class TestFetchFailClosedEdges:
         repo = os.path.join(os.path.dirname(__file__), "..")
         monkeypatch.chdir(tmp_path)
         shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
-        monkeypatch.setenv("WORKLOAD_ID", "rhai-initiative")
+        (tmp_path / "tmp").mkdir(exist_ok=True)
+        (tmp_path / "tmp/pipeline-state.yaml").write_text(
+            yaml.safe_dump({"workload_id": "rhai-initiative"}))
         return tmp_path
 
     def _issue(self, key, labels=None, attachments=None):
@@ -1045,7 +1060,11 @@ class TestFetchFailClosedEdges:
             with pytest.raises(SystemExit, match="--reprocess"):
                 cmd_fetch_one(["RHAISTRAT-1"])
 
-    def test_fetch_one_reprocess_overrides_skip(self, workload_run):
+    def test_fetch_one_reprocess_at_stateless_cli(self, workload_run):
+        """No run in progress — a human at the CLI --reprocess is the
+        operator's own act and stands (the in-run marker requirement is
+        the sibling test)."""
+        os.remove(workload_run / "tmp/pipeline-state.yaml")
         issue = self._issue(
             "RHAISTRAT-1",
             labels=["strat-creator-human-sign-off",
@@ -1111,7 +1130,9 @@ class TestChildEpicsPolicy:
         repo = os.path.join(os.path.dirname(__file__), "..")
         monkeypatch.chdir(tmp_path)
         shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
-        monkeypatch.setenv("WORKLOAD_ID", "rhai-initiative")
+        (tmp_path / "tmp").mkdir(exist_ok=True)
+        (tmp_path / "tmp/pipeline-state.yaml").write_text(
+            yaml.safe_dump({"workload_id": "rhai-initiative"}))
         return tmp_path
 
     def test_bound_workload_enforces_child_epics(self, tmp_path, monkeypatch):
@@ -1121,7 +1142,7 @@ class TestChildEpicsPolicy:
         repo = os.path.join(os.path.dirname(__file__), "..")
         monkeypatch.chdir(tmp_path)
         shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
-        monkeypatch.setenv("WORKLOAD_ID", "rhaistrat-strategy")
+        _bind_workload(tmp_path, "rhaistrat-strategy")
         issue = {"key": "RHAISTRAT-1",
                  "fields": {"summary": "s", "description": "d",
                             "labels": ["strat-creator-human-sign-off",
@@ -1169,7 +1190,7 @@ class TestWorkloadFetchEdges:
         repo = os.path.join(os.path.dirname(__file__), "..")
         monkeypatch.chdir(tmp_path)
         shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
-        monkeypatch.setenv("WORKLOAD_ID", "rhai-initiative")
+        _bind_workload(tmp_path, "rhai-initiative")
         issue = {"key": "RHAISTRAT-1",
                  "fields": {"summary": "s", "description": "d",
                             "labels": ["strat-creator-human-sign-off",
@@ -1191,7 +1212,7 @@ class TestWorkloadFetchEdges:
         repo = os.path.join(os.path.dirname(__file__), "..")
         monkeypatch.chdir(tmp_path)
         shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
-        monkeypatch.setenv("WORKLOAD_ID", "rhaistrat-strategy")
+        _bind_workload(tmp_path, "rhaistrat-strategy")
         issue = {"key": "RHAISTRAT-1",
                  "fields": {"summary": "s", "description": "d",
                             "labels": ["strat-creator-human-sign-off",
@@ -1237,7 +1258,7 @@ class TestContentModes:
         d = tmp_path / "workloads/rhaistrat-strategy.yaml"
         d.write_text(d.read_text().replace(
             "content: attachment-else-description", f"content: {mode}"))
-        monkeypatch.setenv("WORKLOAD_ID", "rhaistrat-strategy")
+        _bind_workload(tmp_path, "rhaistrat-strategy")
         with patch("fetch_strategy.download_attachment", return_value=body):
             return _write_strategy(issue, server="s", user="u", token="t")
 
@@ -1286,7 +1307,7 @@ class TestContentModes:
         d = tmp_path / "workloads/rhaistrat-strategy.yaml"
         d.write_text(d.read_text().replace(
             "content: attachment-else-description", "content: attachment"))
-        monkeypatch.setenv("WORKLOAD_ID", "rhaistrat-strategy")
+        _bind_workload(tmp_path, "rhaistrat-strategy")
         issue = self._issue(attachments=[self._attach("RHAISTRAT-1-strategy.md")])
         with pytest.raises(SystemExit, match="requires Jira"):
             _write_strategy(issue)  # no creds
@@ -1317,7 +1338,6 @@ class TestAutoSelection:
         repo = os.path.join(os.path.dirname(__file__), "..")
         monkeypatch.chdir(tmp_path)
         shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
-        monkeypatch.delenv("WORKLOAD_ID", raising=False)
         return tmp_path
 
     def _issue(self, key, labels, itype="Initiative"):
@@ -1426,7 +1446,6 @@ class TestAutoSelection:
         """Stateless/eval environments without a registry: the unbound
         legacy flow is unchanged."""
         monkeypatch.chdir(tmp_path)
-        monkeypatch.delenv("WORKLOAD_ID", raising=False)
         issue = {
             "key": "RHAISTRAT-4",
             "fields": {"summary": "s",

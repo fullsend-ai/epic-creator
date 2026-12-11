@@ -469,7 +469,7 @@ def _clear_fetch_refusal(key):
 def _auto_select_workload(issue):
     """ADR 0166 selection path 3: the ticket names the workload.
 
-    Without an explicit --workload/WORKLOAD_ID selection, the ticket's
+    Without an explicit --workload selection, the ticket's
     (project, issue_type) picks the descriptor that declares it —
     rfe/strat-creator's type_registry pattern, and the only answer for
     RHAISTRAT, where Features and Initiatives share one key prefix.
