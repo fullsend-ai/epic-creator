@@ -31,7 +31,10 @@ from artifact_utils import read_frontmatter
 
 MAX_WRITE_ATTEMPTS = 3
 ROW_FIELDS = ("status", "epic_count", "score", "error")
-STRAT_ID_RE = re.compile(r"^RHAISTRAT-\d+$")
+STRAT_ID_RE = re.compile(r"^[A-Z][A-Z0-9]*-\d+$")
+# Widened with ADR 0166 (qodo #4): project keys are a workload choice;
+# the pipeline's artifacts admit any tracker-shaped key, so the report
+# must not reject them at the finish line.
 
 
 class ArtifactError(Exception):

@@ -386,10 +386,49 @@ class TestPolicyFileInjection:
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
                         workdir / "workloads")
-        out = self._next_action(workdir, {"phase": "DECOMPOSE",
-                                          "workload_id": "rhai-initiative"})
+        # Binding before dispatch (qodo #1): a bound run's next-action
+        # verifies its saved binding first, so the synthetic state needs
+        # the same full record init --workload writes.
+        from workload import load_registry, policy_digests
+        wl = load_registry()["rhai-initiative"]
+        out = self._next_action(workdir, {
+            "phase": "DECOMPOSE",
+            "workload_id": "rhai-initiative",
+            "workload_version": wl["version"],
+            "workload_digest": wl["_digest"],
+            "workload_policies": policy_digests(wl),
+            "source_digests": {}})
         assert ("POLICY_FILE=workloads/policies/rhai/v1/decompose.md"
                 in out["agents"][0]["vars"])
+
+    def test_changed_policy_refuses_dispatch_before_waves(self, workdir):
+        """qodo #1 regression: a policy file edited mid-run must stop
+        dispatch itself — not launch one more wave under the changed
+        rules and fail only at the next advance."""
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        from workload import load_registry, policy_digests
+        wl = load_registry()["rhai-initiative"]
+        import pipeline_state as ps
+        state = {"phase": "DECOMPOSE",
+                 "workload_id": "rhai-initiative",
+                 "workload_version": wl["version"],
+                 "workload_digest": wl["_digest"],
+                 "workload_policies": policy_digests(wl),
+                 "source_digests": {}}
+        ps._save_state(state)
+        # an edit AFTER init changes the policy digest
+        pol = workdir / "workloads/policies/rhai/v1/decompose.md"
+        pol.write_text(pol.read_text() + "\n<!-- mid-run edit -->\n")
+        (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with pytest.raises(SystemExit):
+                ps.cmd_next_action([])
 
     def test_bound_workload_without_policy_stops_dispatch(self, workdir):
         import shutil

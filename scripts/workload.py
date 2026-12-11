@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 
 import yaml
 import jsonschema
@@ -114,6 +115,17 @@ def load_registry(workloads_dir: pathlib.Path = WORKLOADS_DIR) -> dict:
         _apply_defaults(raw, defaults)
         data = raw
         jsonschema.validate(data, schema)
+        # Compile the effective id_pattern now (qodo #17): a malformed
+        # regex must fail registry loading with the workload named —
+        # not surface mid-run as an intake-day regex error on the first
+        # issue.
+        try:
+            re.compile(data["source"]["id_pattern"])
+        except re.error as e:
+            raise ValueError(
+                f"workload {data['id']}: id_pattern "
+                f"{data['source']['id_pattern']!r} is not a valid regex: "
+                f"{e}")
         wid = data["id"]
         if wid in by_id:
             raise ValueError(f"duplicate workload id: {wid}")
@@ -217,11 +229,14 @@ def current_workload(state_file: pathlib.Path = STATE_FILE) -> dict | None:
         # still carries binding evidence without it did not become a
         # legacy run — it lost its keying field, and running unchecked
         # would silently drop intake checks, the content-mode rules, the
-        # binding, and the gate for the rest of the run.
+        # binding, and the gate for the rest of the run. Evidence is the
+        # keys init --workload alone writes; source_digests is NOT
+        # evidence (qodo #5): legacy runs record those at FETCH too, so
+        # counting them would brick a run that never asked for a
+        # workload.
         if not state.get("workload_id") and any(
                 state.get(k) for k in ("workload_digest",
-                                       "workload_policies",
-                                       "source_digests")):
+                                       "workload_policies")):
             raise SystemExit(
                 f"workload: pipeline state {state_file} carries bound-run "
                 f"evidence but no workload_id — refusing to run the "

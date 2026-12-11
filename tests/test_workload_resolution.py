@@ -81,3 +81,35 @@ class TestStateAuthority:
         monkeypatch.setenv("WORKLOAD_ID", "rhai-initiative")
         with pytest.raises(SystemExit, match="chose no workload"):
             current_workload()
+
+
+class TestDowngradeGuardEvidence:
+    def test_legacy_state_with_source_digests_runs(self, tmp_path,
+                                                   monkeypatch):
+        """qodo #5: legacy runs record source digests at FETCH too —
+        they are not bound-run evidence, and counting them bricked a
+        plain legacy run at submit (the 2026-12-11 CI dry run)."""
+        import sys
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "tmp").mkdir()
+        (tmp_path / "tmp/pipeline-state.yaml").write_text(yaml.dump(
+            {"phase": "DECOMPOSE", "source_digests": {"RHAISTRAT-1": "ab"}}))
+        monkeypatch.delenv("WORKLOAD_ID", raising=False)
+        import importlib
+        import workload
+        importlib.reload(workload)
+        assert workload.current_workload() is None
+
+    def test_binding_without_workload_id_still_refuses(self, tmp_path,
+                                                       monkeypatch):
+        import sys
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "tmp").mkdir()
+        (tmp_path / "tmp/pipeline-state.yaml").write_text(yaml.dump(
+            {"workload_digest": "deadbeef"}))
+        monkeypatch.delenv("WORKLOAD_ID", raising=False)
+        import importlib
+        import workload
+        importlib.reload(workload)
+        with pytest.raises(SystemExit, match="no workload_id"):
+            workload.current_workload()
