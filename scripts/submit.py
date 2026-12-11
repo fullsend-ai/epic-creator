@@ -65,7 +65,6 @@ from jira_utils import (
 
 TARGET_PROJECT = "RHAI"
 TARGET_ISSUE_TYPE = "Epic"
-TARGET_CREATED_LABEL = "epic-creator-auto-created"
 
 PRIORITY_MAP = {
     "P0": "Critical",
@@ -1038,14 +1037,7 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
                                  fields=["issuelinks"])
             if not isinstance(strategy, dict) or strategy.get("key") != strat_id:
                 raise JiraReadError("Jira did not return the requested strategy.")
-            if has_existing_epics(
-                    strategy, server, user, token,
-                    identity=_current_workload() and {
-                        "project": _from_workload(
-                            ("submission", "project"), TARGET_PROJECT),
-                        "created_label": _from_workload(
-                            ("submission", "labels", "created"),
-                            TARGET_CREATED_LABEL)}):
+            if has_existing_epics(strategy, server, user, token):
                 failure = "Strategy already has linked epics."
                 recovery = (
                     "Review the existing epics instead of submitting a fresh "

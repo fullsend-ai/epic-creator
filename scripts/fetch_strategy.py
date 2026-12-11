@@ -208,21 +208,6 @@ def content_fingerprint(fields, body, components, workload):
     return hashlib.sha256(canon.encode()).hexdigest()
 
 
-def _child_identity(workload):
-    """The own-children gate for block/skip checks (qodo #14).
-
-    rfe-creator's pattern: block only on children this station created —
-    named by our created label in the submission project, any Jira type.
-    Legacy (no workload) keeps main's type rule instead."""
-    if not workload:
-        return None
-    sub = workload.get("submission") or {}
-    labels = sub.get("labels") or {}
-    return {"project": sub.get("project", "RHAI"),
-            "created_label": labels.get(
-                "created", "epic-creator-auto-created")}
-
-
 def resolve_source_body(issue_data, workload, server=None, user=None,
                         token=None):
     """The strategy body per the workload's `content` mode (ADR 0166).
@@ -558,6 +543,7 @@ def cmd_fetch(args):
     skipped = 0
     processed_skipped = 0
     failed_checks = 0
+    attachment_skipped = 0
     workload = _current_workload()
     if workload is None and issues:
         workload = _auto_select_workload(issues[0])
@@ -588,21 +574,23 @@ def cmd_fetch(args):
         # Door checks (ADR 0166) run in the selection loop so a mismatch
         # fails the fetch before any strategy artifact or ID is published.
         _check_intake(issue, workload)
-        # Attachment availability too: under content mode attachment,
-        # a missing attachment must abort the batch before any strategy
-        # file is written, not mid-way through the write loop.
+        # Attachment availability: under content mode attachment a
+        # missing attachment SKIPS the ticket (ADR 0166: "a missing
+        # attachment means skip"), exactly like the other policy skips —
+        # one unhealthy ticket must not abort a batch of healthy ones.
+        # The ADR-conformance audit caught this aborting the batch.
         if workload:
             mode = workload.get("source", {}).get("content", "combined")
             if mode == "attachment" and not _find_strategy_attachment(
                     issue["fields"].get("attachment"), key, workload):
-                raise SystemExit(
-                    f"{key}: strategy attachment missing and content "
-                    f"mode is attachment for workload {workload.get('id')}")
+                print(f"Skipped {key}: strategy attachment missing "
+                      f"(content mode is attachment for workload "
+                      f"{workload.get('id')})", file=sys.stderr)
+                attachment_skipped += 1
+                continue
         if opts.skip_if_has_epics or enforce_child_epics:
             try:
-                has_epics = _has_existing_epics(issue, server, user,
-                                                token,
-                                                identity=_child_identity(workload))
+                has_epics = _has_existing_epics(issue, server, user, token)
             except (JiraReadError, ValueError, OSError, http.client.HTTPException) as e:
                 print(f"WARNING: Skipped {key}: could not check existing epics: "
                       f"{safe_error_message(e)}", file=sys.stderr)
@@ -625,6 +613,9 @@ def cmd_fetch(args):
         if not selected:
             raise JiraReadError(
                 "No strategies fetched and some existing-epic checks failed.")
+    if attachment_skipped:
+        print(f"Skipped {attachment_skipped} strategies with missing "
+              "attachments", file=sys.stderr)
 
     # Complete all skip checks before writing any new strategy inputs or IDs.
     for issue in selected:
@@ -679,6 +670,20 @@ def cmd_fetch_one(args):
     workload = _current_workload()
     if workload is None:
         workload = _auto_select_workload(issue)
+    # Content-mode attachment with a missing attachment is a terminal
+    # skip (ADR 0166) — the refusal marker stops the wave instead of
+    # leaving the dispatcher polling a file that will never exist.
+    if workload and workload.get("source", {}).get("content",
+                                                   "combined") == "attachment" \
+            and not _find_strategy_attachment(
+                issue["fields"].get("attachment"), opts.key, workload):
+        _write_fetch_refusal(
+            opts.key,
+            f"{opts.key}: strategy attachment missing (content mode is "
+            f"attachment for workload {workload.get('id')}) — skip")
+        raise SystemExit(
+            f"{opts.key}: strategy attachment missing (content mode is "
+            f"attachment for workload {workload.get('id')})")
     _guard_reprocess(opts.reprocess, key=opts.key)
 
     def _refuse(message):
@@ -696,8 +701,7 @@ def cmd_fetch_one(args):
             _refuse(f"{opts.key}: already processed ({plabel}); pass "
                     "--reprocess to fetch it again")
         if src.get("skip_policy") == "child-epics":
-            if _has_existing_epics(issue, server, user,
-                                   identity=_child_identity(workload)):
+            if _has_existing_epics(issue, server, user, token):
                 _refuse(f"{opts.key}: already has linked epics "
                         "(skip_policy: child-epics); pass --reprocess to "
                         "fetch it anyway")
