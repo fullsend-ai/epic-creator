@@ -29,3 +29,5 @@ document you read.
 Do not decompose the strategy, draft epics, or touch Jira. Do not return a
 summary. Your work is complete when `RESULT` exists and passes verification
 and the completion marker exists.
+
+When your work is complete, your final message must be exactly: `DONE {ID}` — one line, nothing else. The dispatcher's wave completes only when every launched agent's process has exited, and your final message is its result.

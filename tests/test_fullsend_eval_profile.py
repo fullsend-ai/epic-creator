@@ -281,7 +281,7 @@ def test_dispatcher_turn_discipline_fails_check_output_then_wait_compound_comman
                 {
                     "command": (
                         "fullsend-check-output agent-result.json; "
-                        "python3 scripts/pipeline_state.py wait-for-wave"
+                        "python3 scripts/pipeline_state.py advance"
                     )
                 },
             ),
@@ -306,14 +306,14 @@ def test_dispatcher_turn_discipline_fails_resumed_pipeline_next_action():
     assert not passed
 
 
-def test_dispatcher_turn_discipline_fails_resumed_pipeline_wait_for_wave():
+def test_dispatcher_turn_discipline_fails_resumed_pipeline_advance():
     passed, _ = _run_dispatcher_turn_discipline(
         [
             _init_event(),
             _init_event(),
             _tool_event(
                 "Bash",
-                {"command": "python3 scripts/pipeline_state.py wait-for-wave"},
+                {"command": "python3 scripts/pipeline_state.py advance"},
             ),
         ]
     )

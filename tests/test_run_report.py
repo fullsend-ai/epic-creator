@@ -48,6 +48,11 @@ def _summary(workdir, epic_count):
     _write_md(workdir / f"artifacts/epic-tasks/{SID}-decomposition.md",
               {"parent_strat": SID, "epic_count": epic_count,
                "critical_path_length": 3, "decompose_complete": True})
+    # The publish-path gate (#85) requires the tree to carry exactly the
+    # claimed epics, so fixtures that model a publish flow must write them.
+    for i in range(1, (epic_count if isinstance(epic_count, int) else 0) + 1):
+        _write_md(workdir / f"artifacts/epic-tasks/{SID}-E{i:03d}.md",
+                  {"epic_id": f"{SID}-E{i:03d}"})
 
 
 def _review(workdir, **data):
@@ -493,8 +498,21 @@ class TestLateWriterAfterDone:
             12, "passed", 13)
 
     def _late_writes(self, workdir):
+        # A coherent rewrite downsizes: the summary claims 7 epics and the
+        # tree carries 7. A tree that claims a count it does not carry is
+        # the #85 deletion case, which the publish gate refuses outright.
+        for i in range(8, 13):
+            (workdir / f"artifacts/epic-tasks/{SID}-E{i:03d}.md").unlink()
         _summary(workdir, 7)
         _review(workdir, score=12, **{"pass": False})
+
+    def _force_done(self, workdir):
+        # set-phase refuses DONE (issue #85), so a state that skipped REPORT
+        # is simulated by editing the state file directly.
+        path = workdir / "tmp/pipeline-state.yaml"
+        state = yaml.safe_load(path.read_text())
+        state["phase"] = "DONE"
+        path.write_text(yaml.dump(state))
 
     def test_late_writes_do_not_leave_a_contradicting_published_report(
             self, pipeline_dir, tmp_path, monkeypatch):
@@ -516,12 +534,13 @@ class TestLateWriterAfterDone:
             self, pipeline_dir, tmp_path):
         """The publisher alone does not need REPORT to have run.
 
-        A direct ``set-phase DONE`` skips REPORT, but that state never reaches
-        publication in Fullsend: see the validator-gate test below.
+        A state that skipped REPORT never reaches publication in Fullsend
+        (the validator gate fails it — see the validator-gate test below);
+        the publisher still regenerates the report the state promised.
         """
         _summary(pipeline_dir, 12)
         _review(pipeline_dir, score=13, **{"pass": True})
-        assert _pipeline(pipeline_dir, "set-phase", "DONE").returncode == 0
+        self._force_done(pipeline_dir)
         assert not (pipeline_dir / REPORT).exists()
         self._late_writes(pipeline_dir)
         target, result = _publish_with_post_script(tmp_path, pipeline_dir)
@@ -529,17 +548,15 @@ class TestLateWriterAfterDone:
         row = yaml.safe_load((target / REPORT).read_text())["results"][0]
         assert (row["epic_count"], row["status"], row["score"]) == (
             7, "failed", 12)
-
     def test_validator_gate_blocks_direct_set_phase_done(
             self, pipeline_dir, tmp_path):
         """The real gate: a DONE state with no report fails validation."""
         _summary(pipeline_dir, 12)
         _review(pipeline_dir, score=13, **{"pass": True})
-        assert _pipeline(pipeline_dir, "set-phase", "DONE").returncode == 0
+        self._force_done(pipeline_dir)
         result = _validate(tmp_path, pipeline_dir)
         assert result.returncode != 0
         assert "run report is missing" in result.stdout
-
     def test_validator_gate_passes_stale_report_and_publisher_repairs_it(
             self, pipeline_dir, tmp_path):
         self._reach_done(pipeline_dir)
@@ -553,7 +570,6 @@ class TestLateWriterAfterDone:
         row = yaml.safe_load((target / REPORT).read_text())["results"][0]
         assert (row["epic_count"], row["status"], row["score"]) == (
             7, "failed", 12)
-
     def test_unpublishable_artifacts_fail_the_post_script(
             self, pipeline_dir, tmp_path):
         self._reach_done(pipeline_dir)
@@ -578,6 +594,76 @@ class TestLateWriterAfterDone:
         assert (target / REPORT).read_text() == "previous report\n"
         assert not (target / "tmp/pipeline-state.yaml").exists()
         assert not (target / "artifacts/epic-tasks").exists()
+
+    def test_publish_gate_refuses_a_deleted_epic_file(
+            self, pipeline_dir, tmp_path):
+        """#85: the tree must carry what its summary claims. A deletion after
+        the summary was written is the case-002 damage shape; the publisher
+        must refuse the whole snapshot, not regenerate a report around it."""
+        self._reach_done(pipeline_dir)
+        (pipeline_dir / f"artifacts/epic-tasks/{SID}-E012.md").unlink()
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode != 0
+        assert "epic_count is 12 but artifacts/epic-tasks holds 11" in (
+            result.stderr + result.stdout)
+        # No report was published for the contradictory tree.
+        assert not (target / REPORT).exists()
+
+    def test_publish_gate_refuses_a_summary_without_a_count(
+            self, pipeline_dir, tmp_path):
+        """#85: an existing summary reaching publication without its required
+        epic_count is an invalid snapshot, not an exempt strategy."""
+        self._reach_done(pipeline_dir)
+        _write_md(pipeline_dir / f"artifacts/epic-tasks/{SID}-decomposition.md",
+                  {"parent_strat": SID, "critical_path_length": 3,
+                   "decompose_complete": True})
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode != 0
+        assert "published without an integer epic_count" in (
+            result.stderr + result.stdout)
+
+    def test_publish_fails_closed_when_the_epic_dir_is_gone(
+            self, pipeline_dir, tmp_path):
+        """#85: a tree that cannot be verified must never publish. The row
+        builder refuses the gutted tree outright; the enumeration path's
+        own fail-closed behavior is covered by
+        test_count_epic_files_fails_closed."""
+        self._reach_done(pipeline_dir)
+        shutil.rmtree(pipeline_dir / "artifacts" / "epic-tasks")
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode != 0
+        assert "FAIL: cannot publish a consistent run report" in (
+            result.stderr + result.stdout)
+
+
+    def test_publish_allows_an_error_review_without_a_summary(
+            self, pipeline_dir, tmp_path):
+        """An error review with no decomposition summary is a supported row
+        (status "error", no epic_count); it must not block publication."""
+        self._reach_done(pipeline_dir)
+        (pipeline_dir / f"artifacts/epic-tasks/{SID}-decomposition.md"
+         ).unlink()
+        for i in range(1, 13):
+            (pipeline_dir / f"artifacts/epic-tasks/{SID}-E{i:03d}.md"
+             ).unlink()
+        _review(pipeline_dir, error="decomposition summary missing",
+                score=0, **{"pass": False})
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode == 0, result.stderr + result.stdout
+        assert (target / REPORT).exists()
+
+    def test_publish_refuses_an_error_review_with_a_countless_summary(
+            self, pipeline_dir, tmp_path):
+        """An error review does not exempt a summary that lacks its count."""
+        self._reach_done(pipeline_dir)
+        _write_md(pipeline_dir / f"artifacts/epic-tasks/{SID}-decomposition.md",
+                  {"parent_strat": SID, "critical_path_length": 3,
+                   "decompose_complete": True})
+        _review(pipeline_dir, error="timeout", score=0, **{"pass": False})
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode != 0
+        assert "published without an integer epic_count" in (
+            result.stderr + result.stdout)
 
     def test_publisher_crash_leaves_previous_target_untouched(
             self, pipeline_dir, tmp_path):
@@ -761,6 +847,53 @@ class TestLateWriterAfterDone:
         (pipeline_dir / "tmp/pipeline-all-ids.txt").unlink()
         _, result = _publish_with_post_script(tmp_path, pipeline_dir)
         assert result.returncode != 0
+
+
+def test_epic_name_pattern_parity(tmp_path, monkeypatch):
+    """The host gate's epic-name rule and compute_dag_metrics.find_epics
+    decide the same count — the claim and the tree — on opposite sides of
+    the trust boundary, where importing one from the other is not allowed
+    (see publish-run-report.py's docstring). They are duplicated on
+    purpose; THIS test is the sync hook: if either rule changes, this goes
+    red before the two sides can disagree in production. Corpus from the
+    #110/#118 era: same-key-extension cousins, sidecars, the summary
+    itself, noncanonical digits and branch letters. check_epic_list
+    deliberately matches more loosely (it flags candidates) and
+    repository_resolution's cleanup globs deliberately include sidecar
+    cousins; both are out of parity scope by design."""
+    import compute_dag_metrics
+    monkeypatch.chdir(tmp_path)
+    sid = "RHAISTRAT-9002"
+    corpus = [
+        (f"{sid}-E001.md", True),
+        (f"{sid}-E100.md", True),
+        (f"{sid}-BRANCH-A-E001.md", True),
+        (f"{sid}-E001-ai-signals.md", False),      # sidecar
+        (f"{sid}-decomposition.md", False),          # the summary itself
+        (f"{sid}-E12.md", False),                    # not 3 digits
+        (f"{sid}-E1234.md", False),                  # more than 3 digits
+        (f"{sid}-BRANCH-AB-E001.md", False),         # one branch letter only
+        (f"{sid}-E001.ai-signals.md", False),        # suffix tricks
+        (f"RHAISTRAT-90021-E001.md", False),         # key extension cousin
+        ("RHAISTRAT-9002E001.md", False),            # missing separator
+        (f"{sid}-E001.md\n", False),                  # trailing-newline name
+    ]
+    for name, should_count in corpus:
+        epic_dir = tmp_path / "artifacts" / "epic-tasks"
+        epic_dir.mkdir(parents=True, exist_ok=True)
+        (epic_dir / name).write_text("body\n")
+        assert len(compute_dag_metrics.find_epics(sid)) == (
+            1 if should_count else 0), name
+        assert publisher._count_epic_files(str(tmp_path), sid) == (
+            1 if should_count else 0), name
+        (epic_dir / name).unlink()
+
+
+def test_count_epic_files_fails_closed(tmp_path):
+    """A directory that cannot be enumerated is a refusal, not a bypass."""
+    with pytest.raises(publisher.ReportError) as e:
+        publisher._count_epic_files(tmp_path, "RHAISTRAT-1")
+    assert "cannot enumerate artifacts/epic-tasks" in str(e.value)
 
 
 class TestPublisherMatchesGenerator:
@@ -1169,13 +1302,12 @@ class TestZeroStrategyRun:
         result = self._init(pipeline_dir)
         assert result.returncode == 0, result.stderr
         assert not ids.exists()
-        assert _pipeline(pipeline_dir, "set-phase", "REPORT").returncode == 0
-        result = _pipeline(pipeline_dir, "run-phase")
-        assert result.returncode != 0
-        assert "No IDs to report on" in result.stderr
+        result = _pipeline(pipeline_dir, "set-phase", "REPORT")
+        assert result.returncode == 1
+        assert "zero-strategy" in result.stderr
+        assert _pipeline(pipeline_dir, "get-phase").stdout.strip() == "INIT"
         assert not (pipeline_dir / "artifacts/decompose-runs").exists() or \
             not list((pipeline_dir / "artifacts/decompose-runs").glob("*"))
-
     def test_empty_ids_file_written_after_init_is_accepted(
             self, pipeline_dir):
         result = self._init(pipeline_dir)

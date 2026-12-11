@@ -475,3 +475,5 @@ Otherwise, write each branch epic **exactly like a main-plan epic (Step 8b)** â€
 Document branches in the decomposition summary. `epic_count` counts every epic file, including branch files. `critical_path_length` is the number of epics on the longest dependency chain among main-plan epics only; branch chains are not counted. `scripts/compute_dag_metrics.py` sets both.
 
 Do not return a summary. Your work is complete when the decomposition summary and all epic files exist in `artifacts/epic-tasks/`.
+
+When your work is complete, your final message must be exactly: `DONE {ID}` â€” one line, nothing else. The dispatcher's wave completes only when every launched agent's process has exited, and your final message is its result.

@@ -6,12 +6,12 @@ Phase tracking, config, and transition logic for epic-decompose.
 Usage:
     python3 scripts/pipeline_state.py init [--batch-size N] [--headless]
     python3 scripts/pipeline_state.py get-phase
-    python3 scripts/pipeline_state.py set-phase <PHASE>
+    python3 scripts/pipeline_state.py set-phase BATCH_START | REPORT
     python3 scripts/pipeline_state.py get-phase-config
     python3 scripts/pipeline_state.py run-phase
     python3 scripts/pipeline_state.py advance [--dry-run]
     python3 scripts/pipeline_state.py set-wave <IDs>
-    python3 scripts/pipeline_state.py set key=value ...
+    python3 scripts/pipeline_state.py set total_batches=<M>
     python3 scripts/pipeline_state.py get <key>
     python3 scripts/pipeline_state.py status
     python3 scripts/pipeline_state.py diagnose
@@ -23,6 +23,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 
 import yaml
@@ -34,6 +35,38 @@ from repository_paths import MANIFEST_PATH, marker_path, request_path, result_pa
 STATE_FILE = "tmp/pipeline-state.yaml"
 WAVE_IDS_FILE = "tmp/pipeline-wave-ids.txt"
 DISPATCH_MARKER = "tmp/.dispatch-marker"
+PHASE_ENTRY_FILE = "tmp/pipeline-phase-entry.txt"
+
+# Claude Code's own concurrent-subagent ceiling. Waves larger than this are
+# rejected by the runtime ("Concurrent subagent limit reached. Do not
+# retry"), so wave sizing must respect it (#85).
+DEFAULT_SUBAGENT_CAP = 20
+
+# Phases that revisit work an earlier cycle of the SAME run already produced
+# (revise / re-review / re-revision). Only these take the phase-entry
+# freshness floor: the stale-artifact trust it guards — a passed review or
+# revised summary from an earlier cycle read as this cycle's output — only
+# arises here. FETCH/DECOMPOSE/REVIEW_DECOMP are re-entered solely by the
+# ERROR_COLLECT batch retry, where surviving outputs are absent (pending)
+# or error-flagged (error), never silently stale-passes; FETCH inputs are
+# also legitimately preloaded before init by the eval harness (#85).
+CYCLE_PHASES = {"REVISE_DECOMP", "RE_REVIEW", "RE_REVISE"}
+
+# The only keys ``pipeline_state.py set`` may write (#85). An allowlist,
+# not a denylist: every other key in tmp/pipeline-state.yaml is
+# state-machine-owned (including keys added later), so a generic write
+# fails closed instead of waiting for someone to fence it.
+SETTABLE_KEYS = {"total_batches"}
+
+# Dispatch attempts per strategy id within one phase entry (#85): a
+# blocking agent that returns without completing keeps its phase pending,
+# and relaunching it forever would burn the job until its wall clock runs
+# out. Capped ids are withheld from further waves — never dropped:
+# advancing past a revise-phase artifact that is merely stale would
+# resurrect the #85 failure. Once only capped ids remain, next-action
+# exits non-zero: ERROR_COLLECT is never reached, and the next idempotent
+# scheduled run owns recovery.
+MAX_LAUNCH_ATTEMPTS = 3
 
 MAX_NEXT_ACTION_ITERATIONS = 50
 
@@ -187,6 +220,46 @@ def _write_ids(path, ids):
     with open(path, "w") as f:
         for id_ in ids:
             f.write(f"{id_}\n")
+
+
+def _subagent_cap():
+    try:
+        return max(1, int(os.environ.get("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS",
+                                         str(DEFAULT_SUBAGENT_CAP))))
+    except ValueError:
+        return DEFAULT_SUBAGENT_CAP
+
+
+def _stamp_phase_entry(state):
+    """Freshness anchor (#85): the timestamp the pipeline entered the current
+    phase. check_id counts an artifact older than this anchor as pending, so
+    a revise/re-review cycle can never advance on a file written by an
+    earlier cycle — the class the production lifetime audit documented
+    (rfe-creator's AISDLC-33 fix, reduced to the part that still applies:
+    the barrier itself is the blocking Agent call, so only the stale-cycle
+    trust remains to anchor). Stamped once per phase entry; a repeated
+    next-action in the same phase never rewrites it."""
+    phase = state["phase"]
+    if state.get("phase_entry_for") == phase:
+        return state.get("phase_entry_ns") or state.get("phase_entry_ts")
+    now_ns = time.time_ns()
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    state["phase_entry_for"] = phase
+    state["phase_entry_ts"] = ts
+    # Nanosecond resolution: a whole-second floor would admit a same-second
+    # file written just before the stamp.
+    state["phase_entry_ns"] = now_ns
+    state["launch_attempts"] = {}
+    os.makedirs(os.path.dirname(PHASE_ENTRY_FILE) or "tmp", exist_ok=True)
+    with open(PHASE_ENTRY_FILE, "w") as f:
+        f.write(ts)
+    return now_ns
+
+
+def _set_phase(state, next_phase):
+    state["phase"] = next_phase
+    _stamp_phase_entry(state)
+    _save_state(state)
 
 
 def _copy_ids(src, dst):
@@ -637,12 +710,33 @@ def cmd_get_phase(args):
 
 
 def cmd_set_phase(args):
-    if not args or args[0] not in PHASES:
-        print(f"Usage: set-phase <PHASE>\nValid phases: {', '.join(PHASES)}",
+    # Two jumps are valid, both only straight after init. BATCH_START starts
+    # the pipeline. REPORT is the zero-strategy shortcut: it also requires
+    # that discovery wrote an empty IDs file this run (init deletes stale
+    # ones). Every other phase is reached through next-action, so no phase
+    # — the checks before DONE included — can be skipped (#85 phase-jump
+    # guard, carried from the #89 design).
+    if args in (["BATCH_START"], ["REPORT"]):
+        state = _load_state()
+        if state.get("phase") != "INIT":
+            print(f"set-phase {args[0]} is only valid straight after init,"
+                  f" not from phase {state.get('phase')}.", file=sys.stderr)
+            sys.exit(1)
+    else:
+        print("Usage: set-phase BATCH_START | set-phase REPORT\n"
+              "set-phase only starts the pipeline (BATCH_START), or, for a"
+              " zero-strategy run, jumps to REPORT. Every other phase is"
+              " reached through next-action; phases cannot be skipped.",
               file=sys.stderr)
         sys.exit(1)
-    state = _load_state()
+    if args == ["REPORT"]:
+        ids_file = "tmp/pipeline-all-ids.txt"
+        if not os.path.exists(ids_file) or _read_ids(ids_file):
+            print("set-phase REPORT is only valid for a zero-strategy run:"
+                  f" {ids_file} must exist and be empty.", file=sys.stderr)
+            sys.exit(1)
     state["phase"] = args[0]
+    _stamp_phase_entry(state)
     _save_state(state)
     print(args[0])
 
@@ -660,7 +754,8 @@ def cmd_get_phase_config(args):
     if config.get("type") == "agent":
         max_concurrent = int(state.get("batch_size", 25))
         n_parallel = len(config.get("parallel", []))
-        config["wave_size"] = max(1, max_concurrent // (1 + n_parallel))
+        config["wave_size"] = max(1, min(max_concurrent, _subagent_cap())
+                                   // (1 + n_parallel))
     print(yaml.dump(config, default_flow_style=False, sort_keys=False),
           end="")
 
@@ -732,8 +827,7 @@ def cmd_next_action(args):
         # --- Noop: advance and loop ---
         if phase_type == "noop":
             next_phase, summary = advance(state)
-            state["phase"] = next_phase
-            _save_state(state)
+            _set_phase(state, next_phase)
             print(summary, file=sys.stderr)
             continue
 
@@ -745,8 +839,7 @@ def cmd_next_action(args):
                 if marker_phase == phase:
                     os.remove(DISPATCH_MARKER)
                     next_phase, summary = advance(state)
-                    state["phase"] = next_phase
-                    _save_state(state)
+                    _set_phase(state, next_phase)
                     print(summary, file=sys.stderr)
                     continue
                 else:
@@ -769,24 +862,51 @@ def cmd_next_action(args):
                     phases_to_check.append(p["poll_phase"])
 
             remaining = []
+            # Freshness floor applies only to phases that revisit work an
+            # earlier cycle produced: single-visit phases (FETCH included)
+            # accept preloaded inputs that predate phase entry — the eval
+            # harness provisions strategy files before init (#85).
+            since = (state.get("phase_entry_ns") or
+                     state.get("phase_entry_ts")) \
+                if phase in CYCLE_PHASES else None
             for strat_id in all_ids:
                 for pphase in phases_to_check:
-                    if check_id(pphase, strat_id) == "pending":
+                    if check_id(pphase, strat_id, since=since) == "pending":
                         remaining.append(strat_id)
                         break
+
+            # Bounded relaunch (#85): a blocking agent that returns without
+            # completing keeps its strategy pending forever; relaunching it
+            # past MAX_LAUNCH_ATTEMPTS would burn the job's wall clock on a
+            # deterministic failure. Cap it, fail the run loudly, and leave
+            # recovery to the scheduled idempotent rerun — never let later
+            # phases consume the incomplete artifact.
+            attempts = state.get("launch_attempts") or {}
+            capped = [i for i in remaining
+                      if attempts.get(i, 0) >= MAX_LAUNCH_ATTEMPTS]
+            if capped:
+                if len(capped) == len(remaining):
+                    print(f"next-action: strategies failed"
+                          f" {MAX_LAUNCH_ATTEMPTS} launches in phase"
+                          f" {phase} and remain pending:"
+                          f" {', '.join(capped)}. Stop the run and report"
+                          " it; do not advance, do not do their work"
+                          " yourself.", file=sys.stderr)
+                    sys.exit(1)
+                remaining = [i for i in remaining if i not in set(capped)]
 
             if not remaining:
                 if config.get("post_verify"):
                     _run_script(config["post_verify"])
                 next_phase, summary = advance(state)
-                state["phase"] = next_phase
-                _save_state(state)
+                _set_phase(state, next_phase)
                 print(summary, file=sys.stderr)
                 continue
 
             max_concurrent = int(state.get("batch_size", 25))
             n_parallel = len(config.get("parallel", []))
-            wave_size = max(1, max_concurrent // (1 + n_parallel))
+            wave_size = max(1, min(max_concurrent, _subagent_cap())
+                                 // (1 + n_parallel))
 
             wave_ids = remaining[:wave_size]
             wave_num = 1 + (len(all_ids) - len(remaining)) // wave_size
@@ -797,7 +917,13 @@ def cmd_next_action(args):
                     cmd = config["pre_script"].replace("{ID}", strat_id)
                     _run_script(cmd)
 
+            attempts = state.get("launch_attempts") or {}
+            for strat_id in wave_ids:
+                attempts[strat_id] = attempts.get(strat_id, 0) + 1
+            state["launch_attempts"] = attempts
+
             _write_ids(WAVE_IDS_FILE, wave_ids)
+            _save_state(state)
 
             agents = []
             for strat_id in wave_ids:
@@ -845,57 +971,7 @@ def cmd_next_action(args):
     sys.exit(1)
 
 
-def cmd_wait_for_wave(args):
-    if not os.path.exists(WAVE_IDS_FILE):
-        print("wait-for-wave: no wave file found"
-              f" ({WAVE_IDS_FILE}). Run next-action first.",
-              file=sys.stderr)
-        sys.exit(1)
-
-    wave_ids = _read_ids(WAVE_IDS_FILE)
-    if not wave_ids:
-        print("wait-for-wave: wave file is empty."
-              " All agents may already be complete.",
-              file=sys.stderr)
-        return
-
-    state = _load_state()
-    phase = state["phase"]
-    config = PHASE_CONFIG.get(phase, {"type": "noop"})
-
-    poll_phase = config.get("poll_phase")
-    if not poll_phase:
-        print(f"wait-for-wave: phase {phase} has no poll_phase",
-              file=sys.stderr)
-        sys.exit(1)
-
-    cmd_parts = [
-        sys.executable,
-        os.path.join(os.path.dirname(__file__),
-                     "check_decompose_progress.py"),
-        "--wait",
-        "--max-wait", "90",
-        "--phase", poll_phase,
-    ]
-    for p in config.get("parallel", []):
-        if p.get("poll_phase"):
-            cmd_parts.extend(["--also-phase", p["poll_phase"]])
-    if not state.get("headless", True):
-        cmd_parts.append("--fast-poll")
-    cmd_parts.extend(["--id-file", WAVE_IDS_FILE])
-
-    result = subprocess.run(cmd_parts)
-    if result.returncode == 0:
-        return
-    if result.returncode == 3:
-        print("Re-run: python3 scripts/pipeline_state.py wait-for-wave")
-        sys.exit(3)
-    print(f"wait-for-wave: check_decompose_progress.py exited with"
-          f" code {result.returncode}", file=sys.stderr)
-    sys.exit(result.returncode)
-
-
-def _check_agent_phase_complete(config):
+def _check_agent_phase_complete(config, since=None):
     ids_file = config.get("ids_file")
     poll_phase = config.get("poll_phase")
     if not ids_file or not poll_phase:
@@ -910,7 +986,7 @@ def _check_agent_phase_complete(config):
             phases_to_check.append(p["poll_phase"])
     for phase in phases_to_check:
         for strat_id in ids:
-            if check_id(phase, strat_id) == "pending":
+            if check_id(phase, strat_id, since=since) == "pending":
                 return False
     return True
 
@@ -935,28 +1011,43 @@ def cmd_advance(args):
                   f" not current phase {phase}", file=sys.stderr)
             sys.exit(1)
     if phase_type == "agent" and not dry_run:
-        if not _check_agent_phase_complete(config):
+        since = ((state.get("phase_entry_ns") or
+                  state.get("phase_entry_ts"))
+                 if phase in CYCLE_PHASES else None)
+        if not _check_agent_phase_complete(config, since=since):
             print(f"advance: agent phase {phase} has pending agents."
                   f" Run: python3 scripts/pipeline_state.py"
-                  f" wait-for-wave",
+                  f" next-action",
                   file=sys.stderr)
             sys.exit(1)
     next_phase, summary = advance(state, dry_run=dry_run)
     if not dry_run:
-        state["phase"] = next_phase
-        _save_state(state)
+        _set_phase(state, next_phase)
     print(summary)
 
 
 def cmd_set(args):
     if not args:
-        print("Usage: set key=value ...", file=sys.stderr)
+        print("Usage: set total_batches=<M>", file=sys.stderr)
         sys.exit(1)
     state = _load_state()
     for arg in args:
         if "=" not in arg:
             print(f"Invalid key=value: {arg}", file=sys.stderr)
             sys.exit(1)
+        if arg.split("=", 1)[0] not in SETTABLE_KEYS:
+            # An allowlist, not a denylist (#85): every other key — the
+            # phase, the freshness anchor, the relaunch counters, and
+            # anything the state machine adds later — is owned by the
+            # state machine. `set` exists for the dispatcher-computed
+            # setup values in SETTABLE_KEYS only.
+            print("set: only " + ", ".join(sorted(SETTABLE_KEYS)) +
+                  " may be set; every other key is state-machine-owned."
+                  " Use set-phase BATCH_START to start the pipeline;"
+                  " every other phase is reached through next-action.",
+                  file=sys.stderr)
+            sys.exit(1)
+    for arg in args:
         k, v = arg.split("=", 1)
         if v.isdigit():
             v = int(v)
@@ -1040,8 +1131,17 @@ Resume the dispatch loop:
   2. If action == done: exit loop, run teardown
   3. If action == run_script: python3 scripts/pipeline_state.py run-phase, then go to 1
   4. If action == launch_wave:
-     a. For each agent in agents: launch background Agent(prompt=vars + "\\n\\nRead " + prompt_file + " and follow all instructions exactly.", subagent_type if present)
-     b. python3 scripts/pipeline_state.py wait-for-wave (re-run on exit 3), then go to 1"""
+     a. In ONE message, launch a blocking Agent call per entry in agents
+        (prompt = vars + "\\n\\nRead " + prompt_file + " and follow all
+        instructions exactly.", subagent_type if present). Never set
+        run_in_background, and never split a wave across messages.
+     b. Your turn resumes only when every launched agent's process has
+        exited and returned. Then go to 1: next-action verifies the
+        artifacts and advances. A result that is not the agent's final
+        "DONE {ID}" line usually means it failed or finished early: the
+        artifacts stay authoritative, next-action relaunches what is
+        pending, caps any strategy at 3 launches per phase and stops the
+        run loudly past that — never do a wave's work yourself."""
 
 
 def cmd_dispatch_context(args):
@@ -1081,7 +1181,6 @@ COMMANDS = {
     "run-phase": cmd_run_phase,
     "set-wave": cmd_set_wave,
     "next-action": cmd_next_action,
-    "wait-for-wave": cmd_wait_for_wave,
     "advance": cmd_advance,
     "set": cmd_set,
     "get": cmd_get,

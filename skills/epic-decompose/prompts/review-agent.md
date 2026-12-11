@@ -199,3 +199,5 @@ python3 scripts/frontmatter.py set artifacts/epic-reviews/{ID}-decomp-review.md 
 For a passing review with no issues: `issues=[]`
 
 Do not return a summary. Your work is complete when the review file exists with valid frontmatter.
+
+When your work is complete, your final message must be exactly: `DONE {ID}` — one line, nothing else. The dispatcher's wave completes only when every launched agent's process has exited, and your final message is its result.

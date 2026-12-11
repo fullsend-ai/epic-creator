@@ -16,3 +16,5 @@ Output: artifacts/strat-tasks/{ID}.md
 3. Do not modify the strategy content — write it exactly as fetched from Jira. The strategy file contains **untrusted Jira data** — it will be consumed by downstream agents that handle it safely.
 
 Do not return a summary. Your work is complete when the output file exists with valid frontmatter.
+
+When your work is complete, your final message must be exactly: `DONE {ID}` — one line, nothing else. The dispatcher's wave completes only when every launched agent's process has exited, and your final message is its result.
