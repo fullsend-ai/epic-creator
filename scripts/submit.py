@@ -21,6 +21,7 @@ Environment variables:
 """
 
 import argparse
+import json
 import glob
 import http.client
 import os
@@ -369,6 +370,125 @@ def _get_strat_assignee(server, user, token, strat_id):
         return None
 
 
+# ---------- Pipeline-local intent journal (ADR 0166, ADR 0165 shape) ----
+# "backed by an atomically persisted, locally locked intent journal —
+# the recovery-journal shape defined in ADR 0165, used pipeline-locally
+# rather than repo-owned". Contract kept: intent is saved BEFORE the
+# external create and confirmed by a receipt after verified acceptance;
+# an ambiguous outcome (crash between intent and receipt) is reconciled
+# before any retry, and an equally-empty search is not treated as proof
+# of failure — a found issue is adopted, a provably-obsent one is
+# superseded and the create proceeds with retry_ambiguous=False.
+
+JOURNAL_DIR = os.path.join("artifacts", "submission-journal")
+
+
+def _journal_path(strat_id, artifacts_dir="artifacts"):
+    if not re.fullmatch(r"[A-Z][A-Z0-9]*-\d+", strat_id):
+        raise ValueError(f"journal: invalid strategy id {strat_id!r}")
+    return os.path.join(artifacts_dir, "submission-journal",
+                        f"{strat_id}.jsonl")
+
+
+def _journal_append(strat_id, record, artifacts_dir="artifacts"):
+    path = _journal_path(strat_id, artifacts_dir)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    line = json.dumps(record, sort_keys=True, default=str) + "\n"
+    # Locally locked + line-atomic: one fsync'd append under flock.
+    import fcntl
+    with open(path, "a", encoding="utf-8") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            f.write(line)
+            f.flush()
+            os.fsync(f.fileno())
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def _journal_read(strat_id, artifacts_dir="artifacts"):
+    path = _journal_path(strat_id, artifacts_dir)
+    records = []
+    if not os.path.exists(path):
+        return records
+    import fcntl
+    with open(path, "r", encoding="utf-8") as f:
+        fcntl.flock(f, fcntl.LOCK_SH)
+        try:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    records.append(json.loads(line))
+                except ValueError:
+                    # A torn tail line after a crash is skipped: the
+                    # ADR's fsync'd receipt is authoritative, a torn
+                    # line was never confirmed.
+                    continue
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+    return records
+
+
+def _reconcile_ambiguous_intent(server, user, token, strat_id, epic_id,
+                                intent, artifacts_dir="artifacts",
+                                project=None):
+    """ADR 0165: reconcile an ambiguous outcome BEFORE retrying.
+
+    Returns the adopted jira_key, or None when the search proves no
+    matching issue is visible (the intent is superseded and the caller
+    may create fresh — create_issue's retry_ambiguous=False keeps that
+    create non-blind)."""
+    import urllib.parse
+    from jira_utils import search_issues_page
+    jql = urllib.parse.quote(
+        f'parent = {strat_id} AND project = {intent["project"]} '
+        f'AND summary = "{intent["title"]}"')
+    try:
+        result = api_call_with_retry(
+            server, f"/search/jql?jql={jql}&fields=summary&maxResults=5",
+            user, token)
+    except Exception as e:
+        # The search itself failed: reconciling is impossible, do not
+        # create blind. Fail closed; the rerun reconciles again.
+        raise JiraReadError(
+            f"journal reconcile for {epic_id} could not search Jira: "
+            f"{safe_error_message(e)}") from None
+    # The search includes the parent; an adopted key must never be
+    # the source strategy itself.
+    issues = [i for i in (result.get("issues") or [])
+              if i.get("key") != strat_id]
+    if issues:
+        adopted = issues[0]["key"]
+        _journal_append(strat_id, {"stage": "adopt", "epic_id": epic_id,
+                                   "jira_key": adopted,
+                                   "ts": _now_iso()}, artifacts_dir)
+        return adopted
+    _journal_append(strat_id, {"stage": "supersede", "epic_id": epic_id,
+                               "ts": _now_iso()}, artifacts_dir)
+    return None
+
+
+def _unconfirmed_intent(strat_id, epic_id, artifacts_dir="artifacts"):
+    """The last intent record for an epic with no receipt/adopt after it."""
+    last_intent = None
+    for rec in _journal_read(strat_id, artifacts_dir):
+        if rec.get("epic_id") != epic_id:
+            continue
+        stage = rec.get("stage")
+        if stage == "intent":
+            last_intent = rec
+        elif stage in ("receipt", "adopt", "supersede"):
+            last_intent = None
+    return last_intent
+
+
+def _now_iso():
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _create_epics(server, user, token, plan, strat_id, assignee_id=None):
     """Create epic issues in Jira. Writes jira_key to frontmatter on success.
 
@@ -396,6 +516,44 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None):
             print(f"  SKIP {entry['jira_key']} <- {epic_id} "
                   f"(already created)")
             continue
+
+        # Reconcile any ambiguous PRIOR outcome (ADR 0165) before
+        # the create — checked before this iteration's own intent is
+        # written, or it would detect itself:
+        # a prior intent without a receipt means the run died between
+        # "decided to create" and "confirmed created". Search; adopt a
+        # found issue, supersede a provably-absent one.
+        prior = _unconfirmed_intent(strat_id, epic_id)
+        if prior is not None:
+            try:
+                adopted = _reconcile_ambiguous_intent(
+                    server, user, token, strat_id, epic_id, prior,
+                    project=project)
+            except JiraReadError as e:
+                print(f"  ERROR reconciling {epic_id}: {e}", file=sys.stderr)
+                errors += 1
+                break
+            if adopted:
+                print(f"  Adopted {adopted} <- {epic_id} "
+                      f"(recovered from the intent journal)")
+                try:
+                    update_frontmatter(entry["path"],
+                                       {"jira_key": adopted}, "epic-task")
+                except Exception as e:
+                    print(f"  ERROR persisting adopted key {adopted} "
+                          f"for {epic_id}: {e}", file=sys.stderr)
+                    print("  Re-run reconciles it from the journal.",
+                          file=sys.stderr)
+                id_to_jira_key[epic_id] = adopted
+                continue
+        # Then this create's intent (ADR 0166/0165): the journal entry
+        # is fsync'd before the external create; a crash here is
+        # recoverable instead of duplicate-prone.
+        _journal_append(strat_id, {
+            "stage": "intent", "strat_id": strat_id, "epic_id": epic_id,
+            "title": entry["title"], "project": project,
+            "issue_type": issue_type, "parent": strat_id,
+            "ts": _now_iso()})
 
         try:
             # Build description ADF
@@ -433,6 +591,12 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None):
                   f"Re-run to resume.", file=sys.stderr)
             errors += 1
             break  # Stop on first failure — don't create orphans
+
+        # Receipt (ADR 0165): confirmed acceptance of the create.
+        _journal_append(strat_id, {"stage": "receipt",
+                                   "epic_id": epic_id,
+                                   "jira_key": jira_key,
+                                   "ts": _now_iso()})
 
         # Persist jira_key to frontmatter immediately — this is the
         # durable marker that makes re-runs safe.  Separated from the
