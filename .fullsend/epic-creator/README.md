@@ -39,9 +39,7 @@ GOOGLE_APPLICATION_CREDENTIALS=<absolute-path-to-gcp-json-key>
 # Required variables
 # `FULLSEND_TASK` accepts `/epic-decompose` with source issue IDs or `--jql`,
 # plus `--workload <id>` (ADR 0166) and `--reprocess` (skip-policy override).
-# A stateless one-shot may also select the workload via the WORKLOAD_ID env
-# var, but inside a harness run the skill's --workload flag is the path that
-# binds the workload into pipeline state.
+# The skill's --workload flag binds the workload into pipeline state.
 FULLSEND_TASK="/epic-decompose RHAISTRAT-1234"
 JIRA_SERVER=https://redhat.atlassian.net
 JIRA_USER="<email@example.com>"

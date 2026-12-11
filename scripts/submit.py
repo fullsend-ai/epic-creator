@@ -1222,9 +1222,9 @@ def main():
             # workload was never bound by this run's FETCH, so its
             # source was never verified against this run. Only what
             # the run actually fetched may be published. Stateless
-            # one-shot submission (WORKLOAD_ID, no pipeline state) has
-            # no run to be a member of: identity and freshness checks
-            # still gate it, membership cannot.
+            # A stateless submission (no pipeline state) has no run
+            # to be a member of: identity and freshness checks still
+            # gate it, membership cannot.
             try:
                 with open("tmp/pipeline-state.yaml") as f:
                     run_state = yaml.safe_load(f) or {}

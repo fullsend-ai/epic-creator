@@ -10,7 +10,7 @@ For each strategy ID provided, this script:
 Descriptor-driven (ADR 0166 / qodo #15): the destination project, the
 submission issue type, the auto-created label, the processed label, and
 the accepted strategy-key pattern all come from the selected workload
-(--workload, WORKLOAD_ID, or the bound run's state), falling back to
+(--workload or the bound run's state), falling back to
 today's hard-coded values when no workload is selected — the legacy
 operator flow is unchanged.
 

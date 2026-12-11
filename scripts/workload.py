@@ -203,18 +203,17 @@ def select_workload(workload_id: str | None = None,
 def current_workload(state_file: pathlib.Path = STATE_FILE) -> dict | None:
     """The run's selected workload descriptor (ADR 0166), or None.
 
-    The workload is chosen once at entry and persisted in pipeline
-    state; WORKLOAD_ID overrides for one-shot invocations that have no
-    pipeline state. Resolution is fail-closed: when a workload is
-    requested (by state or env) but cannot be resolved — broken
-    registry, unknown id, or an env/state mismatch — raise SystemExit
-    rather than silently running the unchecked legacy flow. None (the
-    legacy flow) is returned only when no workload was ever requested.
+    The workload is chosen once — explicitly at init (--workload) or
+    from the first fetched ticket's (project, issue_type) — and lives
+    in pipeline state; nothing here reads the environment. Resolution
+    is fail-closed: a workload that state names but the registry
+    cannot resolve stops the run rather than silently running the
+    unchecked legacy flow. None (the legacy flow) is returned only
+    when nothing ever selected a workload.
     """
     state_file = pathlib.Path(state_file)
-    state_id = None
-    state_exists = state_file.exists()
-    if state_exists:
+    wid = None
+    if state_file.exists():
         try:
             state = yaml.safe_load(state_file.read_text()) or {}
         except Exception as e:
@@ -242,27 +241,7 @@ def current_workload(state_file: pathlib.Path = STATE_FILE) -> dict | None:
                 f"evidence but no workload_id — refusing to run the "
                 f"unchecked legacy flow; re-init with --workload or "
                 f"restore the state")
-        state_id = state.get("workload_id")
-    env_id = os.environ.get("WORKLOAD_ID") or None
-    if state_id and env_id and state_id != env_id:
-        raise SystemExit(
-            f"workload: WORKLOAD_ID={env_id} contradicts the state-bound "
-            f"{state_id} — the workload is chosen once at entry; unset "
-            f"WORKLOAD_ID or re-init the run")
-    if not state_id and env_id and state_exists:
-        # The state is authoritative while a run is in progress: an
-        # ambient WORKLOAD_ID must not select a workload for fetch/
-        # submit that dispatch, binding, and routing do not see (split
-        # brain). A DONE (or never-started) run is not in progress —
-        # one-shot invocations against a finished workspace are fine.
-        if state.get("phase") == "DONE":
-            pass
-        else:
-            raise SystemExit(
-                f"workload: WORKLOAD_ID={env_id} but the run chose no "
-                f"workload at entry — unset WORKLOAD_ID or re-init with "
-                f"--workload")
-    wid = env_id or state_id
+        wid = state.get("workload_id")
     if not wid:
         return None
     try:

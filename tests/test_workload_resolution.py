@@ -17,7 +17,6 @@ REPO = os.path.join(os.path.dirname(__file__), "..")
 @pytest.fixture
 def workdir(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("WORKLOAD_ID", raising=False)
     shutil.copytree(os.path.join(REPO, "workloads"), tmp_path / "workloads")
     return tmp_path
 
@@ -36,19 +35,8 @@ class TestCurrentWorkload:
         _bind(workdir, "rhai-initiative")
         assert current_workload()["id"] == "rhai-initiative"
 
-    def test_env_override_without_state_resolves(self, workdir, monkeypatch):
-        monkeypatch.setenv("WORKLOAD_ID", "rhaistrat-strategy")
-        assert current_workload()["id"] == "rhaistrat-strategy"
-
-    def test_env_state_mismatch_rejects(self, workdir, monkeypatch):
-        """The workload is chosen once at entry; a mid-run swap is refused."""
-        _bind(workdir, "rhai-initiative")
-        monkeypatch.setenv("WORKLOAD_ID", "rhaistrat-strategy")
-        with pytest.raises(SystemExit, match="contradicts"):
-            current_workload()
-
-    def test_unknown_workload_rejects(self, workdir, monkeypatch):
-        monkeypatch.setenv("WORKLOAD_ID", "no-such-workload")
+    def test_unknown_workload_rejects(self, workdir):
+        _bind(workdir, "no-such-workload")
         with pytest.raises(SystemExit, match="not in the registry"):
             current_workload()
 
@@ -67,20 +55,19 @@ class TestCurrentWorkload:
 
 
 class TestStateAuthority:
-    def test_env_with_stateless_run_is_one_shot(self, workdir, monkeypatch):
-        monkeypatch.setenv("WORKLOAD_ID", "rhai-initiative")
-        assert current_workload()["id"] == "rhai-initiative"
+    """With WORKLOAD_ID removed, the state is the single selection
+    authority: the environment cannot pick a workload dispatch,
+    binding and routing do not see."""
 
-    def test_env_against_legacy_state_rejects(self, workdir, monkeypatch):
-        """Once a run has started, the state is authoritative: an ambient
-        WORKLOAD_ID must not pick a workload for fetch/submit that
-        dispatch and binding do not see (split brain)."""
+    def test_environment_never_selects(self, workdir, monkeypatch):
+        monkeypatch.setenv("WORKLOAD_ID", "rhai-initiative")
+        assert current_workload() is None
+
+    def test_legacy_state_stays_legacy(self, workdir):
         (workdir / "tmp").mkdir(exist_ok=True)
         with open("tmp/pipeline-state.yaml", "w") as f:
             yaml.safe_dump({"phase": "DECOMPOSE"}, f)
-        monkeypatch.setenv("WORKLOAD_ID", "rhai-initiative")
-        with pytest.raises(SystemExit, match="chose no workload"):
-            current_workload()
+        assert current_workload() is None
 
 
 class TestDowngradeGuardEvidence:
@@ -94,7 +81,6 @@ class TestDowngradeGuardEvidence:
         (tmp_path / "tmp").mkdir()
         (tmp_path / "tmp/pipeline-state.yaml").write_text(yaml.dump(
             {"phase": "DECOMPOSE", "source_digests": {"RHAISTRAT-1": "ab"}}))
-        monkeypatch.delenv("WORKLOAD_ID", raising=False)
         import importlib
         import workload
         importlib.reload(workload)
@@ -107,7 +93,6 @@ class TestDowngradeGuardEvidence:
         (tmp_path / "tmp").mkdir()
         (tmp_path / "tmp/pipeline-state.yaml").write_text(yaml.dump(
             {"workload_digest": "deadbeef"}))
-        monkeypatch.delenv("WORKLOAD_ID", raising=False)
         import importlib
         import workload
         importlib.reload(workload)
