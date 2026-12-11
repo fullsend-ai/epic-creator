@@ -42,6 +42,14 @@ def _decompose_complete(strat_id, data):
 def check_id(phase, strat_id):
     """Check one ID. Returns 'completed', 'pending', or 'error'."""
     path = PHASE_CHECKS[phase](strat_id)
+    if phase == "fetch" and not os.path.exists(path):
+        # A skip-policy refusal is a TERMINAL fetch outcome (qodo #3):
+        # fetch-one writes the marker, so waiting for the strategy file
+        # would stall the wave forever. Error, not pending.
+        refused = f"artifacts/strat-tasks/{strat_id}.fetch-refused"
+        if os.path.exists(refused):
+            return "error"
+        return "pending"
     if not os.path.exists(path):
         return "pending"
     if phase == "decompose":
@@ -210,6 +218,20 @@ def main():
                 max_poll = max(max_poll, next_poll)
 
             if all_complete:
+                if args.phase == "fetch":
+                    # Fail the fetch wave loudly on refusals instead of
+                    # letting the dispatcher proceed past a wave whose
+                    # ID was never fetched (qodo #3).
+                    refusals = [i for i in ids
+                                if check_id("fetch", i) == "error"]
+                    if refusals:
+                        for sid in refusals:
+                            m = f"artifacts/strat-tasks/{sid}.fetch-refused"
+                            reason = (open(m).read().strip()
+                                      if os.path.exists(m) else "")
+                            print(f"FETCH REFUSED {sid}: {reason}",
+                                  file=sys.stderr, flush=True)
+                        sys.exit(1)
                 if len(phases) > 1:
                     print("All phases complete.")
                 break

@@ -87,8 +87,13 @@ def _find_strategy_attachment(attachments, key, workload=None):
             candidates.append(a)
     if not candidates:
         return None
-    # Pick the most recently uploaded revision
-    best = max(candidates, key=lambda a: a.get("created", ""))
+    # Pick the most recently uploaded revision; ties broken by
+    # attachment id then content URL so this picker and strat-creator's
+    # read the same revision when Jira lists several with one timestamp
+    # (qodo #20).
+    best = max(candidates, key=lambda a: (a.get("created", ""),
+                                          a.get("id", 0) or 0,
+                                          a.get("content", "")))
     return best["filename"], best["content"], best.get("size", 0)
 
 
@@ -323,12 +328,38 @@ def _search_issues(server, user, token, jql, limit=100):
     return all_issues
 
 
-def _guard_reprocess(reprocess):
+def _guarded_key(key):
+    """Only well-formed tracker keys may shape filesystem paths."""
+    return bool(re.fullmatch(r"[A-Z][A-Z0-9]*-\d+", key or ""))
+
+
+def _write_fetch_refusal(key, reason):
+    """Record a per-ID fetch refusal so the dispatcher sees a terminal
+    outcome instead of waiting forever (qodo #3)."""
+    if not _guarded_key(key):
+        return
+    os.makedirs("artifacts/strat-tasks", exist_ok=True)
+    with open(f"artifacts/strat-tasks/{key}.fetch-refused", "w") as f:
+        f.write(reason + "\n")
+
+
+def _clear_fetch_refusal(key):
+    """A successful fetch supersedes any stale refusal marker."""
+    if not _guarded_key(key):
+        return
+    try:
+        os.remove(f"artifacts/strat-tasks/{key}.fetch-refused")
+    except FileNotFoundError:
+        pass
+
+
+def _guard_reprocess(reprocess, key=None):
     """Code-side guard for the prompt rule (round-9/10 reviews): inside a
     bound run, overriding the workload's skip policy is honored only when
     the operator opted in at init (the tmp/fetch-reprocess marker). No
     pipeline state — a human at the CLI — is the operator's own act and
-    always stands."""
+    always stands. ``key`` (fetch-one only) records the refusal as a
+    terminal outcome for the wave (qodo #3)."""
     if not reprocess:
         return
     marker = "tmp/fetch-reprocess"
@@ -341,10 +372,12 @@ def _guard_reprocess(reprocess):
     except Exception:
         run_state = {}
     if isinstance(run_state, dict) and run_state.get("workload_id"):
-        raise SystemExit(
-            "--reprocess refused: this run is bound to "
-            f"{run_state['workload_id']} and its operator did not opt in "
-            "(no tmp/fetch-reprocess marker)")
+        message = ("--reprocess refused: this run is bound to "
+                   f"{run_state['workload_id']} and its operator did not "
+                   "opt in (no tmp/fetch-reprocess marker)")
+        if key:
+            _write_fetch_refusal(key, message)
+        raise SystemExit(message)
 
 
 def cmd_fetch(args):
@@ -499,21 +532,29 @@ def cmd_fetch_one(args):
     # skip_policy (ADR 0166) applies to explicit IDs too: an already
     # processed issue is not re-fetched unless the caller insists.
     workload = _current_workload()
-    _guard_reprocess(opts.reprocess)
+    _guard_reprocess(opts.reprocess, key=opts.key)
+
+    def _refuse(message):
+        # A refusal is a TERMINAL outcome for the wave (qodo #3): the
+        # dispatcher's file-based check reads the marker instead of
+        # polling for a strategy file that will never appear.
+        _write_fetch_refusal(opts.key, message)
+        raise SystemExit(message)
+
     if workload and not opts.reprocess:
         src = workload.get("source", {})
         plabel = src.get("processed_label")
         if (src.get("skip_policy") == "processed-label" and plabel
                 and plabel in (issue["fields"].get("labels") or [])):
-            raise SystemExit(
-                f"{opts.key}: already processed ({plabel}); pass --reprocess "
-                f"to fetch it again")
+            _refuse(f"{opts.key}: already processed ({plabel}); pass "
+                    "--reprocess to fetch it again")
         if src.get("skip_policy") == "child-epics":
             if _has_existing_epics(issue, server, user, token):
-                raise SystemExit(
-                    f"{opts.key}: already has linked epics (skip_policy: "
-                    f"child-epics); pass --reprocess to fetch it anyway")
+                _refuse(f"{opts.key}: already has linked epics "
+                        "(skip_policy: child-epics); pass --reprocess to "
+                        "fetch it anyway")
     path = _write_strategy(issue, server=server, user=user, token=token)
+    _clear_fetch_refusal(opts.key)
     print(path)
 
 

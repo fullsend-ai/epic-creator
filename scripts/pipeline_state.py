@@ -1008,6 +1008,16 @@ def cmd_next_action(args):
     state = _load_state()
     phase = state["phase"]
 
+    # Binding before dispatch (qodo #1): POLICY_FILE and the artifact
+    # template are resolved from the live registry below; if a policy or
+    # descriptor changed while a phase was pending, agents would run one
+    # wave under the changed rules before advance() rejects the run.
+    # an existing binding is verified first, so a changed run never
+    # dispatches at all.
+    if state.get("workload_id") and not check_binding(state):
+        raise SystemExit(
+            "binding changed — dispatch refused; re-fetch and re-plan")
+
     if phase == "DONE":
         print(yaml.dump({"action": "done", "message": "Pipeline complete"},
                         default_flow_style=False, sort_keys=False), end="")

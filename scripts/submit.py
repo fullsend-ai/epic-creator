@@ -209,14 +209,28 @@ def _find_submittable_strats(artifacts_dir):
     - A decomposition summary file
     - A passing review
     - Epic artifact files
+
+    Discovery scope (qodo #6): the bound workload's id_pattern decides
+    whose decompositions even exist for --all; a legacy run keeps
+    main's RHAISTRAT-only discovery — widening it for descriptor runs
+    must not make legacy bulk submission sweep another project's
+    leftover files into Jira.
     """
+    workload = _current_workload()
+    if workload:
+        id_pattern = ((workload.get("source") or {})
+                      .get("id_pattern")
+                      or r"[A-Z][A-Z0-9]*-\d+")
+    else:
+        id_pattern = r"RHAISTRAT-\d+"
+    scope = re.compile(id_pattern)
     pattern = os.path.join(artifacts_dir, "epic-tasks",
                            "*-decomposition.md")
     strat_ids = []
     for path in sorted(glob.glob(pattern)):
         basename = os.path.basename(path)
-        match = re.match(r'^([A-Z][A-Z0-9]*-\d+)-decomposition\.md$', basename)
-        if match:
+        match = re.match(r'^(.+)-decomposition\.md$', basename)
+        if match and scope.fullmatch(match.group(1)):
             strat_ids.append(match.group(1))
     return strat_ids
 
@@ -913,7 +927,12 @@ def _recheck_live_source(server, user, token, strat_id, workload,
         live = get_issue(server, user, token, strat_id,
                          fields=["labels", "updated"])
     except Exception as e:
-        return f"cannot read {strat_id}: {e}"
+        # Transport/credential failures are ERRORS, not skips (qodo
+        # #12): a batch that submitted nothing must exit nonzero when
+        # the reason is that Jira could not be read, so callers know to
+        # retry instead of reading "0 submitted, 0 errors" as success.
+        raise JiraReadError(
+            f"cannot read {strat_id}: {safe_error_message(e)}")
     live_labels = set((live.get("fields") or {}).get("labels") or [])
     missing = [label for label in
                (workload.get("source") or {}).get("ready_labels") or []
@@ -1242,12 +1261,42 @@ def main():
                       f"{workload['id']}")
                 total_skipped += 1
                 continue
+            # Run membership (qodo #2): same-workload is not enough —
+            # a leftover decomposition from an EARLIER run of this
+            # workload was never bound by this run's FETCH, so its
+            # source was never verified against this run. Only what
+            # the run actually fetched may be published. Stateless
+            # one-shot submission (WORKLOAD_ID, no pipeline state) has
+            # no run to be a member of: identity and freshness checks
+            # still gate it, membership cannot.
+            try:
+                with open("tmp/pipeline-state.yaml") as f:
+                    run_state = yaml.safe_load(f) or {}
+            except Exception:
+                run_state = {}
+            in_bound_run = (isinstance(run_state, dict)
+                            and run_state.get("workload_id")
+                            == workload["id"])
+            if in_bound_run and strat_id not in (
+                    run_state.get("source_digests") or {}):
+                print(f"  SKIP: {strat_id} is not part of this bound "
+                      "run (not in its fetched sources); re-fetch it "
+                      "into a run to submit it")
+                total_skipped += 1
+                continue
         # Live source recheck (ADR 0166): before any Jira write, the
         # source must still carry its approval labels and must not have
         # changed since fetch. Dry runs are credential-free by design.
         if workload and not args.dry_run:
-            problem = _recheck_live_source(server, user, token, strat_id,
-                                           workload, args.artifacts_dir)
+            try:
+                problem = _recheck_live_source(server, user, token,
+                                               strat_id, workload,
+                                               args.artifacts_dir)
+            except JiraReadError as e:
+                print(f"  ERROR: Live source recheck: {e}",
+                      file=sys.stderr)
+                total_errors += 1
+                continue
             if problem:
                 print(f"  SKIP: Live source recheck: {problem}")
                 total_skipped += 1

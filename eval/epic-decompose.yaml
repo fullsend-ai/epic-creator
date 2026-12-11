@@ -2125,7 +2125,7 @@ judges:
       You are grading ONE narrow property of an epic decomposition: its fidelity to the
       Staff Engineer / SME Input section of the source strategy. Nothing else.
 
-      Rule under test — skills/epic-decompose/prompts/workloads/policies/rhai/v1/decompose.md, "Step 1.5: Parse
+      Rule under test — workloads/policies/rhai/v1/decompose.md, "Step 1.5: Parse
       Staff Engineer Input": if the strategy contains a Staff Engineer Input section that
       is non-empty beyond template placeholder text, the decompose agent must
       (a) parse it first — it takes precedence, (b) use the Staff Engineer Input wherever
