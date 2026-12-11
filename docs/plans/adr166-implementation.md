@@ -29,10 +29,13 @@ renaming later without a behavioral change:
 - `ready_labels` ~ `gate.labels_all`
 - `attachment_template` / `source.content` (content mode; was `description_fallback` in early drafts) ~ `body_source.{attachment, fallback}`
 - `skip_policy: processed-label` + `processed_label` ~ `skip_if.labels_any` / `label_on_input`
-- `submission.parent` + `dependency_link_type` ~ `relation`
+- `submission.parent` + `dependency_link_type` ~ `relation.dependency_link_type`; strat-creator's `produces[]` carries `{kind: parent, dependency_link_type: Blocks}` for exactly these sibling links
 - `submission.labels.*` ~ `conventions.labels.*`
+- `planning.{decompose,review,revise,artifact_template}` ~ `pipeline.prompts.*` in the shared schema
+- `planning.scoring` ~ `pipeline.rubric` plus `schema.review.verdict_rules` (rfe-creator's typed judgement files, strat-creator's rubric block)
+- `skip_policy: child-epics` ~ the remote-children processed gate rfe-creator's paper fixture of this pipeline records (`snapshot.processed_gate: remote_children`)
 
-`skip_policy: child-epics` and the `planning` block stay Epic-Creator-specific.
+Genuinely Epic-Creator-specific: the canonical-components vocabulary and the per-document digest binding. Whether the registry later converges on the shared shape is a separate decision; this table starts from the accurate mapping.
 
 ## Deliverables
 
@@ -41,7 +44,7 @@ renaming later without a behavioral change:
 3. **Policies** — `workloads/policies/rhai/v1/{decompose,review,revise,artifacts}.md` + `scoring.yaml` (code-enforced thresholds). Prompts become shells that read `POLICY_FILE`.
 4. **Stage wiring** — every stage resolves behavior from the selected descriptor; digests bound into state; changed descriptor/policy/source rejects resume.
 5. **Handoff record** — `source` = record from Strategy Creator (fixture-tested, copied vocab, `inputs:` stays lint-only upstream).
-6. **Discovery** — no code change now; doc the decision that each workload will own its query.
+6. **Discovery** — no code change now; doc the decision that each workload will own its query. Named Initiative-production follow-ups (all outside this PR; AISDLC-61 excludes changes to the other two stations): the scheduled job's Initiative query with a `--workload rhai-initiative` run (plus the decision whether Initiatives carry a Target Version at all); strat-creator's contract fixture gaining the Initiative row; rfe-creator's paper epic fixture gaining the `initiative-strategy` input. Until those exist, the production path picks up Features only.
 
 ## Milestones
 

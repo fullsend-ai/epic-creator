@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/fullsend-ai/epic-creator/workloads/_schema/workload.schema.json",
-  "title": "Epic Creator workload descriptor \u2014 ADR 0166, shared vocabulary aligned",
+  "title": "Epic Creator workload descriptor — ADR 0166, shared vocabulary aligned",
   "description": "One descriptor per workload. Overlapping keys adopt the shared vocabulary used by rfe-creator/strat-creator; Epic-Creator-only keys are planning + skip_policy: child-epics.",
   "type": "object",
   "required": [
@@ -50,7 +50,7 @@
         },
         "id_pattern": {
           "type": "string",
-          "description": "Shared vocab: inputs[].jira.key_prefixes \u2014 regex form, defaults to ^<project>-\\d+$",
+          "description": "Shared vocab: inputs[].jira.key_prefixes — regex form, defaults to ^<project>-\\d+$",
           "minLength": 1
         },
         "attachment_template": {
@@ -214,6 +214,11 @@
         }
       },
       "additionalProperties": false
+    },
+    "org": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional org tag, matching rfe-creator/strat-creator descriptors (org: rhai); reserved for usage telemetry so adding it later costs no schema change"
     }
   }
 }

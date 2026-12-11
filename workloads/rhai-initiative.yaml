@@ -1,4 +1,5 @@
 schema_version: 1
+org: rhai
 id: rhai-initiative
 source:
   project: RHAISTRAT
