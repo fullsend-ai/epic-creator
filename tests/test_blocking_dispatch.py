@@ -278,6 +278,61 @@ def _touch(path, at):
     os.utime(path, (stamp, stamp))
 
 
+def test_set_allowlist(workdir):
+    """`set` is an allowlist (#85): total_batches is the one
+    dispatcher-computed setup value; every other key — the phase, the
+    freshness anchor, the relaunch counters, arbitrary keys — is
+    state-machine-owned and fails closed, including keys the state
+    machine may add later."""
+    from pipeline_state import cmd_set, _load_state
+    _agent_phase_harness(workdir, "RE_REVIEW")
+    before = _load_state()
+
+    cmd_set(["total_batches=2"])
+    after_set = _load_state()
+    assert after_set["total_batches"] == 2
+    assert after_set["phase"] == before["phase"]
+
+    for key in ("phase", "phase_entry_for", "phase_entry_ts",
+                "phase_entry_ns", "launch_attempts", "batch",
+                "anything_else"):
+        with pytest.raises(SystemExit) as e:
+            cmd_set([key + "=1"])
+        assert e.value.code == 1
+    assert _load_state() == after_set
+
+
+def test_partial_cap_launches_only_uncapped_ids(workdir, monkeypatch):
+    """Capped ids are withheld from waves, not dropped: others still
+    launch, and the run fails loudly only when nothing else remains
+    (#85)."""
+    import io
+    import contextlib
+    import check_decompose_progress as cdp
+    monkeypatch.setattr(cdp, "check_id", lambda *a, **k: "pending")
+    _agent_phase_harness(workdir, "RE_REVIEW")
+    other = "RHAISTRAT-778"
+    for path in ("tmp/pipeline-revise-ids.txt",
+                 "tmp/pipeline-all-ids.txt"):
+        with open(path, "w") as f:
+            f.write(SID + "\n" + other + "\n")
+    state = pipeline_state._load_state()
+    state["launch_attempts"] = {SID: pipeline_state.MAX_LAUNCH_ATTEMPTS}
+    pipeline_state._save_state(state)
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        pipeline_state.cmd_next_action([])
+    out = yaml.safe_load(buf.getvalue())
+    assert out["action"] == "launch_wave"
+    assert len(out["agents"]) == 1
+    assert other in out["agents"][0]["vars"]
+    assert SID not in out["agents"][0]["vars"]
+    state = pipeline_state._load_state()
+    assert state["launch_attempts"][SID] == pipeline_state.MAX_LAUNCH_ATTEMPTS
+    assert state["launch_attempts"][other] == 1
+
+
 def test_freshness_floor_marks_old_artifact_pending(workdir):
     from check_decompose_progress import check_id
     path = workdir / "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md"

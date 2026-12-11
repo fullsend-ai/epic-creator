@@ -44,16 +44,28 @@ DEFAULT_SUBAGENT_CAP = 20
 
 # Phases that revisit work an earlier cycle of the SAME run already produced
 # (revise / re-review / re-revision). Only these take the phase-entry
-# freshness floor: FETCH/DECOMPOSE/REVIEW_DECOMP/RESOLVE_REPOSITORIES are
-# single-visit, and preloaded strategy inputs (the eval harness provisions
-# them before init) legitimately predate phase entry (#85).
+# freshness floor: the stale-artifact trust it guards — a passed review or
+# revised summary from an earlier cycle read as this cycle's output — only
+# arises here. FETCH/DECOMPOSE/REVIEW_DECOMP are re-entered solely by the
+# ERROR_COLLECT batch retry, where surviving outputs are absent (pending)
+# or error-flagged (error), never silently stale-passes; FETCH inputs are
+# also legitimately preloaded before init by the eval harness (#85).
 CYCLE_PHASES = {"REVISE_DECOMP", "RE_REVIEW", "RE_REVISE"}
+
+# The only keys ``pipeline_state.py set`` may write (#85). An allowlist,
+# not a denylist: every other key in tmp/pipeline-state.yaml is
+# state-machine-owned (including keys added later), so a generic write
+# fails closed instead of waiting for someone to fence it.
+SETTABLE_KEYS = {"total_batches"}
 
 # Dispatch attempts per strategy id within one phase entry (#85): a
 # blocking agent that returns without completing keeps its phase pending,
 # and relaunching it forever would burn the job until its wall clock runs
-# out. Cap the relaunches and fail the run loudly instead; the bounded
-# ERROR_COLLECT retry and the next idempotent scheduled run own recovery.
+# out. Capped ids are withheld from further waves — never dropped:
+# advancing past a revise-phase artifact that is merely stale would
+# resurrect the #85 failure. Once only capped ids remain, next-action
+# exits non-zero: ERROR_COLLECT is never reached, and the next idempotent
+# scheduled run owns recovery.
 MAX_LAUNCH_ATTEMPTS = 3
 
 MAX_NEXT_ACTION_ITERATIONS = 50
@@ -1023,10 +1035,17 @@ def cmd_set(args):
         if "=" not in arg:
             print(f"Invalid key=value: {arg}", file=sys.stderr)
             sys.exit(1)
-        if arg.split("=", 1)[0] == "phase":
-            print("set: the phase key is not settable. Use"
-                  " set-phase BATCH_START to start the pipeline; every other"
-                  " phase is reached through next-action.", file=sys.stderr)
+        if arg.split("=", 1)[0] not in SETTABLE_KEYS:
+            # An allowlist, not a denylist (#85): every other key — the
+            # phase, the freshness anchor, the relaunch counters, and
+            # anything the state machine adds later — is owned by the
+            # state machine. `set` exists for the dispatcher-computed
+            # setup values in SETTABLE_KEYS only.
+            print("set: only " + ", ".join(sorted(SETTABLE_KEYS)) +
+                  " may be set; every other key is state-machine-owned."
+                  " Use set-phase BATCH_START to start the pipeline;"
+                  " every other phase is reached through next-action.",
+                  file=sys.stderr)
             sys.exit(1)
     for arg in args:
         k, v = arg.split("=", 1)
@@ -1119,7 +1138,7 @@ Resume the dispatch loop:
      b. Your turn resumes only when every launched agent's process has
         exited and returned. Then go to 1: next-action verifies the
         artifacts and advances. A result that is not the agent's final
-        "DONE <ID>" line usually means it failed or finished early: the
+        "DONE {ID}" line usually means it failed or finished early: the
         artifacts stay authoritative, next-action relaunches what is
         pending, caps any strategy at 3 launches per phase and stops the
         run loudly past that — never do a wave's work yourself."""
