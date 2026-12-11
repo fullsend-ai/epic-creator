@@ -876,6 +876,7 @@ def test_epic_name_pattern_parity(tmp_path, monkeypatch):
         (f"{sid}-E001.ai-signals.md", False),        # suffix tricks
         (f"RHAISTRAT-90021-E001.md", False),         # key extension cousin
         ("RHAISTRAT-9002E001.md", False),            # missing separator
+        (f"{sid}-E001.md\n", False),                  # trailing-newline name
     ]
     for name, should_count in corpus:
         epic_dir = tmp_path / "artifacts" / "epic-tasks"

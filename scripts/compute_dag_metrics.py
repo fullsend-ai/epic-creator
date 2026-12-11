@@ -67,7 +67,8 @@ def find_epics(strat_id, epic_dir=EPIC_DIR):
     # tests/test_run_report.py (test_epic_name_pattern_parity) keeps them
     # in sync across CI. Duplicated on purpose across the host trust
     # boundary — never import one from the other.
-    pat = re.compile(r"^(" + re.escape(strat_id) + r"-(BRANCH-[A-Z]-)?E\d{3})\.md$")
+    pat = re.compile(
+        r"^(" + re.escape(strat_id) + r"-(BRANCH-[A-Z]-)?E\d{3})\.md\Z")
     epics = {}
     if os.path.isdir(epic_dir):
         for name in sorted(os.listdir(epic_dir)):

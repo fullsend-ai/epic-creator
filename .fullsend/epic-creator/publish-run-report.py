@@ -154,7 +154,7 @@ def _count_epic_files(root, strat_id):
     # rule is duplicated here on purpose — the checkout is agent-writable
     # (see this file's docstring) — so never import one from the other.
     pattern = re.compile(
-        rf"^{re.escape(strat_id)}-(BRANCH-[A-Z]-)?E\d{{3}}\.md$")
+        rf"^{re.escape(strat_id)}-(BRANCH-[A-Z]-)?E\d{{3}}\.md\Z")
     epic_dir = os.path.join(root, "artifacts", "epic-tasks")
     count = 0
     try:

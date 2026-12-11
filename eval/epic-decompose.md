@@ -38,11 +38,12 @@ suggested_judges:
 
 `/epic-decompose` is a **non-interactive batch pipeline dispatcher**. It fetches RHAISTRAT
 strategy issues from Jira and, per strategy, resolves each strategy's repositories → decompose → adversarial-review →
-revise → re-review loop of background subagents to produce a validated implementation-epic
+revise → re-review loop of agent waves to produce a validated implementation-epic
 DAG under `artifacts/`. The top-level skill does no decomposition itself — it parses
 arguments, initializes `tmp/pipeline-state.yaml` (`scripts/pipeline_state.py init`),
-bootstraps `.context/`, then loops on `pipeline_state.py next-action`, launching one
-background Agent per strategy per phase. The real work lives in five prompt files under
+bootstraps `.context/`, then loops on `pipeline_state.py next-action`, launching each
+phase's waves as blocking Agent calls — one assistant message per wave, the runtime
+holding the turn until every agent's process exits (#85 protocol). The real work lives in five prompt files under
 `skills/epic-decompose/prompts/` (the resolve agent runs only in repository mode,
 `EPIC_CREATOR_REPOSITORY_MODE=true`, ADR-0176):
 

@@ -62,16 +62,49 @@ def test_subagent_cap_rejects_garbage(monkeypatch):
     assert _subagent_cap() == DEFAULT_SUBAGENT_CAP
 
 
-def test_wave_size_respects_the_lower_of_batch_and_cap(monkeypatch):
+def test_wave_size_local_formula_handles_parallel_configs(monkeypatch):
+    # No PHASE_CONFIG entry declares "parallel" today, so the
+    # production-driven test below cannot reach the division; this pins
+    # the formula's parallel case directly. When a phase gains a parallel
+    # partner, delete this and drive it through cmd_get_phase_config.
     monkeypatch.setenv("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "3")
-    config = {"parallel": []}
-    assert _wave_size({"batch_size": 25}, config) == 3
-    monkeypatch.setenv("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "20")
-    assert _wave_size({"batch_size": 4}, config) == 4
     config = {"parallel": ["review"]}
-    monkeypatch.setenv("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "3")
-    # decompose+review per strategy: a cap of 3 admits 1 full strategy.
     assert _wave_size({"batch_size": 25}, config) == 1
+
+
+def test_wave_size_production_sites_respect_the_cap(
+        workdir, monkeypatch, capsys):
+    """The cap must bind the real sizing, not a test-local copy of it:
+    get-phase-config plans the wave, next-action emits it."""
+    from pipeline_state import cmd_get_phase_config
+    monkeypatch.setenv("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "3")
+    pipeline_state._save_state(
+        {"phase": "DECOMPOSE", "batch": 1, "total_batches": 1,
+         "batch_size": 25})
+    cmd_get_phase_config([])
+    assert yaml.safe_load(capsys.readouterr().out)["wave_size"] == 3
+    monkeypatch.setenv("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "20")
+    pipeline_state._save_state(
+        {"phase": "DECOMPOSE", "batch": 1, "total_batches": 1,
+         "batch_size": 4})
+    cmd_get_phase_config([])
+    assert yaml.safe_load(capsys.readouterr().out)["wave_size"] == 4
+
+    # next-action: more pending IDs than the cap -> the emitted wave is
+    # cut to the cap, not to the batch size.
+    import check_decompose_progress as cdp
+    monkeypatch.setattr(cdp, "check_id", lambda *a, **k: "pending")
+    monkeypatch.setenv("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "3")
+    _agent_phase_harness(workdir, "RE_REVIEW")
+    ids = [f"RHAISTRAT-77{i}" for i in range(5)]
+    with open("tmp/pipeline-revise-ids.txt", "w") as f:
+        f.write("\n".join(ids) + "\n")
+    with open("tmp/pipeline-all-ids.txt", "w") as f:
+        f.write("\n".join(ids) + "\n")
+    pipeline_state.cmd_next_action([])
+    out = yaml.safe_load(capsys.readouterr().out)
+    assert out["action"] == "launch_wave"
+    assert len(out["agents"]) == 3
 
 
 def test_phase_entry_stamp_written_once_per_phase(workdir, monkeypatch):
