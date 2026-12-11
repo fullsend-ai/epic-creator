@@ -501,50 +501,6 @@ def _create_dependency_links(server, user, token, plan, id_to_jira_key):
 
 
 
-def _refresh_source_updated(artifacts_dir, strat_id, live_updated):
-    """Post-label refresh of the freshness anchor (ADR 0166).
-
-    The submission-time recheck compares the issue-level Jira ``updated``
-    value against the strategy file's ``source_updated`` from fetch time.
-    Labeling the source is a write to that same issue, so it bumps
-    ``updated``; without this refresh, resuming a partial submission is
-    refused as a "changed source" by our own label write.
-
-    The write is a surgical line splice, NOT update_frontmatter: the
-    generic writer re-serializes the whole file (drops fetch's blank
-    line, injects schema defaults), which changes the bytes the source
-    digest covers and trips the binding on every later submit. Here
-    only the anchor line changes, byte for byte — and the digest
-    conveniently excludes exactly that line (pipeline_state.
-    _source_digest), so the bound content hash stays valid.
-
-    Known limit: a human edit to the source between the run's early
-    freshness recheck and this post-label refresh is masked by the new
-    anchor. The submit recheck runs immediately before the first write
-    of THIS invocation, so the window is one submit run; closing it
-    fully would re-read every field after each write (out of scope)."""
-    strat_path = os.path.join(artifacts_dir, "strat-tasks",
-                              f"{strat_id}.md")
-    with open(strat_path, "r", encoding="utf-8") as f:
-        text = f.read()
-    if not re.fullmatch(r"[\w:.\-+ ]+", live_updated):
-        raise ValueError(f"unexpected updated value: {live_updated!r}")
-    new_text, n = re.subn(r"(?m)^source_updated:.*$",
-                          f"source_updated: {live_updated}", text,
-                          count=1)
-    if n == 0:
-        # A fetch-bound file always carries the anchor; if it somehow
-        # does not, insert it right after the opening delimiter rather
-        # than failing the already-successful label.
-        new_text, n = re.subn(r"\A---[ \t]*\n",
-                              f"---\nsource_updated: {live_updated}\n",
-                              text, count=1)
-    if n == 0:
-        raise ValueError(f"{strat_path}: no frontmatter to hold the anchor")
-    with open(strat_path, "w", encoding="utf-8") as f:
-        f.write(new_text)
-
-
 def _label_strategy(server, user, token, strat_id, artifacts_dir="artifacts"):
     """Apply the processed label to the source strategy.
 
@@ -556,32 +512,14 @@ def _label_strategy(server, user, token, strat_id, artifacts_dir="artifacts"):
     try:
         add_labels(server, user, token, strat_id, [label])
         print(f"  Labeled {strat_id} with {label}")
-        # Our label write bumps the issue `updated` the freshness recheck
-        # compares against; re-anchor it so a resume is not refused.
-        # Legacy flows have no freshness contract (no source_updated is
-        # ever written or checked), so they skip the extra Jira read.
-        if _current_workload():
-            _label_refresh_anchor(server, user, token, strat_id,
-                                  artifacts_dir)
+        # No post-label bookkeeping: freshness is a CONTENT fingerprint
+        # that excludes this station's own labels (strat-creator S1
+        # pattern), so our label write cannot trip it and nothing needs
+        # re-anchoring.
         return True
     except Exception as e:
         print(f"  ERROR labeling {strat_id}: {e}", file=sys.stderr)
         return False
-
-
-def _label_refresh_anchor(server, user, token, strat_id, artifacts_dir):
-    """Post-label freshness re-anchor (see _refresh_source_updated)."""
-    try:
-        live = get_issue(server, user, token, strat_id,
-                         fields=["updated"])
-        live_updated = (live.get("fields") or {}).get("updated") or ""
-        if live_updated:
-            _refresh_source_updated(artifacts_dir, strat_id,
-                                    live_updated)
-    except Exception as e:
-        print(f"  WARNING: labeled {strat_id} but could not refresh "
-              f"its source_updated anchor ({safe_error_message(e)}); "
-              "a resume may be refused until re-fetched", file=sys.stderr)
 
 
 def _get_existing_attachments(server, user, token, jira_key):
@@ -923,9 +861,14 @@ def _recheck_live_source(server, user, token, strat_id, workload,
     Returns None when the source is still approved and unchanged since
     fetch, or a string describing the problem.
     """
+    # Fields the fetch read, plus components when repository mode may
+    # have recorded them: the fingerprint digests exactly these.
+    from fetch_strategy import _jira_fields, content_fingerprint
+    from fetch_strategy import resolve_source_body
+    from repository_resolution import repository_mode
     try:
         live = get_issue(server, user, token, strat_id,
-                         fields=["labels", "updated"])
+                         fields=_jira_fields())
     except Exception as e:
         # Transport/credential failures are ERRORS, not skips (qodo
         # #12): a batch that submitted nothing must exit nonzero when
@@ -940,29 +883,34 @@ def _recheck_live_source(server, user, token, strat_id, workload,
     if missing:
         return (f"{strat_id} no longer carries approval labels: "
                 f"{', '.join(missing)}")
-    live_updated = (live.get("fields") or {}).get("updated") or ""
+    # Content freshness (ADR 0166, strat-creator S1 pattern): recompute
+    # the fingerprint from the live issue with the same body resolver
+    # fetch used and compare with the recorded one. Our own label is
+    # excluded from the digest, so the label this run is about to add
+    # cannot mask a human edit — qodo #13's window does not exist here.
     strat_path = os.path.join(artifacts_dir, "strat-tasks",
                               f"{strat_id}.md")
     try:
         source_fm, _ = read_frontmatter(strat_path)
     except Exception:
         source_fm = None
-    fetched_updated = (source_fm or {}).get("source_updated") or ""
-    if live_updated and not fetched_updated:
-        # Under a bound workload fetch always records the anchor
-        # (ADR 0166); its absence is a defect, not a state to submit
-        # through — fail closed. Legacy files predate the field and have
-        # no freshness contract, so they warn and continue.
-        if workload:
-            return (f"{strat_id}: no source_updated anchor under a bound "
-                    f"workload ({workload.get('id')}); re-fetch and "
-                    f"re-plan")
-        print(f"  WARNING: {strat_id} carries no source_updated anchor; "
-              "freshness recheck skipped (legacy flow)", file=sys.stderr)
-    elif fetched_updated and live_updated != fetched_updated:
-        return (f"{strat_id} changed since fetch "
-                f"({fetched_updated} -> {live_updated}); re-fetch and "
-                f"re-plan")
+    recorded = (source_fm or {}).get("source_fingerprint") or ""
+    if not recorded:
+        return (f"{strat_id}: no source_fingerprint under a bound "
+                f"workload ({workload.get('id')}); re-fetch and re-plan")
+    body, _ = resolve_source_body(live, workload,
+                                  server=server, user=user, token=token)
+    components = None
+    if repository_mode():
+        # Same derivation and order as _write_strategy, or the digests
+        # would differ on identical content.
+        components = [c.get("name") for c in
+                      (live.get("fields") or {}).get("components") or []
+                      if isinstance(c, dict)]
+    if content_fingerprint(live.get("fields") or {}, body, components,
+                           workload) != recorded:
+        return (f"{strat_id}: content changed since fetch "
+                f"(fingerprint mismatch); re-fetch and re-plan")
     return None
 
 

@@ -6,6 +6,8 @@ Usage:
     python3 scripts/fetch_strategy.py fetch-one <source-id> [--reprocess]
 """
 
+import hashlib
+import json
 import http.client
 import os
 import re
@@ -132,41 +134,105 @@ def _check_intake(issue_data, workload):
             f"{', '.join(missing)}")
 
 
-def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
-                    server=None, user=None, token=None):
+def _plain_description(fields):
+    """The issue description as plain markdown (shared by fetch and the
+    submission-time freshness recheck so both see identical text)."""
+    desc_raw = fields.get("description")
+    if isinstance(desc_raw, dict):
+        return adf_to_markdown(desc_raw).strip()
+    if desc_raw:
+        return str(desc_raw).strip()
+    return ""
+
+
+def _render_links(fields):
+    """The issuelinks rendering the strategy file records."""
+    links = []
+    for link in fields.get("issuelinks", []):
+        if "outwardIssue" in link:
+            target = link["outwardIssue"]["key"]
+            direction = link["type"].get("outward", "")
+            links.append(f"{direction} {target}")
+        elif "inwardIssue" in link:
+            target = link["inwardIssue"]["key"]
+            direction = link["type"].get("inward", "")
+            links.append(f"{direction} {target}")
+    return links
+
+
+def _station_written_labels(workload):
+    """Labels this station itself writes on the source issue.
+
+    Freshness digests exclude them (the strat-creator S1 pattern): our
+    own processed/created labeling must never count as a source change,
+    which is what made the old timestamp anchor self-tripping."""
+    if not workload:
+        return set()
+    written = set()
+    plabel = (workload.get("source") or {}).get("processed_label")
+    if plabel:
+        written.add(plabel)
+    for v in ((workload.get("submission") or {}).get("labels") or {}).values():
+        if isinstance(v, str):
+            written.add(v)
+    return written
+
+
+def content_fingerprint(fields, body, components, workload):
+    """Digest of exactly what the run consumed from the source issue.
+
+    The fingerprint model (ported from strat-creator's strat_freshness,
+    its answer to qodo #13): digest the CONTENT the plan depends on —
+    title, status, priority, components, links, the mode-resolved body,
+    and the labels a human controls — excluding the labels this station
+    itself writes. A human edit to any of it changes the fingerprint;
+    our own label writes do not. Never a timestamp.
+    """
+    station_labels = _station_written_labels(workload)
+    payload = {
+        "title": fields.get("summary", ""),
+        "status": (fields.get("status") or {}).get("name", ""),
+        "priority": (fields.get("priority") or {}).get("name", ""),
+        "components": sorted(c.get("name") for c in
+                             (fields.get("components") or [])
+                             if isinstance(c, dict)),
+        "labels": sorted(x for x in (fields.get("labels") or [])
+                         if x not in station_labels),
+        "links": _render_links(fields),
+        "body": body,
+    }
+    if components is not None:
+        payload["resolved_components"] = components
+    canon = json.dumps(payload, sort_keys=True, ensure_ascii=True)
+    return hashlib.sha256(canon.encode()).hexdigest()
+
+
+def resolve_source_body(issue_data, workload, server=None, user=None,
+                        token=None):
+    """The strategy body per the workload's `content` mode (ADR 0166).
+
+    Shared by fetch and the submission-time freshness recheck: both must
+    resolve identical bodies from identical issues, or the fingerprint
+    comparison would measure conversion drift, not change.
+    """
     key = issue_data["key"]
     fields = issue_data["fields"]
-    title = fields.get("summary", "")
-    desc_raw = fields.get("description")
-    labels = fields.get("labels", [])
-    # Jira components are optional resolution hints (ADR-0176 Phase 1),
-    # written only in repository mode so flag-off files match main's.
-    components = ([c["name"] for c in (fields.get("components") or [])
-                   if isinstance(c, dict) and c.get("name")]
-                  if _repository_mode() else None)
-    status = fields.get("status", {}).get("name", "")
-    priority = fields.get("priority", {}).get("name", "")
+    description = _plain_description(fields)
+    mode = (workload.get("source", {}).get("content", "combined")
+            if workload else
+            # Legacy flow guarantee: no bound workload keeps today's
+            # exact behavior — named attachment when present, else
+            # description.
+            "attachment-else-description")
+    wid = (workload or {}).get("id")
+    attachments = fields.get("attachment", [])
+    attach_info = _find_strategy_attachment(attachments, key, workload)
+    attachment_source = None
 
-    if isinstance(desc_raw, dict):
-        description = adf_to_markdown(desc_raw).strip()
-    elif desc_raw:
-        description = str(desc_raw).strip()
-    else:
-        description = ""
-
-    # Workload binding (ADR 0166): door checks stop the fetch before any
-    # artifact is published; None keeps today's legacy flow unchanged.
-    workload = _current_workload()
-    # A file left over from an earlier run must never survive a failed
-    # fetch under a bound workload: FETCH completion is file existence,
-    # so a stale artifact would be bound past the checks below. Remove
-    # it up front; success rewrites it in full. Legacy runs keep the
-    # overwrite-in-place semantics they always had.
-    if workload:
-        stale = os.path.join(output_dir, f"{key}.md")
-        if os.path.exists(stale):
-            os.remove(stale)
-    _check_intake(issue_data, workload)
+    def _download(ainfo):
+        fn, url, size = ainfo
+        content = download_attachment(url, user, token, server=server)
+        return fn, content.decode("utf-8", errors="replace").strip()
 
     # Planning content comes from the workload's `content` mode
     # (ADR 0166): combined, description, attachment, or
@@ -262,17 +328,45 @@ def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
     else:
         raise SystemExit(
             f"{key}: unknown content mode {mode!r} for workload {wid}")
+    return description, attachment_source
 
-    links = []
-    for link in fields.get("issuelinks", []):
-        if "outwardIssue" in link:
-            target = link["outwardIssue"]["key"]
-            direction = link["type"].get("outward", "")
-            links.append(f"{direction} {target}")
-        elif "inwardIssue" in link:
-            target = link["inwardIssue"]["key"]
-            direction = link["type"].get("inward", "")
-            links.append(f"{direction} {target}")
+
+def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
+                    server=None, user=None, token=None):
+    key = issue_data["key"]
+    fields = issue_data["fields"]
+    title = fields.get("summary", "")
+    desc_raw = fields.get("description")
+    labels = fields.get("labels", [])
+    # Jira components are optional resolution hints (ADR-0176 Phase 1),
+    # written only in repository mode so flag-off files match main's.
+    components = ([c["name"] for c in (fields.get("components") or [])
+                   if isinstance(c, dict) and c.get("name")]
+                  if _repository_mode() else None)
+    status = fields.get("status", {}).get("name", "")
+    priority = fields.get("priority", {}).get("name", "")
+
+    # Workload binding (ADR 0166): door checks stop the fetch before any
+    # artifact is published; None keeps today's legacy flow unchanged.
+    workload = _current_workload()
+    # A file left over from an earlier run must never survive a failed
+    # fetch under a bound workload: FETCH completion is file existence,
+    # so a stale artifact would be bound past the checks below. Remove
+    # it up front; success rewrites it in full. Legacy runs keep the
+    # overwrite-in-place semantics they always had.
+    if workload:
+        stale = os.path.join(output_dir, f"{key}.md")
+        if os.path.exists(stale):
+            os.remove(stale)
+    _check_intake(issue_data, workload)
+
+    # Planning content (ADR 0166): shared resolver — fetch and the
+    # submission-time recheck must derive identical bodies.
+    description, attachment_source = resolve_source_body(
+        issue_data, workload, server=server, user=user, token=token)
+
+
+    links = _render_links(fields)
 
     os.makedirs(output_dir, exist_ok=True)
     path = os.path.join(output_dir, f"{key}.md")
@@ -289,9 +383,12 @@ def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
         frontmatter["components"] = components
     if workload:
         frontmatter["workload_id"] = workload["id"]
-        # Content-freshness anchor (ADR 0166): submission compares the
-        # live issue's updated timestamp against this before writing.
-        frontmatter["source_updated"] = fields.get("updated") or ""
+        # Content-freshness fingerprint (ADR 0166, strat-creator S1
+        # pattern): digest of what this run consumed, station-written
+        # labels excluded. Submission recomputes it live and compares —
+        # no timestamps, no self-tripping on our own label writes.
+        frontmatter["source_fingerprint"] = content_fingerprint(
+            fields, description, components, workload)
     if attachment_source:
         frontmatter["attachment_source"] = attachment_source
 
