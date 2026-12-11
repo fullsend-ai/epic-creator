@@ -5,6 +5,7 @@ Phase tracking, config, and transition logic for epic-decompose.
 
 Usage:
     python3 scripts/pipeline_state.py init [--batch-size N] [--headless]
+                                               [--workload <id>]
     python3 scripts/pipeline_state.py get-phase
     python3 scripts/pipeline_state.py set-phase <PHASE>
     python3 scripts/pipeline_state.py get-phase-config
@@ -19,7 +20,9 @@ Usage:
 
 import argparse
 import glob
+import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -32,6 +35,7 @@ import yaml
 from repository_paths import MANIFEST_PATH, marker_path, request_path, result_path
 
 STATE_FILE = "tmp/pipeline-state.yaml"
+REPROCESS_MARKER = "tmp/fetch-reprocess"
 WAVE_IDS_FILE = "tmp/pipeline-wave-ids.txt"
 DISPATCH_MARKER = "tmp/.dispatch-marker"
 
@@ -104,6 +108,7 @@ PHASE_CONFIG = {
         "prompt": "skills/epic-decompose/prompts/decompose-agent.md",
         "ids_file": "tmp/pipeline-active-ids.txt",
         "poll_phase": "decompose",
+        "policy_stage": "decompose",
         "vars": {"ID": "{ID}"},
         "repository_vars": REPOSITORY_VARS,
     },
@@ -112,6 +117,7 @@ PHASE_CONFIG = {
         "prompt": "skills/epic-decompose/prompts/review-agent.md",
         "ids_file": "tmp/pipeline-active-ids.txt",
         "poll_phase": "review_decomp",
+        "policy_stage": "review",
         "vars": {"ID": "{ID}"},
         "repository_vars": REPOSITORY_VARS,
     },
@@ -120,6 +126,7 @@ PHASE_CONFIG = {
         "prompt": "skills/epic-decompose/prompts/revise-agent.md",
         "ids_file": "tmp/pipeline-revise-ids.txt",
         "poll_phase": "revise_decomp",
+        "policy_stage": "revise",
         "vars": {"ID": "{ID}"},
         "repository_vars": REPOSITORY_VARS,
     },
@@ -129,6 +136,7 @@ PHASE_CONFIG = {
         "prompt": "skills/epic-decompose/prompts/review-agent.md",
         "ids_file": "tmp/pipeline-revise-ids.txt",
         "poll_phase": "review_decomp",
+        "policy_stage": "review",
         "vars": {"ID": "{ID}"},
         "repository_vars": REPOSITORY_VARS,
     },
@@ -138,6 +146,7 @@ PHASE_CONFIG = {
         "prompt": "skills/epic-decompose/prompts/revise-agent.md",
         "ids_file": "tmp/pipeline-revise-ids.txt",
         "poll_phase": "revise_decomp",
+        "policy_stage": "revise",
         "vars": {"ID": "{ID}"},
         "repository_vars": REPOSITORY_VARS,
     },
@@ -212,12 +221,17 @@ def _reset_revised_flag(decomp_path):
             f.write(body)
 
 
-def _review_passed(review_path, allow_issues=True):
+def _review_passed(review_path, allow_issues=True, threshold=10):
     """Whether the review approves the decomposition.
 
     A missing, unreadable, errored or self-contradictory review (pass: true
     with a failing score or a revise recommendation) is not a pass. With
     ``allow_issues=False`` the pass must also list no issues (a clean pass).
+
+    The pass-score threshold defaults to the legacy 10; callers pass the
+    bound workload's gate (ADR 0166) so routing, re-review and the
+    submission gate share one value — the same source as
+    ``_gate_pass_score``.
     """
     from artifact_utils import read_frontmatter
     try:
@@ -227,7 +241,7 @@ def _review_passed(review_path, allow_issues=True):
     score = data.get("score") if data else None
     return bool(data and data.get("pass") is True
                 and data.get("recommendation") == "accept"
-                and isinstance(score, int) and score >= 10
+                and isinstance(score, int) and score >= threshold
                 and not data.get("error")
                 and (allow_issues or not data.get("issues")))
 
@@ -366,11 +380,242 @@ def _verify_resolutions(dry_run):
     return f"verified={len(ids) - len(invalid)} invalid={len(invalid)}"
 
 
+def _sha256_file(path):
+    """Plain digest of a bound source file.
+
+    The fingerprint freshness model keeps the strategy file read-only
+    after fetch (the old post-label re-anchor that rewrote it — and its
+    digest-exclusion chain across review rounds 9-11 — is gone), so the
+    binding digest is the whole file, no exclusions: any byte that
+    changes after the FETCH boundary refuses resume."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def check_binding(state, dry_run=False, artifacts_dir="artifacts"):
+    """Re-check workload/policy/source digests at every boundary (ADR 0166).
+
+    A run without a bound workload (legacy invocation) has nothing to
+    check — the flow guarantee. A failing review is not a binding failure:
+    it routes the plan into revise; only submission requires passing
+    scores. But a changed descriptor, policy document, or bound source
+    refuses resume — a half-done plan is never finished under rules it
+    was not built with.
+    """
+    wid = state.get("workload_id")
+    if not wid:
+        return True
+    try:
+        from workload import load_registry, policy_digests
+        reg = load_registry()
+    except Exception as e:
+        print(f"binding check: registry unusable: {e}", file=sys.stderr)
+        return False
+    wl = reg.get(wid)
+    if wl is None:
+        print(f"binding check: unknown workload: {wid}", file=sys.stderr)
+        return False
+    if state.get("workload_digest") != wl.get("_digest"):
+        print(f"binding check: descriptor {wid} changed", file=sys.stderr)
+        return False
+    expected = policy_digests(wl)
+    if state.get("workload_policies") != expected:
+        # The recorded set must match the workload's exactly: a missing
+        # or extra entry is as much a change as an altered digest.
+        print("binding check: policy set changed", file=sys.stderr)
+        return False
+    recorded = state.get("source_digests") or {}
+    for sid, dg in recorded.items():
+        src = f"{artifacts_dir}/strat-tasks/{sid}.md"
+        if not os.path.exists(src) or _sha256_file(src) != dg:
+            print(f"binding check: bound source {sid} changed or missing",
+                  file=sys.stderr)
+            return False
+    # A source file that exists for an active ID must have been bound:
+    # files cannot appear past the FETCH boundary and ride along unbound.
+    # Exemptions: dry runs record nothing by design, and BATCH_START is
+    # entering FETCH — sources are not bound yet there (a same-workload
+    # file kept by the purge completes FETCH and is bound at the next
+    # boundary). Found by the grounded e2e: a fresh init over leftover
+    # artifacts was refused before FETCH could re-bind them.
+    if state.get("phase") != "BATCH_START":
+        for sid in ([] if dry_run else
+                    _read_ids("tmp/pipeline-active-ids.txt")):
+            src = f"{artifacts_dir}/strat-tasks/{sid}.md"
+            if os.path.exists(src) and sid not in recorded:
+                print(f"binding check: unbound source {sid} present",
+                      file=sys.stderr)
+                return False
+    return True
+
+
+def _valid_issue_id(sid):
+    """The IDs files are shared input: every use of an ID in a path
+    goes through this, not just the purge."""
+    return bool(re.fullmatch(r"[A-Z][A-Z0-9]*-\d+", sid))
+
+
+def _bound_workload_or_exit(state, legacy_default):
+    """Loaded descriptor for the bound workload, shared by every dispatch
+    helper (ADR 0166).
+
+    Legacy (no bound workload) resolves to the legacy default literal —
+    callers pass the pre-ADR file the legacy flow always used. A bound
+    workload that cannot be loaded stops dispatch with one standard
+    message instead of per-helper wording drift.
+    """
+    wid = state.get("workload_id")
+    if not wid:
+        if callable(legacy_default):
+            return legacy_default()
+        return legacy_default
+    try:
+        from workload import load_registry
+        wl = load_registry().get(wid)
+        if wl is None:
+            raise LookupError(wid)
+    except Exception:
+        raise SystemExit(
+            f"dispatch: bound workload {wid} is not loadable from the "
+            "registry; refusing to dispatch on defaults")
+    return wl
+
+
+def _policy_file_for(state, stage):
+    """Resolve a stage's policy document from the bound workload (ADR 0166).
+
+    The decompose/review/revise prompts are shells: they read $POLICY_FILE,
+    which dispatch binds here from the descriptor's planning.<stage>. A run
+    without a bound workload gets the legacy workload's policies — same
+    files, same words. A bound workload that cannot be resolved stops
+    dispatch rather than launching an agent against an unknown policy.
+    """
+    wid = state.get("workload_id")
+    wl = _bound_workload_or_exit(
+        state, lambda: {"planning": {
+            stage: f"workloads/policies/rhai/v1/{stage}.md"}})
+    path = (wl.get("planning") or {}).get(stage)
+    if not path:
+        raise SystemExit(f"dispatch: workload {wid} has no planning.{stage} policy")
+    return path
+
+
+
+def _artifact_template_for(state):
+    """The artifact-template policy is a bound value alongside
+    POLICY_FILE (ADR 0166): layout, naming, and frontmatter tooling
+    rules for what the stages write. Legacy default is the legacy
+    workload's policy."""
+    wid = state.get("workload_id")
+    wl = _bound_workload_or_exit(
+        state, lambda: {"planning": {
+            "artifact_template": "workloads/policies/rhai/v1/artifacts.md"}})
+    path = (wl.get("planning") or {}).get("artifact_template")
+    if not path:
+        raise SystemExit(
+            f"dispatch: workload {wid} has no planning.artifact_template")
+    return path
+
+
+def _record_source_digests(state, artifacts_dir="artifacts"):
+    """Bind fetched strategy files into state at the FETCH boundary.
+
+    The source revision is whatever FETCH produced for the active IDs;
+    a bound source that changes later refuses resume. The digest and
+    submission's binding check (check_binding's artifacts_dir) must
+    read the same directory; a submit run under a different
+    --artifacts-dir fails closed on the mismatch.
+    """
+    digests = state.setdefault("source_digests", {})
+    for sid in _read_ids("tmp/pipeline-active-ids.txt"):
+        if not _valid_issue_id(sid):
+            continue
+        src = os.path.join(artifacts_dir, "strat-tasks", f"{sid}.md")
+        if os.path.exists(src):
+            digests[sid] = _sha256_file(src)
+
+
+def _purge_foreign_sources(state, artifacts_dir="artifacts"):
+    """Remove strategy files that were not fetched under the bound
+    workload (ADR 0166).
+
+    FETCH completion is file existence, so a leftover from an earlier
+    run — legacy, or another workload — would skip FETCH entirely and
+    be bound without its intake checks ever running. Files carry the
+    fetching workload's id in their frontmatter; a mismatch (or a
+    legacy file with none) is purged so FETCH re-fetches it under the
+    bound workload's door checks. Only bound runs purge.
+    """
+    wid = state.get("workload_id")
+    if not wid:
+        return
+    from artifact_utils import read_frontmatter
+    for sid in _read_ids("tmp/pipeline-active-ids.txt"):
+        if not _valid_issue_id(sid):
+            # The IDs file is shared input; never let a crafted entry
+            # turn the purge into a path traversal.
+            print(f"binding purge: refusing non-issue id {sid!r}",
+                  file=sys.stderr)
+            continue
+        src = os.path.join(artifacts_dir, "strat-tasks", f"{sid}.md")
+        if not os.path.exists(src):
+            continue
+        try:
+            data, _ = read_frontmatter(src)
+        except Exception:
+            data = None
+        if not data or data.get("workload_id") != wid:
+            os.remove(src)
+            print(f"  removed stale {src} (fetched under "
+                  f"{data.get('workload_id') if data else 'no'} workload)",
+                  file=sys.stderr)
+            # The strategy's downstream artifacts were produced under
+            # the foreign workload too — stale epic files would
+            # otherwise ride into this run's submission glob, and the
+            # repo-resolution records (request, result, verification,
+            # completion marker) would make RESOLVE_REPOSITORIES treat
+            # a purged ID as already resolved.
+            for pattern in (f"{artifacts_dir}/epic-tasks/{sid}-*.md",
+                            f"{artifacts_dir}/epic-reviews/{sid}-*.md",
+                            f"{artifacts_dir}/repo-resolution/{sid}-*"):
+                for stale in glob.glob(pattern):
+                    os.remove(stale)
+                    print(f"  removed stale {stale}", file=sys.stderr)
+
+
+def _gate_pass_score(state):
+    """Clean-pass threshold for review routing (ADR 0166): the bound
+    workload's scoring policy (pass_score), so routing and the
+    submission gate share one value. Legacy default 10."""
+    wid = state.get("workload_id")
+    if not wid:
+        return 10
+    try:
+        wl = _bound_workload_or_exit(state, None)
+    except SystemExit:
+        # _bound_workload_or_exit speaks dispatch; routing names itself.
+        raise SystemExit(
+            f"routing: bound workload {wid} is not loadable from the "
+            "registry; refusing to route on a default threshold")
+    return (wl.get("_scoring") or {}).get("pass_score", 10)
+
+
 def advance(state, dry_run=False):
     """Compute and apply the next phase transition.
 
     Returns (next_phase, summary_line).
     """
+    # FETCH is the phase that produces the source binding: refresh the
+    # digests it just wrote before the boundary check, so a retry that
+    # legitimately re-fetched changed content re-binds instead of being
+    # rejected as a mid-run change.
+    if state["phase"] == "FETCH" and not dry_run:
+        _record_source_digests(state)
+    if not check_binding(state, dry_run):
+        raise SystemExit("binding changed — resume rejected; re-fetch and re-plan")
     phase = state["phase"]
 
     # --- BATCH_START: reset counters, populate active IDs ---
@@ -382,6 +627,7 @@ def advance(state, dry_run=False):
             state["no_edit_re_reviewed"] = []
             batch_file = f"tmp/pipeline-batch-{batch}-ids.txt"
             _copy_ids(batch_file, "tmp/pipeline-active-ids.txt")
+            _purge_foreign_sources(state)
         return "FETCH", f"BATCH_START → FETCH: batch={batch}"
 
     # --- Linear main sequence ---
@@ -397,11 +643,13 @@ def advance(state, dry_run=False):
 
     # --- REVIEW_DECOMP → REVISE_DECOMP (skip IDs with a clean pass) ---
     if phase == "REVIEW_DECOMP":
-        # Revise unless a clean pass; minor issues are still revised.
+        # Revise unless a clean pass at the workload's gate score;
+        # minor issues are still revised.
         revise_ids = []
         for strat_id in _read_ids("tmp/pipeline-active-ids.txt"):
             review_path = f"artifacts/epic-reviews/{strat_id}-decomp-review.md"
-            if not _review_passed(review_path, allow_issues=False):
+            if not _review_passed(review_path, allow_issues=False,
+                                  threshold=_gate_pass_score(state)):
                 revise_ids.append(strat_id)
         if not revise_ids:
             return ("BATCH_DONE",
@@ -455,7 +703,9 @@ def advance(state, dry_run=False):
                     # submission. Repeating it would only re-sample the
                     # reviewer on an identical artifact.
                     elif (strat_id not in no_edit_done
-                          and not _review_passed(review_path)):
+                          and not _review_passed(
+                              review_path,
+                              threshold=_gate_pass_score(state))):
                         re_review_ids.append(strat_id)
                         no_edit_ids.append(strat_id)
                 except Exception:
@@ -482,9 +732,13 @@ def advance(state, dry_run=False):
     if phase == "REVISE_CHECK":
         revise_ids = _read_ids("tmp/pipeline-revise-ids.txt")
         failing_ids = []
+        # The same threshold that gates submission decides whether a
+        # re-review passed: otherwise a below-threshold pass exits the
+        # revise loop straight into a submission that refuses it.
+        threshold = _gate_pass_score(state)
         for strat_id in revise_ids:
             review_path = f"artifacts/epic-reviews/{strat_id}-decomp-review.md"
-            if not _review_passed(review_path):
+            if not _review_passed(review_path, threshold=threshold):
                 failing_ids.append(strat_id)
         cycle = state.get("revise_cycle", 0)
         if failing_ids and cycle < 2:
@@ -568,12 +822,62 @@ def advance(state, dry_run=False):
 # ---------- CLI commands ----------
 
 
+def workload_binding(wid):
+    """The four binding keys for a workload id (ADR 0166 selection).
+
+    Shared by init's explicit --workload and the first-fetch
+    auto-selection: whatever selects a workload, the run binds the
+    same record — id, version, descriptor digest, per-policy digests."""
+    from workload import load_registry, policy_digests, select_workload
+    wl = select_workload(wid, registry=load_registry())
+    return {
+        "workload_id": wl["id"],
+        "workload_version": wl["version"],
+        "workload_digest": wl["_digest"],
+        "workload_policies": policy_digests(wl),
+    }
+
+
+def bind_workload(wid):
+    """Bind a first-fetch auto-selected workload into an existing run.
+
+    ADR 0166 selection path 3: the ticket's (project, issue_type) names
+    the workload. The run is chosen once — a state that already carries
+    a workload keeps it (contradictions die in current_workload and the
+    door). Stateless invocations (no pipeline state) have nowhere to
+    persist and run under their in-memory selection."""
+    if not os.path.exists(STATE_FILE):
+        return None
+    state = _load_state()
+    if state.get("workload_id"):
+        return state["workload_id"]
+    state.update(workload_binding(wid))
+    _save_state(state)
+    print(f"workload={state['workload_id']} "
+          f"digest={state['workload_digest'][:8]} "
+          "(selected from the first fetched issue)", file=sys.stderr)
+    return state["workload_id"]
+
+
 def cmd_init(args):
     parser = argparse.ArgumentParser(prog="pipeline_state.py init")
     parser.add_argument("--batch-size", type=int, default=25)
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--announce-complete", action="store_true")
+    parser.add_argument("--workload", help="workload descriptor ID (ADR 0166)")
+    parser.add_argument("--reprocess", action="store_true",
+                        help="let fetch override the workload's skip "
+                             "policy (already-processed label / existing "
+                             "child epics) for this run")
     opts = parser.parse_args(args)
+    # Workload binding (ADR 0166): persist chosen descriptor + digests at init
+    workload_state = {}
+    if opts.workload:
+        try:
+            workload_state = workload_binding(opts.workload)
+        except Exception as e:
+            print(f"workload init failed: {e}", file=sys.stderr)
+            sys.exit(2)
 
     # Feature flag (ADR-0176). Off: resolver.yaml is never read. On: the
     # declared sources are validated and loaded now (or reused when the
@@ -607,6 +911,13 @@ def cmd_init(args):
         os.remove("tmp/pipeline-all-ids.txt")
     if os.path.exists(DISPATCH_MARKER):
         os.remove(DISPATCH_MARKER)
+    # --reprocess marker: only the run that set it may override the
+    # workload's skip policy; a stale marker must not leak into a new run.
+    if opts.reprocess:
+        with open(REPROCESS_MARKER, "w") as f:
+            f.write("run may pass --reprocess to fetch-one\n")
+    elif os.path.exists(REPROCESS_MARKER):
+        os.remove(REPROCESS_MARKER)
     # Clear stale resolve-completion markers: preparation only runs for
     # strategies whose marker is absent, so a leftover marker would make
     # a changed strategy reuse the previous run's request and result.
@@ -626,6 +937,9 @@ def cmd_init(args):
     }
     if manifest:
         state["resolution_manifest"] = manifest
+    if workload_state:
+        state.update(workload_state)
+        print(f"workload={workload_state['workload_id']} digest={workload_state['workload_digest'][:8]}", file=sys.stderr)
     _save_state(state)
     print(f"Initialized pipeline state: batch_size={opts.batch_size}"
           f" repository_mode={'on' if repo_mode else 'off'}")
@@ -705,6 +1019,16 @@ def cmd_next_action(args):
 
     state = _load_state()
     phase = state["phase"]
+
+    # Binding before dispatch (qodo #1): POLICY_FILE and the artifact
+    # template are resolved from the live registry below; if a policy or
+    # descriptor changed while a phase was pending, agents would run one
+    # wave under the changed rules before advance() rejects the run.
+    # an existing binding is verified first, so a changed run never
+    # dispatches at all.
+    if state.get("workload_id") and not check_binding(state):
+        raise SystemExit(
+            "binding changed — dispatch refused; re-fetch and re-plan")
 
     if phase == "DONE":
         print(yaml.dump({"action": "done", "message": "Pipeline complete"},
@@ -809,6 +1133,11 @@ def cmd_next_action(args):
                 agent_vars = dict(config.get("vars", {}))
                 if state.get("repository_mode"):
                     agent_vars.update(config.get("repository_vars", {}))
+                if config.get("policy_stage"):
+                    agent_vars["POLICY_FILE"] = _policy_file_for(
+                        state, config["policy_stage"])
+                    agent_vars["ARTIFACT_TEMPLATE"] = _artifact_template_for(
+                        state)
                 for k, v in agent_vars.items():
                     var_lines.append(
                         f"{k}={v.replace('{ID}', strat_id)}")
@@ -1045,6 +1374,9 @@ Resume the dispatch loop:
 
 
 def cmd_dispatch_context(args):
+    # Workload policy injection (ADR 0166) lives in cmd_next_action,
+    # where the launch_wave agent vars are rendered (POLICY_FILE per
+    # policy-driven phase, resolved from the bound descriptor).
     if not os.path.exists(STATE_FILE):
         return
     state = _load_state()

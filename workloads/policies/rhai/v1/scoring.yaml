@@ -1,0 +1,18 @@
+# Review thresholds (ADR 0166). What code reads: pass_score — review
+# routing and the submission gate both compare the aggregate score
+# against it. The rest (criteria points, zero_fails) is the reviewer's
+# rubric, enforced through the review's pass flag per review.md: any
+# criterion at zero fails regardless of score. pass_score can therefore
+# only tighten beyond the rubric's own floor (a value below it changes
+# nothing — the pass flag already encodes the rubric threshold).
+schema_version: 1
+criteria:
+  HLR Coverage: {points: 2}
+  DAG Coherence: {points: 2}
+  Epic Boundaries: {points: 2}
+  Type Correctness: {points: 2}
+  AI Implementability Scoring: {points: 2}
+  Acceptance Criteria Quality: {points: 2}
+  Completeness: {points: 2}
+pass_score: 10
+zero_fails: true

@@ -1,0 +1,36 @@
+# Registry-level default values (ADR 0166): data, not code.
+#
+# A descriptor may omit any key listed here; the loader fills it from
+# this file before schema validation. Defaults are station conventions —
+# Epic Creator's own output vocabulary and mechanics: what it creates
+# (Epic issues), how it links them (Blocks), the labels it stamps
+# (epic-creator-*), and the upstream station's approval labels. Values a
+# workload genuinely chooses — source project/issue type, submission
+# project, planning policies — stay explicit in each descriptor.
+#
+# Values are templates: {name} refers to the descriptor's own field of
+# that name in the same block — the default id_pattern derives from
+# source.project. Placeholders that name no field (e.g. {key} in
+# attachment_template) stay literal and are substituted per issue at
+# fetch time. Dict defaults merge per key: a descriptor overriding one
+# submission label keeps the other four.
+#
+# A changed default changes the effective descriptor, so its digest —
+# and any run bound to it — changes too.
+version: 1
+source:
+  id_pattern: '^{project}-\d+$'
+  attachment_template: '{key}-strategy.md'
+  content: combined
+  ready_labels: [strat-creator-human-sign-off, strat-creator-rubric-pass]
+  processed_label: epic-creator-auto-decomposed
+submission:
+  issue_type: Epic
+  parent: {relation: parent}
+  dependency_link_type: Blocks
+  labels:
+    created: epic-creator-auto-created
+    investigation: epic-creator-investigation
+    implementation_prefix: epic-creator-impl-
+    ai_prefix: epic-creator-ai-impl-
+    needs_component: epic-creator-needs-component

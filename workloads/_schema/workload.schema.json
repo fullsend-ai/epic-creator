@@ -1,0 +1,224 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/fullsend-ai/epic-creator/workloads/_schema/workload.schema.json",
+  "title": "Epic Creator workload descriptor — ADR 0166, shared vocabulary aligned",
+  "description": "One descriptor per workload. Overlapping keys adopt the shared vocabulary used by rfe-creator/strat-creator; Epic-Creator-only keys are planning + skip_policy: child-epics.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "id",
+    "version",
+    "source",
+    "submission",
+    "planning"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "source": {
+      "type": "object",
+      "required": [
+        "project",
+        "issue_type",
+        "id_pattern",
+        "attachment_template",
+        "ready_labels",
+        "skip_policy",
+        "processed_label",
+        "handoff_type",
+        "identity_fields"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "project": {
+          "type": "string",
+          "minLength": 1
+        },
+        "issue_type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "id_pattern": {
+          "type": "string",
+          "description": "Shared vocab: inputs[].jira.key_prefixes — regex form, defaults to ^<project>-\\d+$",
+          "minLength": 1
+        },
+        "attachment_template": {
+          "type": "string",
+          "description": "Shared: body_source.attachment"
+        },
+        "ready_labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Shared: gate.labels_all",
+          "minItems": 1
+        },
+        "skip_policy": {
+          "enum": [
+            "processed-label",
+            "child-epics"
+          ]
+        },
+        "processed_label": {
+          "type": "string",
+          "description": "Shared: skip_if.labels_any / label_on_input when processed-label"
+        },
+        "handoff_type": {
+          "type": "string",
+          "description": "Shared: from_type. Informational: records the upstream handoff type; no consumer branches on it yet (ADR 0166 cross-station contract, consumed when Strategy Creator integration lands)."
+        },
+        "identity_fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Informational: identity fields carried through the handoff; part of the digest-bound contract, not yet read by code."
+        },
+        "content": {
+          "type": "string",
+          "enum": [
+            "combined",
+            "description",
+            "attachment",
+            "attachment-else-description"
+          ],
+          "description": "Where planning content comes from (ADR 0166). Shared: body_source"
+        }
+      }
+    },
+    "submission": {
+      "type": "object",
+      "required": [
+        "project",
+        "issue_type",
+        "parent",
+        "dependency_link_type",
+        "labels"
+      ],
+      "properties": {
+        "project": {
+          "type": "string",
+          "minLength": 1
+        },
+        "issue_type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "parent": {
+          "type": "object",
+          "required": [
+            "relation"
+          ],
+          "properties": {
+            "relation": {
+              "type": "string",
+              "description": "Informational: 'parent' is the only implemented relation; submit always parents epics to the source strategy."
+            }
+          },
+          "additionalProperties": false
+        },
+        "dependency_link_type": {
+          "type": "string",
+          "description": "Shared: relation.dependency_link_type"
+        },
+        "labels": {
+          "type": "object",
+          "required": [
+            "created",
+            "investigation",
+            "implementation_prefix",
+            "ai_prefix",
+            "needs_component"
+          ],
+          "properties": {
+            "created": {
+              "type": "string"
+            },
+            "investigation": {
+              "type": "string"
+            },
+            "implementation_prefix": {
+              "type": "string"
+            },
+            "ai_prefix": {
+              "type": "string"
+            },
+            "needs_component": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "planning": {
+      "type": "object",
+      "required": [
+        "artifact_template",
+        "scoring",
+        "decompose",
+        "review",
+        "revise",
+        "components"
+      ],
+      "properties": {
+        "artifact_template": {
+          "type": "string",
+          "pattern": "^workloads/policies/[a-z0-9-]+/v[0-9]+/[a-z0-9._-]+\\.(md|yaml)$"
+        },
+        "scoring": {
+          "type": "string",
+          "pattern": "^workloads/policies/[a-z0-9-]+/v[0-9]+/[a-z0-9._-]+\\.(md|yaml)$"
+        },
+        "decompose": {
+          "type": "string",
+          "pattern": "^workloads/policies/[a-z0-9-]+/v[0-9]+/[a-z0-9._-]+\\.(md|yaml)$"
+        },
+        "review": {
+          "type": "string",
+          "pattern": "^workloads/policies/[a-z0-9-]+/v[0-9]+/[a-z0-9._-]+\\.(md|yaml)$"
+        },
+        "revise": {
+          "type": "string",
+          "pattern": "^workloads/policies/[a-z0-9-]+/v[0-9]+/[a-z0-9._-]+\\.(md|yaml)$"
+        },
+        "components": {
+          "type": "object",
+          "required": [
+            "project",
+            "file"
+          ],
+          "properties": {
+            "project": {
+              "type": "string",
+              "description": "Informational: the project whose components the file lists."
+            },
+            "file": {
+              "type": "string",
+              "pattern": "^(?!.*\\.\\.)[A-Za-z0-9.][A-Za-z0-9./_-]*$"
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "org": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional org tag, matching rfe-creator/strat-creator descriptors (org: rhai); reserved for usage telemetry so adding it later costs no schema change"
+    }
+  }
+}

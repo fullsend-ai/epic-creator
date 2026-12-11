@@ -358,3 +358,305 @@ class TestReReviewAfterUnchangedRevision:
         self._revise(workdir, {"RHAISTRAT-1": FAIL}, revised=False)
         state["phase"] = "RE_REVIEW_CHECK"
         assert self._run_loop(workdir, state, FAIL) == (1, 1)
+
+
+class TestPolicyFileInjection:
+    """ADR 0166: dispatch binds POLICY_FILE from the bound descriptor."""
+
+    def _next_action(self, workdir, state):
+        import pipeline_state as ps
+        ps._save_state(state)
+        (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            ps.cmd_next_action([])
+        return yaml.safe_load(buf.getvalue())
+
+    def test_decompose_wave_carries_policy_file(self, workdir):
+        out = self._next_action(workdir, {"phase": "DECOMPOSE"})
+        assert out["action"] == "launch_wave"
+        assert out["phase"] == "DECOMPOSE"
+        assert ("POLICY_FILE=workloads/policies/rhai/v1/decompose.md"
+                in out["agents"][0]["vars"])
+
+    def test_bound_workload_resolves_its_policy(self, workdir):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        # Binding before dispatch (qodo #1): a bound run's next-action
+        # verifies its saved binding first, so the synthetic state needs
+        # the same full record init --workload writes.
+        from workload import load_registry, policy_digests
+        wl = load_registry()["rhai-initiative"]
+        out = self._next_action(workdir, {
+            "phase": "DECOMPOSE",
+            "workload_id": "rhai-initiative",
+            "workload_version": wl["version"],
+            "workload_digest": wl["_digest"],
+            "workload_policies": policy_digests(wl),
+            "source_digests": {}})
+        assert ("POLICY_FILE=workloads/policies/rhai/v1/decompose.md"
+                in out["agents"][0]["vars"])
+
+    def test_changed_policy_refuses_dispatch_before_waves(self, workdir):
+        """qodo #1 regression: a policy file edited mid-run must stop
+        dispatch itself — not launch one more wave under the changed
+        rules and fail only at the next advance."""
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        from workload import load_registry, policy_digests
+        wl = load_registry()["rhai-initiative"]
+        import pipeline_state as ps
+        state = {"phase": "DECOMPOSE",
+                 "workload_id": "rhai-initiative",
+                 "workload_version": wl["version"],
+                 "workload_digest": wl["_digest"],
+                 "workload_policies": policy_digests(wl),
+                 "source_digests": {}}
+        ps._save_state(state)
+        # an edit AFTER init changes the policy digest
+        pol = workdir / "workloads/policies/rhai/v1/decompose.md"
+        pol.write_text(pol.read_text() + "\n<!-- mid-run edit -->\n")
+        (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with pytest.raises(SystemExit):
+                ps.cmd_next_action([])
+
+    def test_bound_workload_without_policy_stops_dispatch(self, workdir):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        # A workload id not in the registry must stop dispatch, not
+        # silently launch agents against an unknown policy.
+        with pytest.raises(SystemExit):
+            self._next_action(workdir, {"phase": "DECOMPOSE",
+                                        "workload_id": "no-such-workload"})
+
+    def test_policy_stages_declared_for_all_policy_phases(self):
+        for phase, stage in [("DECOMPOSE", "decompose"),
+                             ("REVIEW_DECOMP", "review"),
+                             ("REVISE_DECOMP", "revise"),
+                             ("RE_REVIEW", "review"),
+                             ("RE_REVISE", "revise")]:
+            assert PHASE_CONFIG[phase]["policy_stage"] == stage
+
+
+class TestRoutingGate:
+    """ADR 0166: review routing and the submission gate share pass_score."""
+
+    def _registry_with_strict_workload(self, workdir):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        strict = (workdir / "workloads/rhai-initiative.yaml").read_text()
+        strict = strict.replace("id: rhai-initiative", "id: strict-workload")
+        strict = strict.replace("issue_type: Initiative", "issue_type: Strict")
+        (workdir / "workloads/strict-workload.yaml").write_text(strict)
+        # thresholds live in the scoring policy, not the descriptor
+        scoring = (workdir / "workloads/policies/rhai/v1/scoring.yaml").read_text()
+        scoring = scoring.replace("pass_score: 10", "pass_score: 12")
+        (workdir / "workloads/policies/rhai/v1/scoring.yaml").write_text(scoring)
+
+    def test_legacy_routing_threshold_is_ten(self, workdir):
+        _setup(workdir, {"RHAISTRAT-1": CLEAN})  # score 14 > 10
+        nxt, _ = advance({"phase": "REVIEW_DECOMP"})
+        assert nxt == "BATCH_DONE"
+        _setup(workdir, {"RHAISTRAT-1": MINOR})  # score 13, has issues
+        nxt, _ = advance({"phase": "REVIEW_DECOMP"})
+        assert nxt == "REVISE_DECOMP"
+
+    def test_bound_workload_threshold_routes(self, workdir):
+        self._registry_with_strict_workload(workdir)
+        from workload import load_registry, policy_digests
+        wl = load_registry()["strict-workload"]
+        state = {"phase": "REVIEW_DECOMP", "workload_id": "strict-workload",
+                 "workload_digest": wl["_digest"],
+                 "workload_policies": policy_digests(wl),
+                 "source_digests": {}}
+        # score 10, pass, accept, no issues: clean only under the legacy
+        # threshold — the strict workload's pass_score is 12.
+        review = {"score": 10, "pass": True, "recommendation": "accept",
+                  "issues": []}
+        _setup(workdir, {"RHAISTRAT-1": review})
+        nxt, _ = advance(dict(state))
+        assert nxt == "REVISE_DECOMP"
+        review["score"] = 12
+        _setup(workdir, {"RHAISTRAT-1": review})
+        nxt, _ = advance(dict(state))
+        assert nxt == "BATCH_DONE"
+
+
+class TestRetryRebindsSources:
+    def test_fetch_advance_rebinds_changed_source(self, workdir):
+        """A retry that re-fetched changed content re-binds at the FETCH
+        boundary instead of being rejected as a mid-run change."""
+        import hashlib
+        (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
+        src = workdir / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_text("strategy v1\n")
+        stale = hashlib.sha256(b"strategy v1\n").hexdigest()
+        src.write_text("strategy v2 (re-fetched)\n")
+        state = {"phase": "FETCH",
+                 "source_digests": {"RHAISTRAT-1": stale}}
+        nxt, _ = advance(state)
+        assert nxt == "DECOMPOSE"
+        assert state["source_digests"]["RHAISTRAT-1"] == \
+            hashlib.sha256(b"strategy v2 (re-fetched)\n").hexdigest()
+
+
+class TestSkillContract:
+    def test_skill_init_line_forwards_every_init_flag(self):
+        """Every flag pipeline_state.py init accepts must appear in the
+        SKILL.md init command (fullsend review: --workload was parsed
+        in setup but dropped by the init line, so the skill entry point
+        never bound a workload)."""
+        import re
+        import subprocess
+        import sys
+        script = os.path.join(os.path.dirname(__file__), "..",
+                              "scripts", "pipeline_state.py")
+        help_text = subprocess.run(
+            [sys.executable, script, "init", "--help"],
+            capture_output=True, text=True).stdout
+        flags = set(re.findall(r"(--[a-z-]+)", help_text)) - {"--help"}
+        assert flags, "could not read init flags"
+        skill = open(os.path.join(
+            os.path.dirname(__file__), "..",
+            "skills/epic-decompose/SKILL.md")).read()
+        init_cmd = re.search(
+            r"python3 scripts/pipeline_state\.py init[^\n]*", skill)
+        assert init_cmd, "init command not found in SKILL.md"
+        for flag in flags:
+            assert flag in init_cmd.group(0), \
+                f"init supports {flag} but the SKILL.md line drops it"
+
+
+class TestBatchStartPurge:
+    """A leftover strategy file from another workload must not skip
+    FETCH (whose completion is file existence) past the door checks."""
+
+    def _strat(self, workdir, sid, workload_id=None):
+        path = workdir / f"artifacts/strat-tasks/{sid}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fm = {"strat_id": sid}
+        if workload_id:
+            fm["workload_id"] = workload_id
+        path.write_text("---\n" + yaml.dump(fm) + "---\nbody\n")
+
+    def _bound(self):
+        from workload import load_registry, policy_digests
+        wl = load_registry()["rhai-initiative"]
+        return {"phase": "BATCH_START",
+                "workload_id": "rhai-initiative",
+                "workload_digest": wl["_digest"],
+                "workload_policies": policy_digests(wl),
+                "source_digests": {}}
+
+    def test_foreign_workload_file_is_purged(self, workdir):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        (workdir / "tmp/pipeline-batch-1-ids.txt").write_text(
+            "RHAISTRAT-1\nRHAISTRAT-2\nRHAISTRAT-3\n")
+        self._strat(workdir, "RHAISTRAT-1", workload_id="rhaistrat-strategy")
+        self._strat(workdir, "RHAISTRAT-2")  # legacy file, no workload_id
+        self._strat(workdir, "RHAISTRAT-3", workload_id="rhai-initiative")
+        state = self._bound()
+        advance(state)
+        assert not (workdir / "artifacts/strat-tasks/RHAISTRAT-1.md").exists()
+        assert not (workdir / "artifacts/strat-tasks/RHAISTRAT-2.md").exists()
+        assert (workdir / "artifacts/strat-tasks/RHAISTRAT-3.md").exists()
+
+    def test_legacy_run_never_purges(self, workdir):
+        (workdir / "tmp/pipeline-batch-1-ids.txt").write_text("RHAISTRAT-1\n")
+        self._strat(workdir, "RHAISTRAT-1")
+        advance({"phase": "BATCH_START"})
+        assert (workdir / "artifacts/strat-tasks/RHAISTRAT-1.md").exists()
+
+    def test_foreign_purge_takes_downstream_artifacts(self, workdir):
+        """A foreign strategy's epics and reviews were produced under
+        that workload too — they must not ride into this run's
+        submission glob."""
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        (workdir / "tmp/pipeline-batch-1-ids.txt").write_text("RHAISTRAT-1\n")
+        self._strat(workdir, "RHAISTRAT-1", workload_id="rhaistrat-strategy")
+        for rel in ("artifacts/epic-tasks/RHAISTRAT-1-E001.md",
+                    "artifacts/epic-tasks/RHAISTRAT-1-decomposition.md",
+                    "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md"):
+            p = workdir / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("stale\n")
+        state = self._bound()
+        advance(state)
+        assert not (workdir / "artifacts/strat-tasks/RHAISTRAT-1.md").exists()
+        assert not (workdir / "artifacts/epic-tasks/RHAISTRAT-1-E001.md").exists()
+        assert not (workdir / "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md").exists()
+
+
+class TestBindingStrictness:
+    def test_missing_policy_entry_rejects(self, workdir):
+        """The recorded policy set must match the workload's exactly."""
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        from workload import load_registry, policy_digests
+        wl = load_registry()["rhai-initiative"]
+        policies = policy_digests(wl)
+        policies.pop("revise")
+        state = {"workload_id": "rhai-initiative",
+                 "workload_digest": wl["_digest"],
+                 "workload_policies": policies}
+        from pipeline_state import check_binding
+        assert check_binding(state) is False
+
+    def test_unbound_present_source_rejects(self, workdir):
+        """A file that appeared past the FETCH boundary cannot ride
+        along unbound."""
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        from workload import load_registry, policy_digests
+        wl = load_registry()["rhai-initiative"]
+        (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
+        src = workdir / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_text("appeared mid-run\n")
+        state = {"workload_id": "rhai-initiative",
+                 "workload_digest": wl["_digest"],
+                 "workload_policies": policy_digests(wl),
+                 "source_digests": {}}
+        from pipeline_state import check_binding
+        assert check_binding(state) is False
+        assert check_binding(state, dry_run=True) is True
+
+
+class TestArtifactTemplateVar:
+    def test_decompose_wave_carries_artifact_template(self, workdir):
+        import pipeline_state as ps
+        ps._save_state({"phase": "DECOMPOSE"})
+        (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            ps.cmd_next_action([])
+        out = yaml.safe_load(buf.getvalue())
+        assert ("ARTIFACT_TEMPLATE=workloads/policies/rhai/v1/artifacts.md"
+                in out["agents"][0]["vars"])

@@ -1,0 +1,19 @@
+schema_version: 1
+org: rhai
+id: rhai-initiative
+source:
+  project: RHAISTRAT
+  issue_type: Initiative
+  content: attachment
+  skip_policy: processed-label
+  handoff_type: initiative-strategy
+  identity_fields: [strat_id, jira_key, source_initiative]
+submission:
+  project: RHAI
+planning:
+  artifact_template: workloads/policies/rhai/v1/artifacts.md
+  scoring: workloads/policies/rhai/v1/scoring.yaml
+  decompose: workloads/policies/rhai/v1/decompose.md
+  review: workloads/policies/rhai/v1/review.md
+  revise: workloads/policies/rhai/v1/revise.md
+  components: {project: RHAI, file: .context/rhai-components.txt}

@@ -1,6 +1,6 @@
 ---
 name: epic-decompose
-description: Decompose batches of RHAISTRAT strategies into implementation epic DAGs. Accepts explicit IDs or a JQL query. Non-interactive.
+description: Decompose batches of strategies into implementation epic DAGs. Accepts explicit IDs or a JQL query. Non-interactive.
 user-invocable: true
 allowed-tools: Glob, Bash, Agent
 ---
@@ -16,14 +16,17 @@ In particular, after you launch a wave's Agent(s), do **not** write narration su
 ## Setup
 
 Parse `$ARGUMENTS` for:
+- `--workload <id>` — workload descriptor from `workloads/` (ADR 0166); forward it to `init`. The workload is chosen once at entry, one of two ways: the flag; no flag — the first fetched issue's `(project, issue_type)` selects the descriptor that declares it (a Feature selects `rhaistrat-strategy` — today's flow, now through its descriptor; a ticket no descriptor claims refuses loudly); A run whose selected workload cannot be loaded stops rather than silently running unchecked.
 - `--jql "<query>"`, `--limit N`, `--batch-size N` (default 25), `--data-dir "<path>"`
-- `--headless`, `--announce-complete`, `--reprocess`, `--skip-if-has-epics`
-- Remaining arguments: explicit RHAISTRAT IDs
+- `--headless`, `--announce-complete`, `--skip-if-has-epics`, `--reprocess` (let fetch override the workload's skip policy — already-processed label / existing child epics — for this run; forward to `init`)
+- Remaining arguments: explicit source issue IDs — anything matching the selected workload's `id_pattern`
+
+Workload is chosen once at entry, validated against `workloads/_schema/workload.schema.json`, and its digest + policy digests are bound into pipeline state — a change rejects resume.
 
 ### 1. Init
 
 ```bash
-python3 scripts/pipeline_state.py init [--batch-size N] [--headless] [--announce-complete]
+python3 scripts/pipeline_state.py init [--batch-size N] [--headless] [--announce-complete] [--workload <id>] [--reprocess]
 ```
 
 When `EPIC_CREATOR_REPOSITORY_MODE=true` (ADR-0176), init also loads the
@@ -38,8 +41,14 @@ none of this happens and the sequence is the legacy one.
 **JQL mode** (`--jql`):
 
 ```bash
-python3 scripts/fetch_strategy.py fetch "<query>" --ids-file tmp/pipeline-all-ids.txt [--limit N] [--data-dir "<path>"] [--skip-if-has-epics]
+python3 scripts/fetch_strategy.py fetch "<query>" --ids-file tmp/pipeline-all-ids.txt [--limit N] [--data-dir "<path>"] [--skip-if-has-epics] [--reprocess]
 ```
+
+`--reprocess` goes on this command when the run was started with
+`--reprocess` (the marker file `tmp/fetch-reprocess` exists): without it
+the workload's skip policy silently drops every already-processed /
+already-decomposed issue and the JQL run reports "No work to decompose."
+despite the operator's override.
 
 Print `[DECOMPOSE] JQL: <jql>` from stderr output.
 
@@ -140,7 +149,9 @@ message: "DECOMPOSE: wave 1/2 (5 IDs)"
 agents:
   - prompt_file: skills/epic-decompose/prompts/decompose-agent.md
     vars: |
-      ID=RHAISTRAT-1234
+      ID=<source-id>
+      POLICY_FILE=workloads/policies/rhai/v1/decompose.md
+      ARTIFACT_TEMPLATE=workloads/policies/rhai/v1/artifacts.md
 ```
 
 ## Teardown

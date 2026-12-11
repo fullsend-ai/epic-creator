@@ -23,9 +23,13 @@ from submit import (
     _scan_branch_epics,
     _scan_epics,
     _check_review_passed,
+    _enforce_review_gate,
     _find_submittable_strats,
-    validate_component,
+    _create_dependency_links,
+    _label_strategy,
     _load_valid_components,
+    _verify_binding,
+    validate_component,
     PRIORITY_MAP,
 )
 from artifact_utils import read_frontmatter
@@ -1051,3 +1055,437 @@ class TestDryRun:
         assert "RHAI-100" in result.stdout
         # Only E002 is pending
         assert "1 epics created" in result.stdout
+
+
+class TestEnforceReviewGate:
+    """ADR 0166 review gate — configured thresholds decide submission."""
+
+    def _wl(self, pass_score=10):
+        return {"id": "rhai-initiative",
+                "_scoring": {"pass_score": pass_score, "zero_fails": True}}
+
+    def test_no_workload_keeps_legacy_behavior(self):
+        assert _enforce_review_gate(
+            {"score": 3, "pass": True, "recommendation": "accept"},
+            None) is None
+
+    def test_score_below_pass_score_rejects(self):
+        problem = _enforce_review_gate(
+            {"score": 8, "pass": True, "recommendation": "accept"},
+            self._wl())
+        assert problem and "pass_score" in problem
+
+    def test_score_meets_pass_score_passes(self):
+        assert _enforce_review_gate(
+            {"score": 10, "pass": True, "recommendation": "accept"},
+            self._wl()) is None
+
+    def test_missing_score_rejects_when_configured(self):
+        problem = _enforce_review_gate(
+            {"pass": True, "recommendation": "accept"}, self._wl())
+        assert problem
+
+    def test_inconsistent_pass_flag_rejects(self):
+        problem = _enforce_review_gate(
+            {"score": 12, "pass": False, "recommendation": "accept"},
+            self._wl())
+        assert problem
+
+    def test_revise_recommendation_rejects(self):
+        problem = _enforce_review_gate(
+            {"score": 12, "pass": True, "recommendation": "revise"},
+            self._wl())
+        assert problem
+
+    def test_workload_without_gate_config_defaults_to_ten(self):
+        """A workload with no parsed scoring keeps the legacy threshold —
+        a missing pass_score must not loosen the gate."""
+        wl = {"id": "bare"}
+        assert _enforce_review_gate(
+            {"score": 10, "pass": True, "recommendation": "accept"},
+            wl) is None
+        assert _enforce_review_gate(
+            {"score": 9, "pass": True, "recommendation": "accept"},
+            wl) is not None
+
+
+class TestWorkloadSubmissionResolution:
+    """ADR 0166: submission values resolve from the bound workload."""
+
+    WL = {
+        "id": "test-workload",
+        "source": {"processed_label": "wl-processed"},
+        "submission": {
+            "project": "TARGET",
+            "issue_type": "Story",
+            "parent": {"relation": "parent"},
+            "dependency_link_type": "Depends",
+            "labels": {
+                "created": "wl-created",
+                "investigation": "wl-inv",
+                "implementation_prefix": "wl-impl-",
+                "ai_prefix": "wl-ai-",
+                "needs_component": "wl-needs",
+            },
+        },
+        "planning": {"components": {"project": "TARGET",
+                                    "file": "wl-components.txt"}},
+    }
+
+    def test_plan_labels_resolve_from_descriptor(self, tmp_dir):
+        _setup_strategy()
+        epics = _scan_epics("artifacts", "RHAISTRAT-9999")
+        with patch("submit._current_workload", return_value=self.WL):
+            plan = _build_plan(epics, None)
+        assert plan[0]["labels"] == ["wl-created"]
+
+    def test_plan_labels_fallback_without_workload(self, tmp_dir):
+        _setup_strategy()
+        epics = _scan_epics("artifacts", "RHAISTRAT-9999")
+        with patch("submit._current_workload", return_value=None):
+            plan = _build_plan(epics, None)
+        assert plan[0]["labels"] == ["epic-creator-auto-created"]
+
+    def test_create_uses_descriptor_project_and_type(self, tmp_dir):
+        _setup_strategy(epic_count=1)
+        epics = _scan_epics("artifacts", "RHAISTRAT-9999")
+        with patch("submit._current_workload", return_value=self.WL):
+            plan = _build_plan(epics, set())
+            with patch("submit.create_issue", return_value="T-1") as ci, \
+                 patch("submit.markdown_to_adf", return_value={}):
+                _create_epics("s", "u", "t", plan, "RHAISTRAT-9999")
+        assert ci.call_args.kwargs["project"] == "TARGET"
+        assert ci.call_args.kwargs["issue_type"] == "Story"
+
+    def test_link_type_resolves_from_descriptor(self, tmp_dir):
+        _setup_strategy(epic_count=2)
+        _run_fm("set", "artifacts/epic-tasks/RHAISTRAT-9999-E001.md",
+                "dependencies=RHAISTRAT-9999-E002")
+        epics = _scan_epics("artifacts", "RHAISTRAT-9999")
+        with patch("submit._current_workload", return_value=self.WL):
+            plan = _build_plan(epics, None)
+            with patch("submit.create_issue", return_value="T-1"), \
+                 patch("submit.markdown_to_adf", return_value={}):
+                id_map, _ = _create_epics("s", "u", "t", plan,
+                                          "RHAISTRAT-9999")
+            with patch("submit.create_issue_link") as link:
+                _create_dependency_links("s", "u", "t", plan, id_map)
+        assert link.call_args.kwargs["type_name"] == "Depends"
+
+    def test_processed_label_resolves_from_descriptor(self, tmp_dir):
+        with patch("submit._current_workload", return_value=self.WL), \
+             patch("submit.add_labels") as add:
+            _label_strategy("s", "u", "t", "RHAISTRAT-9999")
+        assert add.call_args.args[4] == ["wl-processed"]
+
+    def test_processed_label_fallback_without_workload(self, tmp_dir):
+        with patch("submit._current_workload", return_value=None), \
+             patch("submit.add_labels") as add:
+            _label_strategy("s", "u", "t", "RHAISTRAT-9999")
+        assert add.call_args.args[4] == ["epic-creator-auto-decomposed"]
+
+    def test_label_only_no_post_label_jira_reads(self, tmp_dir):
+        """Fingerprint model (qodo #13): freshness excludes this
+        station's own labels, so labeling needs no post-write re-read
+        and no re-anchoring — one Jira write, nothing else."""
+        with patch("submit._current_workload", return_value=self.WL), \
+             patch("submit.add_labels"), \
+             patch("submit.get_issue") as gi:
+            assert _label_strategy("s", "u", "t", "RHAISTRAT-9999",
+                                   "artifacts") is True
+        gi.assert_not_called()
+
+    def test_components_path_resolves_from_descriptor(self, tmp_dir):
+        with open("wl-components.txt", "w") as f:
+            f.write("Comp A\n")
+        with patch("submit._current_workload", return_value=self.WL):
+            valid = _load_valid_components()
+        assert valid == {"Comp A"}
+
+
+class TestSubmitFailsClosed:
+    def test_unresolvable_workload_rejects(self, tmp_dir, monkeypatch):
+        """A requested-but-unloadable workload stops submission before
+        any Jira write — never falls back to legacy constants."""
+        import pathlib
+        (pathlib.Path(".") / "tmp").mkdir(exist_ok=True)
+        (pathlib.Path(".") / "tmp/pipeline-state.yaml").write_text(
+            yaml.safe_dump({"workload_id": "no-such-workload"}))
+        from submit import _current_workload
+        with pytest.raises(SystemExit):
+            _current_workload()
+
+
+class TestVerifyBinding:
+    """The pre-Jira-write binding check (ADR 0166)."""
+
+    def _state(self, tmp_dir, **kw):
+        os.makedirs("tmp", exist_ok=True)
+        state = {"workload_id": "rhai-initiative", **kw}
+        with open("tmp/pipeline-state.yaml", "w") as f:
+            yaml.safe_dump(state, f)
+        return state
+
+    def test_no_state_file_passes(self, tmp_dir):
+        _verify_binding()
+
+    def test_changed_descriptor_refuses(self, tmp_dir):
+        self._state(tmp_dir, workload_digest="0" * 64)
+        with pytest.raises(SystemExit, match="binding changed"):
+            _verify_binding()
+
+    def test_unreadable_state_refuses(self, tmp_dir):
+        os.makedirs("tmp", exist_ok=True)
+        with open("tmp/pipeline-state.yaml", "w") as f:
+            f.write("{{{")
+        with pytest.raises(SystemExit, match="cannot read"):
+            _verify_binding()
+
+    def test_non_mapping_state_refuses(self, tmp_dir):
+        os.makedirs("tmp", exist_ok=True)
+        with open("tmp/pipeline-state.yaml", "w") as f:
+            f.write("- just\n- a\n- list\n")
+        with pytest.raises(SystemExit, match="not a mapping"):
+            _verify_binding()
+
+    def test_legacy_state_without_workload_passes(self, tmp_dir):
+        os.makedirs("tmp", exist_ok=True)
+        with open("tmp/pipeline-state.yaml", "w") as f:
+            yaml.safe_dump({"phase": "DONE"}, f)
+        _verify_binding()
+
+
+class TestSourceWorkloadIdentity:
+    """Under a bound workload, only strategies fetched under it submit."""
+
+    def _strat(self, tmp_dir, wid=None):
+        os.makedirs("artifacts/strat-tasks", exist_ok=True)
+        fm = {"strat_id": "RHAISTRAT-9999", "title": "T"}
+        if wid:
+            fm["workload_id"] = wid
+        with open("artifacts/strat-tasks/RHAISTRAT-9999.md", "w") as f:
+            f.write("---\n" + yaml.dump(fm) + "---\nbody\n")
+
+    def test_foreign_workload_source_skips(self, tmp_dir, capsys):
+        _setup_strategy()
+        self._strat(tmp_dir, "rhaistrat-strategy")
+        wl = {"id": "rhai-initiative"}
+        with patch("submit._current_workload", return_value=wl), \
+             patch("sys.argv", ["submit.py", "--dry-run",
+                                "RHAISTRAT-9999"]):
+            from submit import main
+            main()
+        assert "fetched under rhaistrat-strategy" in capsys.readouterr().out
+
+    def test_matching_workload_source_proceeds(self, tmp_dir, capsys):
+        _setup_strategy()
+        self._strat(tmp_dir, "rhai-initiative")
+        wl = {"id": "rhai-initiative", "_scoring": {"pass_score": 10}}
+        with patch("submit._current_workload", return_value=wl), \
+             patch("sys.argv", ["submit.py", "--dry-run",
+                                "RHAISTRAT-9999"]):
+            from submit import main
+            main()
+        out = capsys.readouterr().out
+        assert "fetched under" not in out
+        assert "DRY RUN" in out
+
+
+class TestLiveSourceRecheck:
+    """ADR 0166: submission rechecks live source approval and content
+    freshness by fingerint (strat-creator S1 pattern): recompute the
+    digest of what fetch consumed — station-written labels excluded —
+    and compare with the recorded one."""
+
+    WL = {"id": "rhai-initiative",
+          "source": {"ready_labels": ["strat-creator-human-sign-off"],
+                     "content": "description",
+                     "processed_label": "epic-creator-auto-decomposed"}}
+
+    def _issue(self, description="The description text", labels=None):
+        return {"key": "RHAISTRAT-9999", "fields": {
+            "summary": "S", "description": description,
+            "priority": {"name": "Major"}, "status": {"name": "Open"},
+            "labels": labels if labels is not None else
+            ["strat-creator-human-sign-off"],
+            "issuelinks": [], "attachment": [],
+        }}
+
+    def _strat(self, tmp_dir, fingerprint):
+        os.makedirs("artifacts/strat-tasks", exist_ok=True)
+        fm = {"strat_id": "RHAISTRAT-9999", "title": "T",
+              "workload_id": "rhai-initiative",
+              "source_fingerprint": fingerprint}
+        with open("artifacts/strat-tasks/RHAISTRAT-9999.md", "w") as f:
+            f.write("---\n" + yaml.dump(fm) + "---\nbody\n")
+
+    def _run(self, tmp_dir, live, capsys):
+        from fetch_strategy import content_fingerprint
+        _setup_strategy()
+        self._strat(tmp_dir, content_fingerprint(
+            live["fields"], "The description text", None, self.WL))
+        wl = dict(self.WL, _scoring={"pass_score": 10})
+        with patch("submit._current_workload", return_value=wl), \
+             patch("submit.require_env", return_value=("s", "u", "t")), \
+             patch("submit.get_issue", return_value=live), \
+             patch("repository_resolution.repository_mode",
+                   return_value=False), \
+             patch("sys.argv", ["submit.py", "RHAISTRAT-9999"]):
+            from submit import main
+            main()
+        return capsys.readouterr().out
+
+    def test_removed_approval_label_skips(self, tmp_dir, capsys):
+        out = self._run(tmp_dir, self._issue(
+            labels=["something-else"]), capsys)
+        assert "no longer carries approval labels" in out
+
+    def test_changed_source_skips(self, tmp_dir, capsys):
+        out = self._run(tmp_dir, self._issue(
+            description="Edited after fetch"), capsys)
+        assert "changed since fetch" in out
+
+    def test_own_processed_label_does_not_trip_freshness(self, tmp_dir):
+        """The qodo #13 core: our own label write is excluded from the
+        digest — a strategy that gained the processed label since fetch
+        is still fresh."""
+        from fetch_strategy import content_fingerprint
+        live = self._issue(labels=[
+            "strat-creator-human-sign-off",
+            "epic-creator-auto-decomposed"])
+        fetch_fp = content_fingerprint(
+            self._issue()["fields"], "The description text", None,
+            self.WL)
+        self._strat(tmp_dir, fetch_fp)
+        from submit import _recheck_live_source
+        with patch("submit.get_issue", return_value=live), \
+             patch("repository_resolution.repository_mode",
+                   return_value=False):
+            assert _recheck_live_source(
+                "s", "u", "t", "RHAISTRAT-9999", self.WL) is None
+
+    def test_unchanged_source_proceeds(self, tmp_dir):
+        from fetch_strategy import content_fingerprint
+        live = self._issue()
+        self._strat(tmp_dir, content_fingerprint(
+            live["fields"], "The description text", None, self.WL))
+        from submit import _recheck_live_source
+        with patch("submit.get_issue", return_value=live), \
+             patch("repository_resolution.repository_mode",
+                   return_value=False):
+            assert _recheck_live_source(
+                "s", "u", "t", "RHAISTRAT-9999", self.WL) is None
+
+
+class TestIntentJournal:
+    """ADR 0166/0165: a pipeline-local, atomically persisted, locally
+    locked intent journal — intent saved BEFORE creation, ambiguous
+    outcomes reconciled before any retry (audit C41/C42)."""
+
+    def _plan(self, epic_count=1):
+        _setup_strategy(epic_count=epic_count)
+        epics = _scan_epics("artifacts", "RHAISTRAT-9999")
+        return _build_plan(epics, set())
+
+    def test_intent_persisted_before_create_and_receipt_after(self, tmp_dir):
+        plan = self._plan()
+        order = []
+        import submit as S
+        orig_append = S._journal_append
+        with patch("submit.create_issue", return_value="RHAI-501"), \
+             patch("submit.markdown_to_adf", return_value={}):
+            def spy_append(strat_id, record, *a, **k):
+                order.append(record["stage"])
+                orig_append(strat_id, record, *a, **k)
+                if record["stage"] == "intent":
+                    # at intent time, mock create succeeds and journal
+                    # can prove the entry exists BEFORE the create
+                    assert os.path.exists(
+                        "artifacts/submission-journal/RHAISTRAT-9999.jsonl")
+            with patch("submit._journal_append", side_effect=spy_append):
+                _create_epics("s", "u", "t", plan, "RHAISTRAT-9999")
+        assert order == ["intent", "receipt"]
+
+    def test_ambiguous_intent_adopts_existing_jira_issue(self, tmp_dir):
+        """Crash between intent and create: the rerun searches, finds
+        the made-it issue, adopts it — no second create, no orphan."""
+        plan = self._plan()
+        import submit as S
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "intent", "strat_id": "RHAISTRAT-9999",
+            "epic_id": "RHAISTRAT-9999-E001", "title": plan[0]["title"],
+            "project": S.TARGET_PROJECT, "issue_type": S.TARGET_ISSUE_TYPE,
+            "parent": "RHAISTRAT-9999", "ts": "2026-12-11T00:00:00Z"})
+        with patch("submit.create_issue") as create, \
+             patch("submit.markdown_to_adf", return_value={}):
+            with patch("submit.api_call_with_retry", return_value={
+                    "issues": [{"key": "RHAI-42",
+                                "fields": {"summary": "found"}}],
+                    "isLast": True}):
+                id_map, errors = _create_epics("s", "u", "t", plan,
+                                               "RHAISTRAT-9999")
+        create.assert_not_called()
+        assert errors == 0
+        assert id_map["RHAISTRAT-9999-E001"] == "RHAI-42"
+        data, _ = read_frontmatter(
+            "artifacts/epic-tasks/RHAISTRAT-9999-E001.md")
+        assert data["jira_key"] == "RHAI-42"
+
+    def test_ambiguous_intent_supersedes_then_creates(self, tmp_dir):
+        """The search proves nothing matching is visible: the intent is
+        superseded and the create proceeds (non-blind, as ever)."""
+        plan = self._plan()
+        import submit as S
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "intent", "strat_id": "RHAISTRAT-9999",
+            "epic_id": "RHAISTRAT-9999-E001", "title": plan[0]["title"],
+            "project": S.TARGET_PROJECT, "issue_type": S.TARGET_ISSUE_TYPE,
+            "parent": "RHAISTRAT-9999", "ts": "2026-12-11T00:00:00Z"})
+        with patch("submit.api_call_with_retry", return_value={
+                "issues": [{"key": "RHAISTRAT-9999"}],  # only the parent
+                "isLast": True}), \
+             patch("submit.create_issue", return_value="RHAI-501") as c, \
+             patch("submit.markdown_to_adf", return_value={}):
+            id_map, errors = _create_epics("s", "u", "t", plan,
+                                           "RHAISTRAT-9999")
+        c.assert_called_once()
+        assert id_map["RHAISTRAT-9999-E001"] == "RHAI-501"
+        records = S._journal_read("RHAISTRAT-9999")
+        stages = [r["stage"] for r in records]
+        assert "supersede" in stages
+        assert stages[-1] == "receipt"
+
+    def test_receipted_intent_never_reconciles(self, tmp_dir):
+        """A confirmed receipt is not ambiguity: no search, no adopt."""
+        plan = self._plan()
+        import submit as S
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "intent", "epic_id": "RHAISTRAT-9999-E001",
+            "title": plan[0]["title"], "project": S.TARGET_PROJECT,
+            "ts": "t"})
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "receipt", "epic_id": "RHAISTRAT-9999-E001",
+            "jira_key": "RHAI-501", "ts": "t2"})
+        with patch("submit.api_call_with_retry") as api, \
+             patch("submit.create_issue", return_value="RHAI-502"), \
+             patch("submit.markdown_to_adf", return_value={}):
+            _create_epics("s", "u", "t", plan, "RHAISTRAT-9999")
+        # api_call_with_retry is only used by reconcile: not called
+        api.assert_not_called()
+
+    def test_failed_reconcile_fails_closed_no_blind_create(self, tmp_dir):
+        """Reconcile cannot search: fail closed, never create blind."""
+        plan = self._plan()
+        import submit as S
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "intent", "epic_id": "RHAISTRAT-9999-E001",
+            "title": plan[0]["title"], "project": S.TARGET_PROJECT,
+            "ts": "t"})
+        with patch("submit.api_call_with_retry",
+                   side_effect=RuntimeError("net down")), \
+             patch("submit.create_issue") as create, \
+             patch("submit.markdown_to_adf", return_value={}):
+            id_map, errors = _create_epics("s", "u", "t", plan,
+                                           "RHAISTRAT-9999")
+        create.assert_not_called()
+        assert errors == 1

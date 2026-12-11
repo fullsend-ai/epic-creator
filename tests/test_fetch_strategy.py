@@ -11,12 +11,22 @@ from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from pathlib import Path
 import yaml
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 from fetch_strategy import (_find_strategy_attachment, _search_issues,
                             _write_strategy, cmd_fetch, cmd_fetch_one)
 from jira_utils import JiraReadError, safe_error_message
+
+
+
+def _bind_workload(root, wid):
+    """Test-side selection: write the binding like a run's state."""
+    import pathlib
+    (pathlib.Path(root) / "tmp").mkdir(exist_ok=True)
+    (pathlib.Path(root) / "tmp/pipeline-state.yaml").write_text(
+        yaml.safe_dump({"workload_id": wid}))
 
 
 class TestFindStrategyAttachment:
@@ -274,7 +284,7 @@ class TestSkipIfHasEpicsFlag:
         monkeypatch.chdir(tmp_path)
         issues = self._make_issues(3)
 
-        def mock_has_epics(issue, s, u, t):
+        def mock_has_epics(issue, s, u, t, identity=None):
             return issue["key"] == "RHAISTRAT-2"
 
         ids_file = str(tmp_path / "ids.txt")
@@ -761,3 +771,717 @@ class TestStrategyComponents:
         path = _write_strategy(issue, output_dir=str(tmp_path / "strat-tasks"))
         data, _ = read_frontmatter_validated(path, "strat-task")
         assert data["components"] == ["AI Core Dashboard"]
+
+
+class TestWorkloadIntake:
+    """ADR 0166 door checks and attachment rules for a bound workload."""
+
+    READY_LABELS = ["strat-creator-human-sign-off", "strat-creator-rubric-pass"]
+
+    @pytest.fixture
+    def workload_run(self, tmp_path, monkeypatch):
+        """Bind the rhai-initiative workload (attachment-only, fallback off)."""
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        (tmp_path / "tmp").mkdir(exist_ok=True)
+        (tmp_path / "tmp/pipeline-state.yaml").write_text(
+            yaml.safe_dump({"workload_id": "rhai-initiative"}))
+        return tmp_path
+
+    def _make_issue(self, key="RHAISTRAT-1234", description="Owner's desc",
+                    attachments=None, labels=None, project="RHAISTRAT",
+                    issuetype="Initiative"):
+        return {
+            "key": key,
+            "fields": {
+                "summary": "Test Strategy",
+                "description": description,
+                "labels": self.READY_LABELS if labels is None else labels,
+                "issuelinks": [],
+                "status": {"name": "Refined"},
+                "priority": {"name": "Major"},
+                "attachment": attachments or [],
+                "project": {"key": project},
+                "issuetype": {"name": issuetype},
+            },
+        }
+
+    def _attach(self, key="RHAISTRAT-1234"):
+        return {"filename": f"{key}-strategy.md",
+                "content": "https://jira.example.com/att/1", "size": 100,
+                "created": "2026-01-01T00:00:00Z"}
+
+    def test_passing_intake_uses_attachment(self, workload_run):
+        issue = self._make_issue(attachments=[self._attach()])
+        with patch("fetch_strategy.download_attachment",
+                   return_value=b"# Strategy\n\nattachment body"):
+            path = _write_strategy(issue, server="https://jira.example.com",
+                                   user="u", token="t")
+        assert "attachment body" in open(path).read()
+        assert "Owner's desc" not in open(path).read()
+
+    def test_missing_attachment_rejects_without_description_leak(
+            self, workload_run):
+        issue = self._make_issue(attachments=[])
+        with pytest.raises(SystemExit, match="attachment missing"):
+            _write_strategy(issue, server="https://jira.example.com",
+                            user="u", token="t")
+
+    def test_failed_download_rejects_without_description_leak(
+            self, workload_run):
+        issue = self._make_issue(attachments=[self._attach()])
+        with patch("fetch_strategy.download_attachment",
+                   side_effect=urllib.error.URLError("boom")):
+            with pytest.raises(SystemExit, match="failed to download"):
+                _write_strategy(issue, server="https://jira.example.com",
+                                user="u", token="t")
+
+    def test_wrong_project_rejects(self, workload_run):
+        issue = self._make_issue(project="RHAI")
+        with pytest.raises(SystemExit, match="does not match workload"):
+            _write_strategy(issue)
+
+    def test_wrong_issue_type_rejects(self, workload_run):
+        issue = self._make_issue(issuetype="Feature")
+        with pytest.raises(SystemExit, match="does not match workload"):
+            _write_strategy(issue)
+
+    def test_key_outside_pattern_rejects(self, workload_run):
+        issue = self._make_issue(key="AISDLC-1")
+        with pytest.raises(SystemExit, match="id_pattern"):
+            _write_strategy(issue)
+
+    def test_missing_approval_labels_reject(self, workload_run):
+        issue = self._make_issue(labels=["some-other-label"])
+        with pytest.raises(SystemExit, match="approval labels"):
+            _write_strategy(issue)
+
+    def test_legacy_run_keeps_description_fallback(self, tmp_path,
+                                                   monkeypatch):
+        """No bound workload: missing attachment still uses the description."""
+        monkeypatch.chdir(tmp_path)
+        issue = self._make_issue(attachments=[])
+        path = _write_strategy(issue)
+        assert "Owner's desc" in open(path).read()
+
+    def test_attachment_template_decides_match(self):
+        import re
+        from fetch_strategy import _attachment_name_pattern
+        wl = {"source": {"attachment_template": "{key}-initiative-strategy.md"}}
+        pattern = _attachment_name_pattern("RHAISTRAT-77", wl)
+        assert pattern != _attachment_name_pattern("RHAISTRAT-77", None)
+        assert re.match(pattern, "RHAISTRAT-77-initiative-strategy.md")
+        assert not re.match(pattern, "RHAISTRAT-77-strategy.md")
+
+    def test_default_template_matches_legacy_convention(self):
+        import re
+        from fetch_strategy import _attachment_name_pattern
+        pattern = _attachment_name_pattern("RHAISTRAT-1234", None)
+        assert re.match(pattern, "RHAISTRAT-1234-strategy.md")
+        assert not re.match(pattern, "RHAISTRAT-1234.md")
+
+    def test_bound_workload_requests_project_and_issuetype(
+            self, workload_run):
+        with patch("fetch_strategy.get_issue", return_value=None) as gi:
+            from fetch_strategy import _fetch_issue
+            _fetch_issue("s", "u", "t", "RHAISTRAT-9001")
+        fields = gi.call_args.kwargs["fields"]
+        assert "project" in fields and "issuetype" in fields
+
+    def test_unresolvable_workload_fails_closed(self, workload_run,
+                                                monkeypatch):
+        """A requested-but-unknown workload stops the fetch — it must
+        not silently run the unchecked legacy flow."""
+        _bind_workload(workload_run, "no-such-workload")
+        issue = self._make_issue(attachments=[])
+        with pytest.raises(SystemExit, match="not in the registry"):
+            _write_strategy(issue)
+
+
+class TestSkipPolicy:
+    """ADR 0166 skip_policy: processed-label skips already-done issues."""
+
+    @pytest.fixture
+    def workload_run(self, tmp_path, monkeypatch):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        (tmp_path / "tmp").mkdir(exist_ok=True)
+        (tmp_path / "tmp/pipeline-state.yaml").write_text(
+            yaml.safe_dump({"workload_id": "rhai-initiative"}))
+        return tmp_path
+
+    def _issue(self, key, labels):
+        return {"key": key,
+                "fields": {"summary": key, "description": "d",
+                           "labels": labels, "issuelinks": [],
+                           "status": {"name": "Refined"},
+                           "priority": {"name": "Major"},
+                           "attachment": [],
+                           "project": {"key": "RHAISTRAT"},
+                           "issuetype": {"name": "Initiative"}}}
+
+    READY = ["strat-creator-human-sign-off", "strat-creator-rubric-pass"]
+
+    def test_processed_label_skips_issue(self, workload_run, tmp_path):
+        issues = [self._issue("RHAISTRAT-1", self.READY),
+                  self._issue("RHAISTRAT-2", ["epic-creator-auto-decomposed"])]
+        issues[0]["fields"]["attachment"] = [{
+            "filename": "RHAISTRAT-1-strategy.md",
+            "content": "https://jira.example.com/att/1", "size": 10,
+            "created": "2026-01-01T00:00:00Z"}]
+        ids_file = str(tmp_path / "ids.txt")
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy.verify_jira_auth"), \
+             patch("fetch_strategy._search_issues", return_value=issues), \
+             patch("fetch_strategy.download_attachment", return_value=b"body"):
+            from fetch_strategy import cmd_fetch
+            cmd_fetch(["jql", "--ids-file", ids_file])
+        with open(ids_file) as f:
+            assert f.read().split() == ["RHAISTRAT-1"]
+
+    def test_legacy_run_never_skips_on_label(self, tmp_path, monkeypatch):
+        """Without a bound workload the label means nothing (flow guarantee)."""
+        monkeypatch.chdir(tmp_path)
+        issues = [self._issue("RHAISTRAT-1", ["epic-creator-auto-decomposed"])]
+        ids_file = str(tmp_path / "ids.txt")
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy.verify_jira_auth"), \
+             patch("fetch_strategy._search_issues", return_value=issues):
+            from fetch_strategy import cmd_fetch
+            cmd_fetch(["jql", "--ids-file", ids_file])
+        with open(ids_file) as f:
+            assert f.read().split() == ["RHAISTRAT-1"]
+
+
+class TestRepositoryModeFlag:
+    def test_malformed_flag_is_hard_error(self, monkeypatch):
+        """CLAUDE.md contract: anything but unset/empty/true/false is a
+        hard error — never a silent legacy fallback."""
+        from repository_resolution import FlagError
+        from fetch_strategy import _repository_mode
+        monkeypatch.setenv("EPIC_CREATOR_REPOSITORY_MODE", "banana")
+        with pytest.raises(FlagError):
+            _repository_mode()
+
+
+class TestIntakeStrictness:
+    def test_missing_project_rejects_when_bound(self, tmp_path, monkeypatch):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        _bind_workload(tmp_path, "rhai-initiative")
+        issue = {"key": "RHAISTRAT-1",
+                 "fields": {"summary": "s", "description": "d", "labels": [],
+                            "issuelinks": [], "status": {}, "priority": {},
+                            "attachment": [],
+                            "issuetype": {"name": "Initiative"}}}
+        with pytest.raises(SystemExit, match="does not match workload"):
+            _write_strategy(issue)
+
+
+class TestFetchFailClosedEdges:
+    """Round-2 fullsend review: stale artifacts and bypass paths."""
+
+    def _attach(self, key):
+        return {"filename": f"{key}-strategy.md",
+                "content": "https://jira.example.com/att/1", "size": 10,
+                "created": "2026-01-01T00:00:00Z"}
+
+    @pytest.fixture
+    def workload_run(self, tmp_path, monkeypatch):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        (tmp_path / "tmp").mkdir(exist_ok=True)
+        (tmp_path / "tmp/pipeline-state.yaml").write_text(
+            yaml.safe_dump({"workload_id": "rhai-initiative"}))
+        return tmp_path
+
+    def _issue(self, key, labels=None, attachments=None):
+        return {"key": key,
+                "fields": {"summary": key, "description": "owner's desc",
+                           "labels": labels or ["strat-creator-human-sign-off",
+                                                "strat-creator-rubric-pass"],
+                           "issuelinks": [], "status": {}, "priority": {},
+                           "attachment": attachments or [],
+                           "project": {"key": "RHAISTRAT"},
+                           "issuetype": {"name": "Initiative"}}}
+
+    def test_failed_check_removes_stale_artifact(self, workload_run):
+        """A leftover file must not survive a failed fetch — FETCH
+        completion is file existence."""
+        stale = workload_run / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        stale.write_text("old run\n")
+        issue = self._issue("RHAISTRAT-1", labels=["wrong-label"])
+        with pytest.raises(SystemExit, match="approval labels"):
+            _write_strategy(issue)
+        assert not stale.exists()
+
+    def test_attachment_missing_skips_ticket_not_batch(self, workload_run,
+                                                       capsys):
+        """ADR-conformance audit C4: a missing attachment under content
+        mode attachment means SKIP — one unhealthy ticket must not
+        abort a batch of healthy ones."""
+        issues = [self._issue("RHAISTRAT-1",
+                              attachments=[self._attach("RHAISTRAT-1")]),
+                  self._issue("RHAISTRAT-2")]  # no attachment: skipped
+        ids_file = str(workload_run / "ids.txt")
+        from fetch_strategy import cmd_fetch
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy.verify_jira_auth"), \
+             patch("fetch_strategy._search_issues", return_value=issues), \
+             patch("fetch_strategy.download_attachment", return_value=b"x"):
+            cmd_fetch(["jql", "--ids-file", ids_file])
+        healthy = workload_run / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        assert healthy.exists()          # healthy ticket fetched
+        assert not (workload_run / "artifacts/strat-tasks/RHAISTRAT-2.md"
+                    ).exists()  # skipped, not written
+        assert "Skipped RHAISTRAT-2: strategy attachment missing" in \
+            capsys.readouterr().err
+        with open(ids_file) as f:
+            assert f.read().split() == ["RHAISTRAT-1"]  # only healthy ID published
+
+    def test_attachment_missing_fetch_one_refuses_terminal(self,
+                                                           workload_run):
+        """Explicit ID with no attachment: terminal refusal marker, not
+        a wave-stalling silence (qodo #3 semantics)."""
+        issue = self._issue("RHAISTRAT-9")
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue", return_value=issue):
+            from fetch_strategy import cmd_fetch_one
+            with pytest.raises(SystemExit, match="attachment missing"):
+                cmd_fetch_one(["RHAISTRAT-9"])
+        marker = (workload_run / "artifacts/strat-tasks/RHAISTRAT-9.fetch-refused")
+        assert marker.exists()
+
+    def test_attachment_without_credentials_rejects(self, workload_run):
+        issue = self._issue("RHAISTRAT-1",
+                            attachments=[self._attach("RHAISTRAT-1")])
+        with pytest.raises(SystemExit, match="requires Jira credentials"):
+            _write_strategy(issue)  # no server/user/token
+
+    def test_fetch_one_rejects_processed_issue(self, workload_run):
+        issue = self._issue("RHAISTRAT-1",
+                            labels=["epic-creator-auto-decomposed"],
+                            attachments=[self._attach("RHAISTRAT-1")])
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue", return_value=issue):
+            from fetch_strategy import cmd_fetch_one
+            with pytest.raises(SystemExit, match="--reprocess"):
+                cmd_fetch_one(["RHAISTRAT-1"])
+
+    def test_fetch_one_reprocess_at_stateless_cli(self, workload_run):
+        """No run in progress — a human at the CLI --reprocess is the
+        operator's own act and stands (the in-run marker requirement is
+        the sibling test)."""
+        os.remove(workload_run / "tmp/pipeline-state.yaml")
+        issue = self._issue(
+            "RHAISTRAT-1",
+            labels=["strat-creator-human-sign-off",
+                    "strat-creator-rubric-pass",
+                    "epic-creator-auto-decomposed"],
+            attachments=[self._attach("RHAISTRAT-1")])
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue", return_value=issue), \
+             patch("fetch_strategy.download_attachment", return_value=b"body"):
+            from fetch_strategy import cmd_fetch_one
+            cmd_fetch_one(["RHAISTRAT-1", "--reprocess"])
+        assert (workload_run / "artifacts/strat-tasks/RHAISTRAT-1.md").exists()
+
+    def test_reprocess_refused_inside_bound_run_without_marker(
+            self, workload_run):
+        """Round-9 guard: a fetch agent inside a bound run may only pass
+        --reprocess when the operator opted in at init (the marker); the
+        prompt rule is enforced in code, not prose."""
+        import yaml
+        (workload_run / "tmp").mkdir(exist_ok=True)
+        (workload_run / "tmp/pipeline-state.yaml").write_text(
+            yaml.dump({"phase": "FETCH",
+                       "workload_id": "rhai-initiative"}))
+        issue = self._issue(
+            "RHAISTRAT-1",
+            labels=["strat-creator-human-sign-off",
+                    "strat-creator-rubric-pass",
+                    "epic-creator-auto-decomposed"],
+            attachments=[self._attach("RHAISTRAT-1")])
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue", return_value=issue):
+            from fetch_strategy import cmd_fetch_one
+            with pytest.raises(SystemExit, match="did not opt in"):
+                cmd_fetch_one(["RHAISTRAT-1", "--reprocess"])
+        # operator opted in at init: the same override goes through
+        (workload_run / "tmp/fetch-reprocess").write_text("ok\n")
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue", return_value=issue), \
+             patch("fetch_strategy.download_attachment", return_value=b"body"):
+            cmd_fetch_one(["RHAISTRAT-1", "--reprocess"])
+        assert (workload_run / "artifacts/strat-tasks/RHAISTRAT-1.md").exists()
+
+    def test_legacy_fetch_one_ignores_processed_label(self, tmp_path,
+                                                      monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        issue = self._issue("RHAISTRAT-1",
+                            labels=["epic-creator-auto-decomposed"])
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue", return_value=issue):
+            from fetch_strategy import cmd_fetch_one
+            cmd_fetch_one(["RHAISTRAT-1"])
+        assert (tmp_path / "artifacts/strat-tasks/RHAISTRAT-1.md").exists()
+
+
+class TestChildEpicsPolicy:
+    @pytest.fixture
+    def workload_run(self, tmp_path, monkeypatch):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        (tmp_path / "tmp").mkdir(exist_ok=True)
+        (tmp_path / "tmp/pipeline-state.yaml").write_text(
+            yaml.safe_dump({"workload_id": "rhai-initiative"}))
+        return tmp_path
+
+    def test_bound_workload_enforces_child_epics(self, tmp_path, monkeypatch):
+        """skip_policy: child-epics is enforced for bound runs, not just
+        the caller's opt-in flag."""
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        _bind_workload(tmp_path, "rhaistrat-strategy")
+        issue = {"key": "RHAISTRAT-1",
+                 "fields": {"summary": "s", "description": "d",
+                            "labels": ["strat-creator-human-sign-off",
+                                       "strat-creator-rubric-pass"],
+                            "issuelinks": [], "status": {}, "priority": {},
+                            "attachment": [],
+                            "project": {"key": "RHAISTRAT"},
+                            "issuetype": {"name": "Feature"}}}
+        ids_file = str(tmp_path / "ids.txt")
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy.verify_jira_auth"), \
+             patch("fetch_strategy._search_issues", return_value=[issue]), \
+             patch("fetch_strategy._has_existing_epics", return_value=True):
+            from fetch_strategy import cmd_fetch
+            cmd_fetch(["jql", "--ids-file", ids_file])  # no --skip-if-has-epics
+        assert open(ids_file).read().split() == []
+
+    def test_strategy_file_records_workload_id(self, workload_run):
+        issue = {"key": "RHAISTRAT-1",
+                 "fields": {"summary": "s", "description": "d",
+                            "labels": ["strat-creator-human-sign-off",
+                                       "strat-creator-rubric-pass"],
+                            "issuelinks": [], "status": {}, "priority": {},
+                            "attachment": [{
+                                "filename": "RHAISTRAT-1-strategy.md",
+                                "content": "https://j.example/1", "size": 1,
+                                "created": "2026-01-01"}],
+                            "project": {"key": "RHAISTRAT"},
+                            "issuetype": {"name": "Initiative"}}}
+        with patch("fetch_strategy.download_attachment", return_value=b"b"):
+            path = _write_strategy(issue, server="s", user="u", token="t")
+        raw = open(path).read()
+        fm = yaml.safe_load(raw.split("---", 2)[1])
+        assert fm["workload_id"] == "rhai-initiative"
+
+
+class TestWorkloadFetchEdges:
+    def test_workload_strategy_validates_through_schema(self, tmp_path,
+                                                        monkeypatch):
+        """workload_id in the frontmatter must survive the strat-task
+        schema — the pipeline reads strategies back through it."""
+        import shutil
+        from artifact_utils import read_frontmatter_validated
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        _bind_workload(tmp_path, "rhai-initiative")
+        issue = {"key": "RHAISTRAT-1",
+                 "fields": {"summary": "s", "description": "d",
+                            "labels": ["strat-creator-human-sign-off",
+                                       "strat-creator-rubric-pass"],
+                            "issuelinks": [], "status": {}, "priority": {},
+                            "attachment": [{
+                                "filename": "RHAISTRAT-1-strategy.md",
+                                "content": "https://j.example/1", "size": 1,
+                                "created": "2026-01-01"}],
+                            "project": {"key": "RHAISTRAT"},
+                            "issuetype": {"name": "Initiative"}}}
+        with patch("fetch_strategy.download_attachment", return_value=b"b"):
+            path = _write_strategy(issue, server="s", user="u", token="t")
+        data, _ = read_frontmatter_validated(path, "strat-task")
+        assert data["workload_id"] == "rhai-initiative"
+
+    def test_fetch_one_child_epics_rejects(self, tmp_path, monkeypatch):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        _bind_workload(tmp_path, "rhaistrat-strategy")
+        issue = {"key": "RHAISTRAT-1",
+                 "fields": {"summary": "s", "description": "d",
+                            "labels": ["strat-creator-human-sign-off",
+                                       "strat-creator-rubric-pass"],
+                            "issuelinks": [], "status": {}, "priority": {},
+                            "attachment": [],
+                            "project": {"key": "RHAISTRAT"},
+                            "issuetype": {"name": "Feature"}}}
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue", return_value=issue), \
+             patch("fetch_strategy._has_existing_epics", return_value=True):
+            from fetch_strategy import cmd_fetch_one
+            with pytest.raises(SystemExit, match="child-epics"):
+                cmd_fetch_one(["RHAISTRAT-1"])
+
+
+class TestContentModes:
+    """ADR 0166 content modes: combined / description / attachment /
+    attachment-else-description."""
+
+    def _issue(self, key="RHAISTRAT-1", desc="The description text",
+               attachments=None):
+        return {"key": key,
+                "fields": {"summary": "s", "description": desc,
+                           "labels": ["strat-creator-human-sign-off",
+                                      "strat-creator-rubric-pass"],
+                           "issuelinks": [], "status": {}, "priority": {},
+                           "attachment": attachments or [],
+                           "project": {"key": "RHAISTRAT"},
+                           "issuetype": {"name": "Feature"}}}
+
+    def _attach(self, fn, body=b"attachment body"):
+        return {"filename": fn, "content": "https://j.example/1",
+                "size": len(body), "created": "2026-01-01T00:00:00Z"}
+
+    def _run(self, tmp_path, monkeypatch, mode, issue, body=b"attach body"):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        # patch the descriptor's content mode
+        d = tmp_path / "workloads/rhaistrat-strategy.yaml"
+        d.write_text(d.read_text().replace(
+            "content: attachment-else-description", f"content: {mode}"))
+        _bind_workload(tmp_path, "rhaistrat-strategy")
+        with patch("fetch_strategy.download_attachment", return_value=body):
+            return _write_strategy(issue, server="s", user="u", token="t")
+
+    def test_combined_includes_description_and_attachments(self, tmp_path,
+                                                          monkeypatch):
+        issue = self._issue(attachments=[
+            self._attach("RHAISTRAT-1-strategy.md"),
+            self._attach("notes.md"),
+            self._attach("screenshot.png"),  # binary: skipped
+        ])
+        path = self._run(tmp_path, monkeypatch, "combined", issue)
+        body = open(path).read()
+        assert "The description text" in body
+        assert "attach body" in body
+        assert "notes.md" in body          # text attachment included
+        assert "screenshot.png" not in body  # binary skipped
+
+    def test_description_mode_ignores_attachments(self, tmp_path, monkeypatch):
+        issue = self._issue(attachments=[self._attach("notes.md")])
+        path = self._run(tmp_path, monkeypatch, "description", issue)
+        body = open(path).read()
+        assert "The description text" in body
+        assert "attachment body" not in body
+
+    def test_attachment_mode_uses_named_file_only(self, tmp_path, monkeypatch):
+        issue = self._issue(attachments=[
+            self._attach("RHAISTRAT-1-strategy.md", b"the strategy"),
+            self._attach("notes.md", b"other notes"),
+        ])
+        path = self._run(tmp_path, monkeypatch, "attachment", issue,
+                         b"the strategy")
+        body = open(path).read()
+        assert "the strategy" in body
+        assert "The description text" not in body
+
+    def test_attachment_mode_missing_refuses(self, tmp_path, monkeypatch):
+        issue = self._issue(attachments=[])
+        with pytest.raises(SystemExit, match="attachment missing"):
+            self._run(tmp_path, monkeypatch, "attachment", issue)
+
+    def test_attachment_mode_no_creds_refuses(self, tmp_path, monkeypatch):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        d = tmp_path / "workloads/rhaistrat-strategy.yaml"
+        d.write_text(d.read_text().replace(
+            "content: attachment-else-description", "content: attachment"))
+        _bind_workload(tmp_path, "rhaistrat-strategy")
+        issue = self._issue(attachments=[self._attach("RHAISTRAT-1-strategy.md")])
+        with pytest.raises(SystemExit, match="requires Jira"):
+            _write_strategy(issue)  # no creds
+
+    def test_legacy_flow_keeps_attachment_else_description(self, tmp_path,
+                                                           monkeypatch):
+        """No bound workload: today's behavior, unchanged."""
+        monkeypatch.chdir(tmp_path)
+        issue = self._issue(attachments=[
+            self._attach("RHAISTRAT-1-strategy.md", b"the strategy")])
+        with patch("fetch_strategy.download_attachment",
+                   return_value=b"the strategy"):
+            path = _write_strategy(issue, server="s", user="u", token="t")
+        body = open(path).read()
+        assert "the strategy" in body
+        assert "The description text" not in body
+
+
+class TestAutoSelection:
+    """ADR 0166 selection path 3: without --workload, the ticket's
+    (project, issue_type) names the workload (Antonin's review: the
+    dormant select_workload branch must run)."""
+
+    @pytest.fixture
+    def registry_run(self, tmp_path, monkeypatch):
+        """A real checkout layout: workloads/ present, nothing selected."""
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        return tmp_path
+
+    def _issue(self, key, labels, itype="Initiative"):
+        return {"key": key,
+                "fields": {"summary": key, "description": "d",
+                           "labels": labels, "issuelinks": [],
+                           "status": {"name": "Refined"},
+                           "priority": {"name": "Major"},
+                           "attachment": [],
+                           "project": {"key": "RHAISTRAT"},
+                           "issuetype": {"name": itype}}}
+
+    def _attach(self, key):
+        return {"filename": f"{key}-strategy.md",
+                "content": "https://jira.example.com/att/1", "size": 100,
+                "created": "2026-01-01T00:00:00Z"}
+
+    READY = ["strat-creator-human-sign-off", "strat-creator-rubric-pass"]
+
+    def _write_state(self, root):
+        (root / "tmp").mkdir(exist_ok=True)
+        (root / "tmp/pipeline-state.yaml").write_text(
+            "phase: FETCH\nbatch: 1\n")
+
+    def test_initiative_ticket_selects_initiative_workload(self,
+                                                           registry_run):
+        issue = self._issue("RHAISTRAT-1", self.READY)
+        issue["fields"]["attachment"] = [self._attach("RHAISTRAT-1")]
+        self._write_state(registry_run)
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue", return_value=issue), \
+             patch("fetch_strategy.download_attachment", return_value=b"body"):
+            from fetch_strategy import cmd_fetch_one
+            cmd_fetch_one(["RHAISTRAT-1"])
+        import yaml as _yaml
+        state = _yaml.safe_load(
+            (registry_run / "tmp/pipeline-state.yaml").read_text())
+        assert state["workload_id"] == "rhai-initiative"
+        assert state["workload_digest"]
+        fm_path = registry_run / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        assert "workload_id: rhai-initiative" in fm_path.read_text()
+
+    def test_feature_ticket_selects_feature_workload(self, registry_run):
+        """ADR path 2: omission binds the Feature workload — today's
+        invocation, now through its descriptor."""
+        issue = {
+            "key": "RHAISTRAT-2",
+            "fields": {"summary": "s", "description": "d",
+                       "labels": ["strat-creator-human-sign-off",
+                                  "strat-creator-rubric-pass"],
+                       "issuelinks": [], "attachment": [],
+                       "status": {"name": "Open"},
+                       "priority": {"name": "Major"},
+                       "project": {"key": "RHAISTRAT"},
+                       "issuetype": {"name": "Feature"}},
+        }
+        self._write_state(registry_run)
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue", return_value=issue), \
+             patch("fetch_strategy._has_existing_epics",
+                   return_value=False):
+            from fetch_strategy import cmd_fetch_one
+            cmd_fetch_one(["RHAISTRAT-2"])
+        body = (registry_run / "artifacts/strat-tasks/RHAISTRAT-2.md"
+                ).read_text()
+        assert "rhaistrat-strategy" in body
+        import yaml as _yaml
+        state = _yaml.safe_load(
+            (registry_run / "tmp/pipeline-state.yaml").read_text())
+        assert state["workload_id"] == "rhaistrat-strategy"
+
+    def test_unclaimed_pair_refuses_loudly(self, registry_run):
+        self._write_state(registry_run)
+        issue = {
+            "key": "RHAISTRAT-3",
+            "fields": {"summary": "s", "description": "d", "labels": [],
+                       "issuelinks": [], "attachment": [],
+                       "status": {"name": "Open"},
+                       "priority": {"name": "Major"},
+                       "project": {"key": "RHAISTRAT"},
+                       "issuetype": {"name": "Bug"}},
+        }
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue", return_value=issue):
+            from fetch_strategy import cmd_fetch_one
+            with pytest.raises(ValueError, match="no workload claims"):
+                cmd_fetch_one(["RHAISTRAT-3"])
+
+    def test_broken_registry_stops_the_run(self, registry_run):
+        (registry_run / "workloads/rhai-initiative.yaml").write_text(
+            "schema_version: 1\nid: rhai-initiative\nsource: not-a-map\n")
+        self._write_state(registry_run)
+        issue = self._issue("RHAISTRAT-1",
+                            ["strat-creator-human-sign-off"])
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue", return_value=issue):
+            from fetch_strategy import cmd_fetch_one
+            with pytest.raises(Exception):
+                cmd_fetch_one(["RHAISTRAT-1"])
+
+    def test_no_registry_dir_keeps_legacy_flow(self, tmp_path, monkeypatch):
+        """Stateless/eval environments without a registry: the unbound
+        legacy flow is unchanged."""
+        monkeypatch.chdir(tmp_path)
+        issue = {
+            "key": "RHAISTRAT-4",
+            "fields": {"summary": "s",
+                       "description": "desc",
+                       "labels": ["epic-creator-auto-decomposed"],
+                       "issuelinks": [], "attachment": [],
+                       "status": {"name": "Open"},
+                       "priority": {"name": "Major"}},
+        }
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue", return_value=issue):
+            from fetch_strategy import cmd_fetch_one
+            cmd_fetch_one(["RHAISTRAT-4"])
+        body = (tmp_path / "artifacts/strat-tasks/RHAISTRAT-4.md"
+                ).read_text()
+        assert "workload_id" not in body
