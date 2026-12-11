@@ -197,21 +197,13 @@ def _issue_type_name(issue):
     return name.strip() if isinstance(name, str) and name.strip() else None
 
 
-def has_existing_epics(issue, server, user, token, identity=None):
+def has_existing_epics(issue, server, user, token):
     """Check linked work with a known strategy included in the same search.
 
     A successful but empty search can mean anonymous access, not no children.
     Only the strategy by itself in a complete result set establishes that no
     child epics are visible. This cannot prove visibility of every project or
     eliminate Jira search-index delays.
-
-    Which children count: WITHOUT identity (legacy flow) the historical
-    type rule stands — any incorporated Epic or child Epic blocks, exactly
-    as main behaved. WITH identity (a bound workload's
-    {project, created_label}) the gate is OUR OWN work — children that
-    carry the station's created label in the submission project, any
-    Jira type (qodo #14, the rfe-creator pattern: never block on another
-    agent's or a human's decompositions).
     """
     if not isinstance(issue, dict):
         raise JiraReadError("Cannot check existing epics without a strategy.")
@@ -221,6 +213,7 @@ def has_existing_epics(issue, server, user, token, identity=None):
     fields = issue.get("fields")
     if not isinstance(fields, dict) or not isinstance(fields.get("issuelinks"), list):
         raise JiraReadError(f"Cannot check existing links for {key}.")
+    # Legacy Incorporates links block only when their target is an actual Epic.
     for link in fields["issuelinks"]:
         if not isinstance(link, dict) or not isinstance(link.get("type"), dict):
             raise JiraReadError(f"Cannot check malformed existing links for {key}.")
@@ -231,56 +224,23 @@ def has_existing_epics(issue, server, user, token, identity=None):
         if (not isinstance(linked_key, str)
                 or not re.fullmatch(r"[A-Z][A-Z0-9_]*-\d+", linked_key)):
             raise JiraReadError(f"Cannot check malformed incorporated issue for {key}.")
-        if identity is None:
-            # Legacy Incorporates links block only when their target is
-            # an actual Epic.
-            issue_type = _issue_type_name(linked_issue)
-            if not issue_type:
-                try:
-                    full_issue = get_issue(server, user, token, linked_key,
-                                           fields=["issuetype"])
-                except (OSError, ValueError, http.client.HTTPException) as e:
-                    raise JiraReadError(
-                        f"Cannot determine issue type for {linked_key} incorporated by "
-                        f"{key}: {safe_error_message(e)}.") from None
-                issue_type = _issue_type_name(full_issue)
-            if not issue_type:
+        issue_type = _issue_type_name(linked_issue)
+        if not issue_type:
+            try:
+                full_issue = get_issue(server, user, token, linked_key,
+                                       fields=["issuetype"])
+            except (OSError, ValueError, http.client.HTTPException) as e:
                 raise JiraReadError(
-                    f"Cannot determine issue type for {linked_key} incorporated by {key}.")
-            if issue_type == "Epic":
-                return True
-        else:
-            # Our own incorporated work is named by our created label.
-            linked_fields = (linked_issue.get("fields")
-                             if isinstance(linked_issue, dict) else None)
-            labels = ((linked_fields or {}).get("labels")
-                      if isinstance(linked_fields, dict) else None)
-            if not isinstance(labels, list):
-                try:
-                    full_issue = get_issue(server, user, token, linked_key,
-                                           fields=["labels"])
-                except (OSError, ValueError, http.client.HTTPException) as e:
-                    raise JiraReadError(
-                        f"Cannot determine labels for {linked_key} "
-                        f"incorporated by {key}: "
-                        f"{safe_error_message(e)}.") from None
-                labels = ((full_issue.get("fields") or {})
-                          .get("labels"))
-            if not isinstance(labels, list):
-                raise JiraReadError(
-                    f"Cannot determine labels for {linked_key} "
-                    f"incorporated by {key}.")
-            if identity["created_label"] in labels:
-                return True
+                    f"Cannot determine issue type for {linked_key} incorporated by "
+                    f"{key}: {safe_error_message(e)}.") from None
+            issue_type = _issue_type_name(full_issue)
+        if not issue_type:
+            raise JiraReadError(
+                f"Cannot determine issue type for {linked_key} incorporated by {key}.")
+        if issue_type == "Epic":
+            return True
 
-    if identity is None:
-        jql = f"key = {key} OR (parent = {key} AND issuetype = Epic)"
-    else:
-        # Our own children only: our label in our submission project,
-        # any Jira type (qodo #14).
-        jql = (f"key = {key} OR (parent = {key} "
-               f"AND project = {identity['project']} "
-               f"AND labels = {identity['created_label']})")
+    jql = f"key = {key} OR (parent = {key} AND issuetype = Epic)"
     issues, next_token = search_issues_page(
         server, user, token, jql, max_results=2)
     if any(item["key"] != key for item in issues):

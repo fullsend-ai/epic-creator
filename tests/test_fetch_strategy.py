@@ -1026,23 +1026,44 @@ class TestFetchFailClosedEdges:
             _write_strategy(issue)
         assert not stale.exists()
 
-    def test_attachment_missing_aborts_batch_before_writes(self, workload_run):
-        """The second issue's missing attachment must abort before the
-        first issue's strategy file is written."""
+    def test_attachment_missing_skips_ticket_not_batch(self, workload_run,
+                                                       capsys):
+        """ADR-conformance audit C4: a missing attachment under content
+        mode attachment means SKIP — one unhealthy ticket must not
+        abort a batch of healthy ones."""
         issues = [self._issue("RHAISTRAT-1",
                               attachments=[self._attach("RHAISTRAT-1")]),
-                  self._issue("RHAISTRAT-2")]
+                  self._issue("RHAISTRAT-2")]  # no attachment: skipped
         ids_file = str(workload_run / "ids.txt")
+        from fetch_strategy import cmd_fetch
         with patch("fetch_strategy.require_env",
                    return_value=("s", "u", "t")), \
              patch("fetch_strategy.verify_jira_auth"), \
              patch("fetch_strategy._search_issues", return_value=issues), \
              patch("fetch_strategy.download_attachment", return_value=b"x"):
-            from fetch_strategy import cmd_fetch
+            cmd_fetch(["jql", "--ids-file", ids_file])
+        healthy = workload_run / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        assert healthy.exists()          # healthy ticket fetched
+        assert not (workload_run / "artifacts/strat-tasks/RHAISTRAT-2.md"
+                    ).exists()  # skipped, not written
+        assert "Skipped RHAISTRAT-2: strategy attachment missing" in \
+            capsys.readouterr().err
+        with open(ids_file) as f:
+            assert f.read().split() == ["RHAISTRAT-1"]  # only healthy ID published
+
+    def test_attachment_missing_fetch_one_refuses_terminal(self,
+                                                           workload_run):
+        """Explicit ID with no attachment: terminal refusal marker, not
+        a wave-stalling silence (qodo #3 semantics)."""
+        issue = self._issue("RHAISTRAT-9")
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue", return_value=issue):
+            from fetch_strategy import cmd_fetch_one
             with pytest.raises(SystemExit, match="attachment missing"):
-                cmd_fetch(["jql", "--ids-file", ids_file])
-        assert not (workload_run / "artifacts/strat-tasks").exists() or \
-            not list((workload_run / "artifacts/strat-tasks").iterdir())
+                cmd_fetch_one(["RHAISTRAT-9"])
+        marker = (workload_run / "artifacts/strat-tasks/RHAISTRAT-9.fetch-refused")
+        assert marker.exists()
 
     def test_attachment_without_credentials_rejects(self, workload_run):
         issue = self._issue("RHAISTRAT-1",
@@ -1052,7 +1073,8 @@ class TestFetchFailClosedEdges:
 
     def test_fetch_one_rejects_processed_issue(self, workload_run):
         issue = self._issue("RHAISTRAT-1",
-                            labels=["epic-creator-auto-decomposed"])
+                            labels=["epic-creator-auto-decomposed"],
+                            attachments=[self._attach("RHAISTRAT-1")])
         with patch("fetch_strategy.require_env",
                    return_value=("s", "u", "t")), \
              patch("fetch_strategy._fetch_issue", return_value=issue):
