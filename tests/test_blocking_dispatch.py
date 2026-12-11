@@ -155,6 +155,24 @@ def test_set_phase_rejects_phase_jumps(workdir):
     assert _load_state()["phase"] == "DECOMPOSE"
 
 
+def test_set_phase_batch_start_rejected_outside_init(workdir):
+    from pipeline_state import cmd_set_phase, _load_state
+    _agent_phase_harness(workdir, "REVIEW_DECOMP")
+    before = dict(_load_state())
+    with pytest.raises(SystemExit) as e:
+        cmd_set_phase(["BATCH_START"])
+    assert e.value.code == 1
+    assert _load_state() == before
+
+
+def test_set_phase_batch_start_allowed_from_init(workdir):
+    from pipeline_state import cmd_set_phase
+    pipeline_state._save_state(
+        {"phase": "INIT", "batch": 0, "total_batches": 1, "batch_size": 25})
+    cmd_set_phase(["BATCH_START"])
+    assert pipeline_state._load_state()["phase"] == "BATCH_START"
+
+
 def test_set_phase_report_allowed_for_zero_strategy_run(workdir):
     from pipeline_state import cmd_set_phase
     state = {"phase": "INIT", "batch": 0, "total_batches": 1, "batch_size": 25}
@@ -258,10 +276,25 @@ def test_freshness_floor_ns_resolution(workdir):
     ) == "completed"
 
 
-def test_freshness_floor_ignores_unparseable_anchor(workdir):
+def test_freshness_floor_rejects_unparseable_anchor(workdir):
+    """A malformed anchor fails closed: freshness cannot be shown."""
     from check_decompose_progress import check_id
     path = workdir / "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md"
     _touch(path, "2026-12-10T00:00:00Z")
     assert check_id(
         "review_decomp", "RHAISTRAT-1", since="not-a-timestamp"
-    ) == "completed"
+    ) == "pending"
+
+
+def test_freshness_floor_stat_failure_is_pending(workdir, monkeypatch):
+    from check_decompose_progress import check_id
+    path = workdir / "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md"
+    _touch(path, "2026-12-10T00:00:00Z")
+
+    def boom(_path):
+        raise OSError("stat failed")
+
+    monkeypatch.setattr(os.path, "getmtime", boom)
+    assert check_id(
+        "review_decomp", "RHAISTRAT-1", since="2026-12-09T00:00:00Z"
+    ) == "pending"

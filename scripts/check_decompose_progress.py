@@ -67,7 +67,9 @@ def check_id(phase, strat_id, since=None):
                     since, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
                 stale = mtime < floor
         except (OSError, ValueError):
-            return result  # unparseable anchor: never block a run on it
+            # Fail closed: a malformed anchor or an unreadable mtime means
+            # freshness cannot be shown, so the artifact is not accepted.
+            return "pending"
         if stale:
             return "pending"
     return result

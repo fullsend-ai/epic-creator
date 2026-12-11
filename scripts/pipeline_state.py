@@ -698,24 +698,17 @@ def cmd_get_phase(args):
 
 
 def cmd_set_phase(args):
-    # Two jumps are valid. BATCH_START starts the pipeline. REPORT is the
-    # zero-strategy shortcut: only straight after init, and only when
-    # discovery wrote an empty IDs file this run (init deletes stale ones).
-    # Every other phase is reached through next-action, so no phase — the
-    # checks before DONE included — can be skipped (#85 phase-jump guard,
-    # carried from the #89 design).
-    if args == ["BATCH_START"]:
+    # Two jumps are valid, both only straight after init. BATCH_START starts
+    # the pipeline. REPORT is the zero-strategy shortcut: it also requires
+    # that discovery wrote an empty IDs file this run (init deletes stale
+    # ones). Every other phase is reached through next-action, so no phase
+    # — the checks before DONE included — can be skipped (#85 phase-jump
+    # guard, carried from the #89 design).
+    if args in (["BATCH_START"], ["REPORT"]):
         state = _load_state()
-    elif args == ["REPORT"]:
-        state = _load_state()
-        ids_file = "tmp/pipeline-all-ids.txt"
         if state.get("phase") != "INIT":
-            print("set-phase REPORT is only valid straight after init, not"
-                  f" from phase {state.get('phase')}.", file=sys.stderr)
-            sys.exit(1)
-        if not os.path.exists(ids_file) or _read_ids(ids_file):
-            print("set-phase REPORT is only valid for a zero-strategy run:"
-                  f" {ids_file} must exist and be empty.", file=sys.stderr)
+            print(f"set-phase {args[0]} is only valid straight after init,"
+                  f" not from phase {state.get('phase')}.", file=sys.stderr)
             sys.exit(1)
     else:
         print("Usage: set-phase BATCH_START | set-phase REPORT\n"
@@ -724,6 +717,12 @@ def cmd_set_phase(args):
               " reached through next-action; phases cannot be skipped.",
               file=sys.stderr)
         sys.exit(1)
+    if args == ["REPORT"]:
+        ids_file = "tmp/pipeline-all-ids.txt"
+        if not os.path.exists(ids_file) or _read_ids(ids_file):
+            print("set-phase REPORT is only valid for a zero-strategy run:"
+                  f" {ids_file} must exist and be empty.", file=sys.stderr)
+            sys.exit(1)
     state["phase"] = args[0]
     _stamp_phase_entry(state)
     _save_state(state)

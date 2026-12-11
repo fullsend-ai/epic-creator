@@ -851,12 +851,8 @@ class TestLateWriterAfterDone:
 
 def test_count_epic_files_fails_closed(tmp_path):
     """A directory that cannot be enumerated is a refusal, not a bypass."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("prr_count", PUBLISHER)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    with pytest.raises(mod.ReportError) as e:
-        mod._count_epic_files(tmp_path, "RHAISTRAT-1")
+    with pytest.raises(publisher.ReportError) as e:
+        publisher._count_epic_files(tmp_path, "RHAISTRAT-1")
     assert "cannot enumerate artifacts/epic-tasks" in str(e.value)
 
 
