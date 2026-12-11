@@ -60,6 +60,12 @@ def _attachment_name_pattern(key, workload):
     """
     tmpl = ((workload or {}).get("source", {}).get("attachment_template")
             or "{key}-strategy.md")
+    if not workload:
+        # Legacy flow guarantee (round-10 review): main matched any
+        # RHAISTRAT-<n>-strategy.md revision on the issue, not only the
+        # one named for this key; a stale re-numbered attachment must
+        # stay findable exactly as it was.
+        return r"^RHAISTRAT-\d+-strategy\.md$"
     return "^" + re.escape(tmpl).replace(re.escape("{key}"),
                                          re.escape(key)) + "$"
 
@@ -317,6 +323,30 @@ def _search_issues(server, user, token, jql, limit=100):
     return all_issues
 
 
+def _guard_reprocess(reprocess):
+    """Code-side guard for the prompt rule (round-9/10 reviews): inside a
+    bound run, overriding the workload's skip policy is honored only when
+    the operator opted in at init (the tmp/fetch-reprocess marker). No
+    pipeline state — a human at the CLI — is the operator's own act and
+    always stands."""
+    if not reprocess:
+        return
+    marker = "tmp/fetch-reprocess"
+    state_file = "tmp/pipeline-state.yaml"
+    if not os.path.exists(state_file) or os.path.exists(marker):
+        return
+    try:
+        with open(state_file) as f:
+            run_state = yaml.safe_load(f) or {}
+    except Exception:
+        run_state = {}
+    if isinstance(run_state, dict) and run_state.get("workload_id"):
+        raise SystemExit(
+            "--reprocess refused: this run is bound to "
+            f"{run_state['workload_id']} and its operator did not opt in "
+            "(no tmp/fetch-reprocess marker)")
+
+
 def cmd_fetch(args):
     import argparse
     parser = argparse.ArgumentParser(prog="fetch_strategy.py fetch")
@@ -328,7 +358,14 @@ def cmd_fetch(args):
     parser.add_argument("--skip-if-has-epics", action="store_true",
                         help="Skip strategies that already have linked epics")
     parser.add_argument("--data-dir", help="Data directory (unused, for compat)")
+    parser.add_argument("--reprocess", action="store_true",
+                        help="ignore the workload's skip policy "
+                             "(processed-label / child-epics) for this "
+                             "fetch; honored only with the run's "
+                             "tmp/fetch-reprocess opt-in marker when a "
+                             "bound run is in progress")
     opts = parser.parse_args(args)
+    _guard_reprocess(opts.reprocess)
 
     # A failed fetch must not leave IDs from an earlier run available to use.
     try:
@@ -351,10 +388,11 @@ def cmd_fetch(args):
     # skip_policy (ADR 0166): a bound workload's policy is enforced, not
     # declarative — processed-label skips issues carrying the processed
     # label; child-epics runs the existing-epics check (the legacy flow's
-    # --skip-if-has-epics remains the caller's opt-in).
-    enforce_processed = bool(workload) and \
+    # --skip-if-has-epics remains the caller's opt-in). --reprocess
+    # (guarded above) is the operator's override for both.
+    enforce_processed = bool(workload) and not opts.reprocess and \
         workload.get("source", {}).get("skip_policy") == "processed-label"
-    enforce_child_epics = bool(workload) and \
+    enforce_child_epics = bool(workload) and not opts.reprocess and \
         workload.get("source", {}).get("skip_policy") == "child-epics"
     for issue in issues:
         key = issue["key"]
@@ -439,7 +477,10 @@ def cmd_fetch_one(args):
     parser.add_argument("--reprocess", action="store_true",
                         help="fetch even though the issue carries the "
                              "workload's processed label")
-    opts = parser.parse_args(args)
+    # parse_known_args keeps the pre-ADR tolerance: callers (and the
+    # dispatch harness) may append extra flags without this command
+    # failing on a usage error it never made before.
+    opts, _extra = parser.parse_known_args(args)
     server, user, token = require_env()
     if not all([server, user, token]):
         raise JiraReadError("JIRA_SERVER, JIRA_USER, and JIRA_TOKEN must be set.")
@@ -449,23 +490,7 @@ def cmd_fetch_one(args):
     # skip_policy (ADR 0166) applies to explicit IDs too: an already
     # processed issue is not re-fetched unless the caller insists.
     workload = _current_workload()
-    if workload and opts.reprocess:
-        # Code-side guard for the prompt rule: inside a bound run, the
-        # override is honored only when the operator opted in at init
-        # (the tmp/fetch-reprocess marker). Outside a run — a human at
-        # the CLI — --reprocess is the operator's own act and stands.
-        marker = "tmp/fetch-reprocess"
-        state_file = "tmp/pipeline-state.yaml"
-        if os.path.exists(state_file) and not os.path.exists(marker):
-            try:
-                run_state = yaml.safe_load(open(state_file)) or {}
-            except Exception:
-                run_state = {}
-            if isinstance(run_state, dict) and run_state.get("workload_id"):
-                raise SystemExit(
-                    f"{opts.key}: --reprocess refused: this run is bound "
-                    f"to {run_state['workload_id']} and its operator did "
-                    "not opt in (no tmp/fetch-reprocess marker)")
+    _guard_reprocess(opts.reprocess)
     if workload and not opts.reprocess:
         src = workload.get("source", {})
         plabel = src.get("processed_label")

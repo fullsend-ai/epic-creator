@@ -218,36 +218,56 @@ class TestInitReprocessMarker:
 
 
 class TestSourceDigestExcludesAnchor:
-    def test_source_updated_rewrite_keeps_binding(self, workdir):
-        """Round-9 High: the post-label freshness re-anchor rewrites
-        source_updated in place; that is pipeline bookkeeping, not a
-        content change — the bound digest must still match."""
-        import pipeline_state as ps
+    def _fetch_shaped(self, workdir, body="body text"):
+        """A file byte-identical to how _write_strategy writes it —
+        including the blank line after the closing delimiter that the
+        generic frontmatter writer would eat."""
         (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
         src = workdir / "artifacts/strat-tasks/RHAISTRAT-1.md"
-        src.write_text("---\n" + yaml.dump(
-            {"strat_id": "RHAISTRAT-1", "workload_id": "rhaistrat-strategy",
-             "source_updated": "T1"}) + "---\nbody text\n")
+        src.write_text(
+            "---\n" + yaml.dump(
+                {"strat_id": "RHAISTRAT-1",
+                 "workload_id": "rhaistrat-strategy",
+                 "source_updated": "T1"},
+                default_flow_style=False, sort_keys=False)
+            + "---\n\n" + body + "\n")
+        return src
+
+    def test_real_refresh_keeps_binding(self, workdir):
+        """Rounds 9-10 High chain: the post-label re-anchor must survive
+        the REAL refresh path (a byte-exact line splice, not a mocked
+        one and not the generic frontmatter writer, which re-serializes
+        the file and breaks the bound digest)."""
+        import pipeline_state as ps
+        import submit
+        src = self._fetch_shaped(workdir)
         state_ps = {"phase": "FETCH", "workload_id": "rhaistrat-strategy"}
         ps._record_source_digests(state_ps)
         bound = state_ps["source_digests"]["RHAISTRAT-1"]
-        # the pipeline rewrites only its anchor field in place
-        text = src.read_text().replace("source_updated: T1",
-                                       "source_updated: T2")
-        src.write_text(text)
-        assert ps._source_digest(str(src)) == bound
+        submit._refresh_source_updated("artifacts", "RHAISTRAT-1", "T2")
+        import artifact_utils
+        data, _ = artifact_utils.read_frontmatter(str(src))
+        assert data["source_updated"] == "T2"
         assert ps.check_binding({
             **_bound_state("FETCH"),
             "source_digests": {"RHAISTRAT-1": bound}})
+
+    def test_body_line_source_updated_is_covered(self, workdir):
+        """The exclusion is scoped to the frontmatter anchor: a BODY
+        line starting with 'source_updated:' is content and changes the
+        digest."""
+        import pipeline_state as ps
+        src = self._fetch_shaped(workdir, body="source_updated: in body")
+        bound = ps._source_digest(str(src))
+        src.write_text(src.read_text().replace(
+            "source_updated: in body", "source_updated: EDITED"))
+        assert ps._source_digest(str(src)) != bound
 
     def test_source_content_edit_still_refuses(self, workdir):
         """Excluding the anchor must not blunt the guard: any content
         change below it still refuses the resume."""
         import pipeline_state as ps
-        src = workdir / "artifacts/strat-tasks/RHAISTRAT-1.md"
-        src.write_text("---\n" + yaml.dump(
-            {"strat_id": "RHAISTRAT-1", "source_updated": "T1"})
-            + "---\nbody text\n")
+        src = self._fetch_shaped(workdir)
         bound = ps._source_digest(str(src))
         src.write_text(src.read_text().replace("body text", "body TEXT edited"))
         assert not ps.check_binding({

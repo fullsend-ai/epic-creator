@@ -212,6 +212,21 @@ def current_workload(state_file: pathlib.Path = STATE_FILE) -> dict | None:
             raise SystemExit(
                 f"workload: pipeline state {state_file} is not a mapping — "
                 f"refusing to run unchecked")
+        # Remove-the-value downgrade guard (round-10 review): every
+        # bound-run protection is keyed on workload_id, so a state that
+        # still carries binding evidence without it did not become a
+        # legacy run — it lost its keying field, and running unchecked
+        # would silently drop intake checks, the content-mode rules, the
+        # binding, and the gate for the rest of the run.
+        if not state.get("workload_id") and any(
+                state.get(k) for k in ("workload_digest",
+                                       "workload_policies",
+                                       "source_digests")):
+            raise SystemExit(
+                f"workload: pipeline state {state_file} carries bound-run "
+                f"evidence but no workload_id — refusing to run the "
+                f"unchecked legacy flow; re-init with --workload or "
+                f"restore the state")
         state_id = state.get("workload_id")
     env_id = os.environ.get("WORKLOAD_ID") or None
     if state_id and env_id and state_id != env_id:
@@ -220,12 +235,18 @@ def current_workload(state_file: pathlib.Path = STATE_FILE) -> dict | None:
             f"{state_id} — the workload is chosen once at entry; unset "
             f"WORKLOAD_ID or re-init the run")
     if not state_id and env_id and state_exists:
-        # The state is authoritative once a run has started: an ambient
-        # WORKLOAD_ID must not select a workload for fetch/submit that
-        # dispatch, binding, and routing do not see (split brain).
-        raise SystemExit(
-            f"workload: WORKLOAD_ID={env_id} but the run chose no workload "
-            f"at entry — unset WORKLOAD_ID or re-init with --workload")
+        # The state is authoritative while a run is in progress: an
+        # ambient WORKLOAD_ID must not select a workload for fetch/
+        # submit that dispatch, binding, and routing do not see (split
+        # brain). A DONE (or never-started) run is not in progress —
+        # one-shot invocations against a finished workspace are fine.
+        if state.get("phase") == "DONE":
+            pass
+        else:
+            raise SystemExit(
+                f"workload: WORKLOAD_ID={env_id} but the run chose no "
+                f"workload at entry — unset WORKLOAD_ID or re-init with "
+                f"--workload")
     wid = env_id or state_id
     if not wid:
         return None
