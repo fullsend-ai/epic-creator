@@ -106,6 +106,12 @@ def _load_valid_components():
     else:
         path = COMPONENTS_PATH
     if not os.path.exists(path):
+        if desc_path:
+            # Declared by the descriptor but absent: falling back to
+            # None would silently disable the allowlist under a bound
+            # workload (round-10 review). Fail the submit instead.
+            raise SystemExit(
+                f"workload components file {desc_path!r} does not exist")
         print(f"  WARNING: {path} not found — "
               f"run scripts/fetch_components.py to populate",
               file=sys.stderr)
@@ -490,6 +496,14 @@ def _refresh_source_updated(artifacts_dir, strat_id, live_updated):
     ``updated``; without this refresh, resuming a partial submission is
     refused as a "changed source" by our own label write.
 
+    The write is a surgical line splice, NOT update_frontmatter: the
+    generic writer re-serializes the whole file (drops fetch's blank
+    line, injects schema defaults), which changes the bytes the source
+    digest covers and trips the binding on every later submit. Here
+    only the anchor line changes, byte for byte — and the digest
+    conveniently excludes exactly that line (pipeline_state.
+    _source_digest), so the bound content hash stays valid.
+
     Known limit: a human edit to the source between the run's early
     freshness recheck and this post-label refresh is masked by the new
     anchor. The submit recheck runs immediately before the first write
@@ -497,8 +511,24 @@ def _refresh_source_updated(artifacts_dir, strat_id, live_updated):
     fully would re-read every field after each write (out of scope)."""
     strat_path = os.path.join(artifacts_dir, "strat-tasks",
                               f"{strat_id}.md")
-    update_frontmatter(strat_path, {"source_updated": live_updated},
-                       "strat-task")
+    with open(strat_path, "r", encoding="utf-8") as f:
+        text = f.read()
+    if not re.fullmatch(r"[\w:.\-+ ]+", live_updated):
+        raise ValueError(f"unexpected updated value: {live_updated!r}")
+    new_text, n = re.subn(r"(?m)^source_updated:.*$",
+                          f"source_updated: {live_updated}", text,
+                          count=1)
+    if n == 0:
+        # A fetch-bound file always carries the anchor; if it somehow
+        # does not, insert it right after the opening delimiter rather
+        # than failing the already-successful label.
+        new_text, n = re.subn(r"\A---[ \t]*\n",
+                              f"---\nsource_updated: {live_updated}\n",
+                              text, count=1)
+    if n == 0:
+        raise ValueError(f"{strat_path}: no frontmatter to hold the anchor")
+    with open(strat_path, "w", encoding="utf-8") as f:
+        f.write(new_text)
 
 
 def _label_strategy(server, user, token, strat_id, artifacts_dir="artifacts"):

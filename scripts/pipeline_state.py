@@ -35,6 +35,7 @@ import yaml
 from repository_paths import MANIFEST_PATH, marker_path, request_path, result_path
 
 STATE_FILE = "tmp/pipeline-state.yaml"
+REPROCESS_MARKER = "tmp/fetch-reprocess"
 WAVE_IDS_FILE = "tmp/pipeline-wave-ids.txt"
 DISPATCH_MARKER = "tmp/.dispatch-marker"
 
@@ -379,27 +380,34 @@ def _verify_resolutions(dry_run):
     return f"verified={len(ids) - len(invalid)} invalid={len(invalid)}"
 
 
-def _sha256_file(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def _source_digest(path):
     """Content digest of a fetched strategy file for source binding.
 
     `source_updated` is fetch-time bookkeeping the pipeline itself
     rewrites in place (the post-label freshness re-anchor in submit's
-    _label_strategy). It is not source content, so it is excluded from
-    the hash — re-anchoring our own timestamp must not trip the binding
-    that guards the content the plan depends on. Everything else,
-    including the frontmatter the fetch verified, stays in the hash.
+    _label_strategy). It is not source content, so the ONE anchor line
+    in the frontmatter is excluded from the hash — re-anchoring our own
+    timestamp must not trip the binding that guards the content the
+    plan depends on. The exclusion is scoped to the frontmatter block:
+    a body line that happens to start with `source_updated:` is content
+    and stays in the hash. Everything else, including the frontmatter
+    the fetch verified, stays in the hash. (The anchor's own integrity
+    is the freshness recheck's job: submit re-reads the live issue and
+    compares; with write access to artifacts an attacker can already
+    change what the plan sees, which is the binding digest's accepted
+    residual risk, not a new hole here.)
     """
     with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
         text = f.read()
-    stripped = re.sub(r"(?m)^source_updated:.*(?:\n|$)", "", text)
+    m = re.match(r"\A---[ \t]*\n(.*?\n)---[ \t]*\n", text, re.DOTALL)
+    if not m:
+        # No frontmatter at all: the whole file is (bad) content.
+        return hashlib.sha256(
+            text.encode("utf-8", "surrogateescape")).hexdigest()
+    head_stripped = re.sub(r"(?m)^source_updated:.*\n?", "", m.group(1))
+    # Delimiters and body are spliced back byte-exact; only anchor lines
+    # inside the frontmatter block are gone.
+    stripped = (text[:m.start(1)] + head_stripped + text[m.end(1):])
     return hashlib.sha256(
         stripped.encode("utf-8", "surrogateescape")).hexdigest()
 
@@ -604,11 +612,9 @@ def _gate_pass_score(state):
     if not wid:
         return 10
     try:
-        from workload import load_registry
-        wl = load_registry().get(wid)
-        if wl is None:
-            raise LookupError(wid)
-    except Exception:
+        wl = _bound_workload_or_exit(state, None)
+    except SystemExit:
+        # _bound_workload_or_exit speaks dispatch; routing names itself.
         raise SystemExit(
             f"routing: bound workload {wid} is not loadable from the "
             "registry; refusing to route on a default threshold")
@@ -896,7 +902,6 @@ def cmd_init(args):
         os.remove(DISPATCH_MARKER)
     # --reprocess marker: only the run that set it may override the
     # workload's skip policy; a stale marker must not leak into a new run.
-    REPROCESS_MARKER = "tmp/fetch-reprocess"
     if opts.reprocess:
         with open(REPROCESS_MARKER, "w") as f:
             f.write("run may pass --reprocess to fetch-one\n")

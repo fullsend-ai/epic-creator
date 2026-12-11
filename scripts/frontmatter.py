@@ -122,9 +122,10 @@ def _detect_schema_type(path):
 
 def _workload_contract(workload_id):
     """The workload's producer contract (ADR 0166): the exact rubric
-    criterion names and canonical component names, so typed epic writes
-    reject unknown components and a reviewed component cannot be
-    silently dropped from a submitted plan."""
+    criterion names and canonical component names, so the writing agent
+    can self-check what it types. Enforcement is not here — it lives in
+    scripts/check_components.py (review criterion 3) and submit's
+    validate_component before any Jira write."""
     try:
         from workload import load_registry
         wl = load_registry().get(workload_id)
