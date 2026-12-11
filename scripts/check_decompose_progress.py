@@ -53,13 +53,22 @@ def check_id(phase, strat_id, since=None):
     if result != "pending" and since is not None:
         path = PHASE_CHECKS[phase](strat_id)
         try:
-            mtime = datetime.fromtimestamp(
-                os.path.getmtime(path), tz=timezone.utc)
-            floor = datetime.strptime(
-                since, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+            if isinstance(since, int) or (
+                    isinstance(since, str) and since.isdigit()):
+                # Nanosecond floor (state["phase_entry_ns"]): a whole-second
+                # anchor would admit a same-second artifact written just
+                # before the stamp.
+                floor_ns = int(since)
+                stale = os.stat(path).st_mtime_ns < floor_ns
+            else:
+                mtime = datetime.fromtimestamp(
+                    os.path.getmtime(path), tz=timezone.utc)
+                floor = datetime.strptime(
+                    since, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+                stale = mtime < floor
         except (OSError, ValueError):
             return result  # unparseable anchor: never block a run on it
-        if mtime < floor:
+        if stale:
             return "pending"
     return result
 

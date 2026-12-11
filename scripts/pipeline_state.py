@@ -23,6 +23,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 
 import yaml
@@ -40,6 +41,20 @@ PHASE_ENTRY_FILE = "tmp/pipeline-phase-entry.txt"
 # rejected by the runtime ("Concurrent subagent limit reached. Do not
 # retry"), so wave sizing must respect it (#85).
 DEFAULT_SUBAGENT_CAP = 20
+
+# Phases that revisit work an earlier cycle of the SAME run already produced
+# (revise / re-review / re-revision). Only these take the phase-entry
+# freshness floor: FETCH/DECOMPOSE/REVIEW_DECOMP/RESOLVE_REPOSITORIES are
+# single-visit, and preloaded strategy inputs (the eval harness provisions
+# them before init) legitimately predate phase entry (#85).
+CYCLE_PHASES = {"REVISE_DECOMP", "RE_REVIEW", "RE_REVISE"}
+
+# Dispatch attempts per strategy id within one phase entry (#85): a
+# blocking agent that returns without completing keeps its phase pending,
+# and relaunching it forever would burn the job until its wall clock runs
+# out. Cap the relaunches and fail the run loudly instead; the bounded
+# ERROR_COLLECT retry and the next idempotent scheduled run own recovery.
+MAX_LAUNCH_ATTEMPTS = 3
 
 MAX_NEXT_ACTION_ITERATIONS = 50
 
@@ -214,14 +229,19 @@ def _stamp_phase_entry(state):
     next-action in the same phase never rewrites it."""
     phase = state["phase"]
     if state.get("phase_entry_for") == phase:
-        return state.get("phase_entry_ts")
+        return state.get("phase_entry_ns") or state.get("phase_entry_ts")
+    now_ns = time.time_ns()
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     state["phase_entry_for"] = phase
     state["phase_entry_ts"] = ts
+    # Nanosecond resolution: a whole-second floor would admit a same-second
+    # file written just before the stamp.
+    state["phase_entry_ns"] = now_ns
+    state["launch_attempts"] = {}
     os.makedirs(os.path.dirname(PHASE_ENTRY_FILE) or "tmp", exist_ok=True)
     with open(PHASE_ENTRY_FILE, "w") as f:
         f.write(ts)
-    return ts
+    return now_ns
 
 
 def _set_phase(state, next_phase):
@@ -678,11 +698,32 @@ def cmd_get_phase(args):
 
 
 def cmd_set_phase(args):
-    if not args or args[0] not in PHASES:
-        print(f"Usage: set-phase <PHASE>\nValid phases: {', '.join(PHASES)}",
+    # Two jumps are valid. BATCH_START starts the pipeline. REPORT is the
+    # zero-strategy shortcut: only straight after init, and only when
+    # discovery wrote an empty IDs file this run (init deletes stale ones).
+    # Every other phase is reached through next-action, so no phase — the
+    # checks before DONE included — can be skipped (#85 phase-jump guard,
+    # carried from the #89 design).
+    if args == ["BATCH_START"]:
+        state = _load_state()
+    elif args == ["REPORT"]:
+        state = _load_state()
+        ids_file = "tmp/pipeline-all-ids.txt"
+        if state.get("phase") != "INIT":
+            print("set-phase REPORT is only valid straight after init, not"
+                  f" from phase {state.get('phase')}.", file=sys.stderr)
+            sys.exit(1)
+        if not os.path.exists(ids_file) or _read_ids(ids_file):
+            print("set-phase REPORT is only valid for a zero-strategy run:"
+                  f" {ids_file} must exist and be empty.", file=sys.stderr)
+            sys.exit(1)
+    else:
+        print("Usage: set-phase BATCH_START | set-phase REPORT\n"
+              "set-phase only starts the pipeline (BATCH_START), or, for a"
+              " zero-strategy run, jumps to REPORT. Every other phase is"
+              " reached through next-action; phases cannot be skipped.",
               file=sys.stderr)
         sys.exit(1)
-    state = _load_state()
     state["phase"] = args[0]
     _stamp_phase_entry(state)
     _save_state(state)
@@ -810,12 +851,38 @@ def cmd_next_action(args):
                     phases_to_check.append(p["poll_phase"])
 
             remaining = []
-            since = state.get("phase_entry_ts")
+            # Freshness floor applies only to phases that revisit work an
+            # earlier cycle produced: single-visit phases (FETCH included)
+            # accept preloaded inputs that predate phase entry — the eval
+            # harness provisions strategy files before init (#85).
+            since = (state.get("phase_entry_ns") or
+                     state.get("phase_entry_ts")) \
+                if phase in CYCLE_PHASES else None
             for strat_id in all_ids:
                 for pphase in phases_to_check:
                     if check_id(pphase, strat_id, since=since) == "pending":
                         remaining.append(strat_id)
                         break
+
+            # Bounded relaunch (#85): a blocking agent that returns without
+            # completing keeps its strategy pending forever; relaunching it
+            # past MAX_LAUNCH_ATTEMPTS would burn the job's wall clock on a
+            # deterministic failure. Cap it, fail the run loudly, and leave
+            # recovery to the scheduled idempotent rerun — never let later
+            # phases consume the incomplete artifact.
+            attempts = state.get("launch_attempts") or {}
+            capped = [i for i in remaining
+                      if attempts.get(i, 0) >= MAX_LAUNCH_ATTEMPTS]
+            if capped:
+                if len(capped) == len(remaining):
+                    print(f"next-action: strategies failed"
+                          f" {MAX_LAUNCH_ATTEMPTS} launches in phase"
+                          f" {phase} and remain pending:"
+                          f" {', '.join(capped)}. Stop the run and report"
+                          " it; do not advance, do not do their work"
+                          " yourself.", file=sys.stderr)
+                    sys.exit(1)
+                remaining = [i for i in remaining if i not in set(capped)]
 
             if not remaining:
                 if config.get("post_verify"):
@@ -839,7 +906,13 @@ def cmd_next_action(args):
                     cmd = config["pre_script"].replace("{ID}", strat_id)
                     _run_script(cmd)
 
+            attempts = state.get("launch_attempts") or {}
+            for strat_id in wave_ids:
+                attempts[strat_id] = attempts.get(strat_id, 0) + 1
+            state["launch_attempts"] = attempts
+
             _write_ids(WAVE_IDS_FILE, wave_ids)
+            _save_state(state)
 
             agents = []
             for strat_id in wave_ids:
@@ -927,8 +1000,10 @@ def cmd_advance(args):
                   f" not current phase {phase}", file=sys.stderr)
             sys.exit(1)
     if phase_type == "agent" and not dry_run:
-        if not _check_agent_phase_complete(
-                config, since=state.get("phase_entry_ts")):
+        since = ((state.get("phase_entry_ns") or
+                  state.get("phase_entry_ts"))
+                 if phase in CYCLE_PHASES else None)
+        if not _check_agent_phase_complete(config, since=since):
             print(f"advance: agent phase {phase} has pending agents."
                   f" Run: python3 scripts/pipeline_state.py"
                   f" next-action",
@@ -949,6 +1024,12 @@ def cmd_set(args):
         if "=" not in arg:
             print(f"Invalid key=value: {arg}", file=sys.stderr)
             sys.exit(1)
+        if arg.split("=", 1)[0] == "phase":
+            print("set: the phase key is not settable. Use"
+                  " set-phase BATCH_START to start the pipeline; every other"
+                  " phase is reached through next-action.", file=sys.stderr)
+            sys.exit(1)
+    for arg in args:
         k, v = arg.split("=", 1)
         if v.isdigit():
             v = int(v)
@@ -1039,9 +1120,10 @@ Resume the dispatch loop:
      b. Your turn resumes only when every launched agent's process has
         exited and returned. Then go to 1: next-action verifies the
         artifacts and advances. A result that is not the agent's final
-        "DONE <ID>" line marks it failed or unfinished — next-action
-        relaunches it or routes it to the bounded retry. Never do a wave's
-        work yourself."""
+        "DONE <ID>" line usually means it failed or finished early: the
+        artifacts stay authoritative, next-action relaunches what is
+        pending, caps any strategy at 3 launches per phase and stops the
+        run loudly past that — never do a wave's work yourself."""
 
 
 def cmd_dispatch_context(args):

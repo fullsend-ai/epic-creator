@@ -139,14 +139,16 @@ def _type_name(value):
 def _count_epic_files(root, strat_id):
     """Count this strategy's epic files on disk in artifacts/epic-tasks.
 
-    Main-plan epics are ``{ID}-E###.md``; branch epics are
-    ``{ID}-BRANCH-<L>-E###.md`` (epic_count counts every epic file,
-    including branch files). Signal files carry an ``-ai-signals`` suffix
-    and never count. Symlinked entries are skipped, not followed — a tree
-    that disagrees with its count must fail publication, not read further.
+    Main-plan epics are ``{ID}-ENNN.md``; branch epics are
+    ``{ID}-BRANCH-<X>-ENNN.md`` — exactly the names the count writer
+    (compute_dag_metrics.find_epics) accepts, so the two sides can never
+    disagree on what an epic file is. Signal files carry an
+    ``-ai-signals`` suffix and never count. Symlinked entries are skipped,
+    not followed; a directory that cannot be enumerated fails publication
+    (fail-closed) rather than bypassing the check.
     """
     pattern = re.compile(
-        rf"^{re.escape(strat_id)}-(BRANCH-[A-Z]+-)?E\d+\.md$")
+        rf"^{re.escape(strat_id)}-(BRANCH-[A-Z]-)?E\d{{3}}\.md$")
     epic_dir = os.path.join(root, "artifacts", "epic-tasks")
     count = 0
     try:
@@ -155,8 +157,12 @@ def _count_epic_files(root, strat_id):
                 if entry.is_file(follow_symlinks=False) and pattern.match(
                         entry.name):
                     count += 1
-    except OSError:
-        return -1
+    except OSError as exc:
+        # Fail closed: an unreadable artifacts/epic-tasks must never
+        # publish unverified (#85).
+        raise ReportError(
+            f"cannot enumerate artifacts/epic-tasks to verify the epic"
+            f" count for {strat_id}: {exc}") from exc
     return count
 
 
@@ -282,13 +288,21 @@ def check_published_epic_files(root, rows):
     to the same output."""
     for row in rows:
         expected = row.get("epic_count")
-        if not _is_int(expected):
-            continue
         strat_id = row.get("strat_id")
         if not isinstance(strat_id, str):
             continue
+        if not _is_int(expected):
+            # A summary that reached publication without its required
+            # epic_count is an invalid snapshot, not an exempt strategy:
+            # only a strategy with NO decomposition summary (row status
+            # still "missing") skips the comparison.
+            if row.get("status") != "missing":
+                raise ReportError(
+                    f"artifacts/epic-tasks/{strat_id}-decomposition.md:"
+                    f" published without an integer epic_count")
+            continue
         on_disk = _count_epic_files(root, strat_id)
-        if on_disk >= 0 and on_disk != expected:
+        if on_disk != expected:
             raise ReportError(
                 f"artifacts/epic-tasks/{strat_id}-decomposition.md:"
                 f" epic_count is {expected} but artifacts/epic-tasks"

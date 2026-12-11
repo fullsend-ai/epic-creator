@@ -506,6 +506,14 @@ class TestLateWriterAfterDone:
         _summary(workdir, 7)
         _review(workdir, score=12, **{"pass": False})
 
+    def _force_done(self, workdir):
+        # set-phase refuses DONE (issue #85), so a state that skipped REPORT
+        # is simulated by editing the state file directly.
+        path = workdir / "tmp/pipeline-state.yaml"
+        state = yaml.safe_load(path.read_text())
+        state["phase"] = "DONE"
+        path.write_text(yaml.dump(state))
+
     def test_late_writes_do_not_leave_a_contradicting_published_report(
             self, pipeline_dir, tmp_path, monkeypatch):
         self._reach_done(pipeline_dir)
@@ -526,12 +534,13 @@ class TestLateWriterAfterDone:
             self, pipeline_dir, tmp_path):
         """The publisher alone does not need REPORT to have run.
 
-        A direct ``set-phase DONE`` skips REPORT, but that state never reaches
-        publication in Fullsend: see the validator-gate test below.
+        A state that skipped REPORT never reaches publication in Fullsend
+        (the validator gate fails it — see the validator-gate test below);
+        the publisher still regenerates the report the state promised.
         """
         _summary(pipeline_dir, 12)
         _review(pipeline_dir, score=13, **{"pass": True})
-        assert _pipeline(pipeline_dir, "set-phase", "DONE").returncode == 0
+        self._force_done(pipeline_dir)
         assert not (pipeline_dir / REPORT).exists()
         self._late_writes(pipeline_dir)
         target, result = _publish_with_post_script(tmp_path, pipeline_dir)
@@ -539,17 +548,15 @@ class TestLateWriterAfterDone:
         row = yaml.safe_load((target / REPORT).read_text())["results"][0]
         assert (row["epic_count"], row["status"], row["score"]) == (
             7, "failed", 12)
-
     def test_validator_gate_blocks_direct_set_phase_done(
             self, pipeline_dir, tmp_path):
         """The real gate: a DONE state with no report fails validation."""
         _summary(pipeline_dir, 12)
         _review(pipeline_dir, score=13, **{"pass": True})
-        assert _pipeline(pipeline_dir, "set-phase", "DONE").returncode == 0
+        self._force_done(pipeline_dir)
         result = _validate(tmp_path, pipeline_dir)
         assert result.returncode != 0
         assert "run report is missing" in result.stdout
-
     def test_validator_gate_passes_stale_report_and_publisher_repairs_it(
             self, pipeline_dir, tmp_path):
         self._reach_done(pipeline_dir)
@@ -563,7 +570,6 @@ class TestLateWriterAfterDone:
         row = yaml.safe_load((target / REPORT).read_text())["results"][0]
         assert (row["epic_count"], row["status"], row["score"]) == (
             7, "failed", 12)
-
     def test_unpublishable_artifacts_fail_the_post_script(
             self, pipeline_dir, tmp_path):
         self._reach_done(pipeline_dir)
@@ -602,6 +608,43 @@ class TestLateWriterAfterDone:
             result.stderr + result.stdout)
         # No report was published for the contradictory tree.
         assert not (target / REPORT).exists()
+
+    def test_publish_gate_refuses_a_summary_without_a_count(
+            self, pipeline_dir, tmp_path):
+        """#85: an existing summary reaching publication without its required
+        epic_count is an invalid snapshot, not an exempt strategy."""
+        self._reach_done(pipeline_dir)
+        _write_md(pipeline_dir / f"artifacts/epic-tasks/{SID}-decomposition.md",
+                  {"parent_strat": SID, "critical_path_length": 3,
+                   "decompose_complete": True})
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode != 0
+        assert "published without an integer epic_count" in (
+            result.stderr + result.stdout)
+
+    def test_publish_fails_closed_when_the_epic_dir_is_gone(
+            self, pipeline_dir, tmp_path):
+        """#85: a tree that cannot be verified must never publish. The row
+        builder refuses the gutted tree outright; the enumeration path's
+        own fail-closed behavior is covered by
+        test_count_epic_files_fails_closed."""
+        self._reach_done(pipeline_dir)
+        shutil.rmtree(pipeline_dir / "artifacts" / "epic-tasks")
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode != 0
+        assert "FAIL: cannot publish a consistent run report" in (
+            result.stderr + result.stdout)
+
+
+def test_count_epic_files_fails_closed(tmp_path):
+    """A directory that cannot be enumerated is a refusal, not a bypass."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("prr_count", PUBLISHER)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    with pytest.raises(mod.ReportError) as e:
+        mod._count_epic_files(tmp_path, "RHAISTRAT-1")
+    assert "cannot enumerate artifacts/epic-tasks" in str(e.value)
 
     def test_publisher_crash_leaves_previous_target_untouched(
             self, pipeline_dir, tmp_path):
@@ -1193,13 +1236,12 @@ class TestZeroStrategyRun:
         result = self._init(pipeline_dir)
         assert result.returncode == 0, result.stderr
         assert not ids.exists()
-        assert _pipeline(pipeline_dir, "set-phase", "REPORT").returncode == 0
-        result = _pipeline(pipeline_dir, "run-phase")
-        assert result.returncode != 0
-        assert "No IDs to report on" in result.stderr
+        result = _pipeline(pipeline_dir, "set-phase", "REPORT")
+        assert result.returncode == 1
+        assert "zero-strategy" in result.stderr
+        assert _pipeline(pipeline_dir, "get-phase").stdout.strip() == "INIT"
         assert not (pipeline_dir / "artifacts/decompose-runs").exists() or \
             not list((pipeline_dir / "artifacts/decompose-runs").glob("*"))
-
     def test_empty_ids_file_written_after_init_is_accepted(
             self, pipeline_dir):
         result = self._init(pipeline_dir)
