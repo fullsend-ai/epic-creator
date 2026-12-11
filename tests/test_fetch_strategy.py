@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from pathlib import Path
 import yaml
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
@@ -1302,3 +1303,144 @@ class TestContentModes:
         body = open(path).read()
         assert "the strategy" in body
         assert "The description text" not in body
+
+
+class TestAutoSelection:
+    """ADR 0166 selection path 3: without --workload, the ticket's
+    (project, issue_type) names the workload (Antonin's review: the
+    dormant select_workload branch must run)."""
+
+    @pytest.fixture
+    def registry_run(self, tmp_path, monkeypatch):
+        """A real checkout layout: workloads/ present, nothing selected."""
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        monkeypatch.delenv("WORKLOAD_ID", raising=False)
+        return tmp_path
+
+    def _issue(self, key, labels, itype="Initiative"):
+        return {"key": key,
+                "fields": {"summary": key, "description": "d",
+                           "labels": labels, "issuelinks": [],
+                           "status": {"name": "Refined"},
+                           "priority": {"name": "Major"},
+                           "attachment": [],
+                           "project": {"key": "RHAISTRAT"},
+                           "issuetype": {"name": itype}}}
+
+    def _attach(self, key):
+        return {"filename": f"{key}-strategy.md",
+                "content": "https://jira.example.com/att/1", "size": 100,
+                "created": "2026-01-01T00:00:00Z"}
+
+    READY = ["strat-creator-human-sign-off", "strat-creator-rubric-pass"]
+
+    def _write_state(self, root):
+        (root / "tmp").mkdir(exist_ok=True)
+        (root / "tmp/pipeline-state.yaml").write_text(
+            "phase: FETCH\nbatch: 1\n")
+
+    def test_initiative_ticket_selects_initiative_workload(self,
+                                                           registry_run):
+        issue = self._issue("RHAISTRAT-1", self.READY)
+        issue["fields"]["attachment"] = [self._attach("RHAISTRAT-1")]
+        self._write_state(registry_run)
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue", return_value=issue), \
+             patch("fetch_strategy.download_attachment", return_value=b"body"):
+            from fetch_strategy import cmd_fetch_one
+            cmd_fetch_one(["RHAISTRAT-1"])
+        import yaml as _yaml
+        state = _yaml.safe_load(
+            (registry_run / "tmp/pipeline-state.yaml").read_text())
+        assert state["workload_id"] == "rhai-initiative"
+        assert state["workload_digest"]
+        fm_path = registry_run / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        assert "workload_id: rhai-initiative" in fm_path.read_text()
+
+    def test_feature_ticket_selects_feature_workload(self, registry_run):
+        """ADR path 2: omission binds the Feature workload — today's
+        invocation, now through its descriptor."""
+        issue = {
+            "key": "RHAISTRAT-2",
+            "fields": {"summary": "s", "description": "d",
+                       "labels": ["strat-creator-human-sign-off",
+                                  "strat-creator-rubric-pass"],
+                       "issuelinks": [], "attachment": [],
+                       "status": {"name": "Open"},
+                       "priority": {"name": "Major"},
+                       "project": {"key": "RHAISTRAT"},
+                       "issuetype": {"name": "Feature"}},
+        }
+        self._write_state(registry_run)
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue", return_value=issue), \
+             patch("fetch_strategy._has_existing_epics",
+                   return_value=False):
+            from fetch_strategy import cmd_fetch_one
+            cmd_fetch_one(["RHAISTRAT-2"])
+        body = (registry_run / "artifacts/strat-tasks/RHAISTRAT-2.md"
+                ).read_text()
+        assert "rhaistrat-strategy" in body
+        import yaml as _yaml
+        state = _yaml.safe_load(
+            (registry_run / "tmp/pipeline-state.yaml").read_text())
+        assert state["workload_id"] == "rhaistrat-strategy"
+
+    def test_unclaimed_pair_refuses_loudly(self, registry_run):
+        self._write_state(registry_run)
+        issue = {
+            "key": "RHAISTRAT-3",
+            "fields": {"summary": "s", "description": "d", "labels": [],
+                       "issuelinks": [], "attachment": [],
+                       "status": {"name": "Open"},
+                       "priority": {"name": "Major"},
+                       "project": {"key": "RHAISTRAT"},
+                       "issuetype": {"name": "Bug"}},
+        }
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue", return_value=issue):
+            from fetch_strategy import cmd_fetch_one
+            with pytest.raises(ValueError, match="no workload claims"):
+                cmd_fetch_one(["RHAISTRAT-3"])
+
+    def test_broken_registry_stops_the_run(self, registry_run):
+        (registry_run / "workloads/rhai-initiative.yaml").write_text(
+            "schema_version: 1\nid: rhai-initiative\nsource: not-a-map\n")
+        self._write_state(registry_run)
+        issue = self._issue("RHAISTRAT-1",
+                            ["strat-creator-human-sign-off"])
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue", return_value=issue):
+            from fetch_strategy import cmd_fetch_one
+            with pytest.raises(Exception):
+                cmd_fetch_one(["RHAISTRAT-1"])
+
+    def test_no_registry_dir_keeps_legacy_flow(self, tmp_path, monkeypatch):
+        """Stateless/eval environments without a registry: the unbound
+        legacy flow is unchanged."""
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("WORKLOAD_ID", raising=False)
+        issue = {
+            "key": "RHAISTRAT-4",
+            "fields": {"summary": "s",
+                       "description": "desc",
+                       "labels": ["epic-creator-auto-decomposed"],
+                       "issuelinks": [], "attachment": [],
+                       "status": {"name": "Open"},
+                       "priority": {"name": "Major"}},
+        }
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue", return_value=issue):
+            from fetch_strategy import cmd_fetch_one
+            cmd_fetch_one(["RHAISTRAT-4"])
+        body = (tmp_path / "artifacts/strat-tasks/RHAISTRAT-4.md"
+                ).read_text()
+        assert "workload_id" not in body

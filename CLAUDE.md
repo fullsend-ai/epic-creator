@@ -145,10 +145,14 @@ descriptors in `workloads/` — today `rhaistrat-strategy` (RHAISTRAT
 ## Workload Descriptors (ADR 0166)
 
 The pipeline's workload rules are data, not code. A run selects one
-workload at entry — `python3 scripts/pipeline_state.py init --workload
-<ID>` (omission keeps the legacy single-workload flow, same behavior),
-or the `WORKLOAD_ID` env var for one-shot invocations — and every
-stage resolves from it: intake door checks (`id_pattern`, project,
+workload at entry, one of three ways (ADR 0166): explicitly —
+`python3 scripts/pipeline_state.py init --workload <ID>`; from the
+ticket — with no flag, the first fetched issue's `(project, issue_type)`
+selects the descriptor that declares that pair (a Feature selects
+`rhaistrat-strategy`, today's flow now through its descriptor; an
+unclaimed pair refuses loudly); or the `WORKLOAD_ID` env var for
+stateless one-shot invocations. Every stage resolves from the
+selection: intake door checks (`id_pattern`, project,
 issue type, approval labels, `source.content` — the content mode:
 combined / description / attachment / attachment-else-description), planning
 policies (`POLICY_FILE` bound from `planning.<stage>` into the agent
