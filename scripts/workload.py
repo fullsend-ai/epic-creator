@@ -19,18 +19,18 @@ STATE_FILE = pathlib.Path("tmp/pipeline-state.yaml")
 POLICY_KEYS = ("artifact_template", "scoring", "decompose", "review", "revise")
 
 
-def _digest(obj) -> str:
+def _digest(obj: dict) -> str:
     return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def _policy_digest(path: str) -> str:
+def _policy_digest(path: "str | pathlib.Path") -> str:
     p = pathlib.Path(path)
     if not p.exists():
         raise ValueError(f"policy not found: {path}")
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
-def _load_defaults(workloads_dir) -> dict:
+def _load_defaults(workloads_dir: pathlib.Path) -> dict:
     """Registry-level default values (ADR 0166): data, not code.
 
     Returns {} when the file is absent — defaults are optional.
@@ -49,7 +49,7 @@ def _load_defaults(workloads_dir) -> dict:
     return defaults
 
 
-def _merge_block_defaults(target, entries) -> None:
+def _merge_block_defaults(target: dict, entries: dict) -> None:
     """Merge default entries into one descriptor block, per key.
 
     Explicit descriptor values always win. A dict-valued default merges
@@ -69,7 +69,7 @@ def _merge_block_defaults(target, entries) -> None:
         target[key] = value
 
 
-def _apply_defaults(raw, defaults) -> dict:
+def _apply_defaults(raw: dict, defaults: dict) -> dict:
     """Fill absent descriptor keys from registry defaults.
 
     A dict-valued default applies to the same-named block; any other
@@ -90,7 +90,7 @@ def _apply_defaults(raw, defaults) -> dict:
     return raw
 
 
-def load_registry(workloads_dir=WORKLOADS_DIR) -> dict:
+def load_registry(workloads_dir: pathlib.Path = WORKLOADS_DIR) -> dict:
     """Load and validate the whole workload registry.
 
     Reads every top-level *.yaml in workloads_dir (skipping _-prefixed
@@ -168,7 +168,9 @@ def policy_digests(wl: dict) -> dict:
             if f"_digest_{pk}" in wl}
 
 
-def select_workload(workload_id: str | None = None, source_issue: dict | None = None, registry=None):
+def select_workload(workload_id: str | None = None,
+                   source_issue: dict | None = None,
+                   registry: dict | None = None) -> dict:
     """Choose workload: explicit --workload wins, else auto-select by (project, issue_type)."""
     reg = registry or load_registry()
     if workload_id:
@@ -186,7 +188,7 @@ def select_workload(workload_id: str | None = None, source_issue: dict | None = 
     raise ValueError("no workload selected: pass --workload or a source issue")
 
 
-def current_workload(state_file=STATE_FILE) -> dict | None:
+def current_workload(state_file: pathlib.Path = STATE_FILE) -> dict | None:
     """The run's selected workload descriptor (ADR 0166), or None.
 
     The workload is chosen once at entry and persisted in pipeline
@@ -197,6 +199,7 @@ def current_workload(state_file=STATE_FILE) -> dict | None:
     rather than silently running the unchecked legacy flow. None (the
     legacy flow) is returned only when no workload was ever requested.
     """
+    state_file = pathlib.Path(state_file)
     state_id = None
     state_exists = state_file.exists()
     if state_exists:

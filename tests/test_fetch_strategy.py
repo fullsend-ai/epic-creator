@@ -1059,6 +1059,37 @@ class TestFetchFailClosedEdges:
             cmd_fetch_one(["RHAISTRAT-1", "--reprocess"])
         assert (workload_run / "artifacts/strat-tasks/RHAISTRAT-1.md").exists()
 
+    def test_reprocess_refused_inside_bound_run_without_marker(
+            self, workload_run):
+        """Round-9 guard: a fetch agent inside a bound run may only pass
+        --reprocess when the operator opted in at init (the marker); the
+        prompt rule is enforced in code, not prose."""
+        import yaml
+        (workload_run / "tmp").mkdir(exist_ok=True)
+        (workload_run / "tmp/pipeline-state.yaml").write_text(
+            yaml.dump({"phase": "FETCH",
+                       "workload_id": "rhai-initiative"}))
+        issue = self._issue(
+            "RHAISTRAT-1",
+            labels=["strat-creator-human-sign-off",
+                    "strat-creator-rubric-pass",
+                    "epic-creator-auto-decomposed"],
+            attachments=[self._attach("RHAISTRAT-1")])
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue", return_value=issue):
+            from fetch_strategy import cmd_fetch_one
+            with pytest.raises(SystemExit, match="did not opt in"):
+                cmd_fetch_one(["RHAISTRAT-1", "--reprocess"])
+        # operator opted in at init: the same override goes through
+        (workload_run / "tmp/fetch-reprocess").write_text("ok\n")
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue", return_value=issue), \
+             patch("fetch_strategy.download_attachment", return_value=b"body"):
+            cmd_fetch_one(["RHAISTRAT-1", "--reprocess"])
+        assert (workload_run / "artifacts/strat-tasks/RHAISTRAT-1.md").exists()
+
     def test_legacy_fetch_one_ignores_processed_label(self, tmp_path,
                                                       monkeypatch):
         monkeypatch.chdir(tmp_path)

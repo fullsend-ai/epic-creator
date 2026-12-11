@@ -215,3 +215,41 @@ class TestInitReprocessMarker:
         assert (workdir / "tmp/fetch-reprocess").exists()
         ps.cmd_init([])
         assert not (workdir / "tmp/fetch-reprocess").exists()
+
+
+class TestSourceDigestExcludesAnchor:
+    def test_source_updated_rewrite_keeps_binding(self, workdir):
+        """Round-9 High: the post-label freshness re-anchor rewrites
+        source_updated in place; that is pipeline bookkeeping, not a
+        content change — the bound digest must still match."""
+        import pipeline_state as ps
+        (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
+        src = workdir / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        src.write_text("---\n" + yaml.dump(
+            {"strat_id": "RHAISTRAT-1", "workload_id": "rhaistrat-strategy",
+             "source_updated": "T1"}) + "---\nbody text\n")
+        state_ps = {"phase": "FETCH", "workload_id": "rhaistrat-strategy"}
+        ps._record_source_digests(state_ps)
+        bound = state_ps["source_digests"]["RHAISTRAT-1"]
+        # the pipeline rewrites only its anchor field in place
+        text = src.read_text().replace("source_updated: T1",
+                                       "source_updated: T2")
+        src.write_text(text)
+        assert ps._source_digest(str(src)) == bound
+        assert ps.check_binding({
+            **_bound_state("FETCH"),
+            "source_digests": {"RHAISTRAT-1": bound}})
+
+    def test_source_content_edit_still_refuses(self, workdir):
+        """Excluding the anchor must not blunt the guard: any content
+        change below it still refuses the resume."""
+        import pipeline_state as ps
+        src = workdir / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        src.write_text("---\n" + yaml.dump(
+            {"strat_id": "RHAISTRAT-1", "source_updated": "T1"})
+            + "---\nbody text\n")
+        bound = ps._source_digest(str(src))
+        src.write_text(src.read_text().replace("body text", "body TEXT edited"))
+        assert not ps.check_binding({
+            **_bound_state("FETCH"),
+            "source_digests": {"RHAISTRAT-1": bound}})

@@ -141,6 +141,13 @@ def _workload_contract(workload_id):
     if components_file and os.path.exists(components_file):
         with open(components_file) as f:
             components = [line.strip() for line in f if line.strip()]
+    elif components_file:
+        # An empty list means "everything validates" to a consumer that
+        # only checks membership; a declared-but-missing file must be
+        # visible, not silently permissive.
+        print(f"Error: workload {workload_id} declares components file "
+              f"{components_file} but it does not exist", file=sys.stderr)
+        sys.exit(1)
     return {
         "workload_id": wl["id"],
         "version": wl["version"],
