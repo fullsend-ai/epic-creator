@@ -11,7 +11,7 @@ Usage:
     python3 scripts/pipeline_state.py run-phase
     python3 scripts/pipeline_state.py advance [--dry-run]
     python3 scripts/pipeline_state.py set-wave <IDs>
-    python3 scripts/pipeline_state.py set key=value ...
+    python3 scripts/pipeline_state.py set total_batches=<M>
     python3 scripts/pipeline_state.py get <key>
     python3 scripts/pipeline_state.py status
     python3 scripts/pipeline_state.py diagnose
@@ -1028,7 +1028,7 @@ def cmd_advance(args):
 
 def cmd_set(args):
     if not args:
-        print("Usage: set key=value ...", file=sys.stderr)
+        print("Usage: set total_batches=<M>", file=sys.stderr)
         sys.exit(1)
     state = _load_state()
     for arg in args:
