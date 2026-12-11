@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-PROMPTS = REPO / "workloads" / "policies" / "rhai" / "v1"
+POLICIES = REPO / "workloads" / "policies" / "rhai" / "v1"
 
 # review-agent.md wording -> decompose-agent.md group heading
 GROUPS = {
@@ -44,7 +44,7 @@ CITED_RULES = {
 
 def decompose_rules():
     """{group heading: {rule number: rule text}} for the numbered rules under the GROUPS headings."""
-    text = (PROMPTS / "decompose.md").read_text()
+    text = (POLICIES / "decompose.md").read_text()
     groups, current = {}, None
     for line in text.splitlines():
         h = re.match(r"^#{1,6}\s+(.*\S)\s*$", line)   # any heading ends the current rule group
@@ -64,7 +64,7 @@ def decompose_ranges():
 
 
 def test_review_dag_rule_ranges_match_decompose_numbering():
-    review = (PROMPTS / "review.md").read_text()
+    review = (POLICIES / "review.md").read_text()
     m = re.search(r"DAG construction rules \(([^)]*)\)", review)
     assert m, "review.md no longer cites the DAG construction rule ranges"
     cited = dict(re.findall(r"([A-Za-z][A-Za-z ]*?) (\d+-\d+)", m.group(1)))
@@ -76,7 +76,7 @@ def test_review_dag_rule_ranges_match_decompose_numbering():
 
 
 def test_review_mandated_ac_range_matches_decompose_numbering():
-    review = (PROMPTS / "review.md").read_text()
+    review = (POLICIES / "review.md").read_text()
     m = re.search(r"missing rule-mandated AC \(rules (\d+-\d+)\)", review)
     assert m, "review.md no longer cites the mandated-AC rule range"
     lo, hi = decompose_ranges()["Acceptance Criteria Rules"]
@@ -84,7 +84,7 @@ def test_review_mandated_ac_range_matches_decompose_numbering():
 
 
 def test_review_single_rule_citations_name_the_cited_rule():
-    review = (PROMPTS / "review.md").read_text()
+    review = (POLICIES / "review.md").read_text()
     cited = {int(n) for group in re.findall(r"\b[Rr]ules? (\d+(?:, \d+)*)(?![\d-])", review)
              for n in group.split(", ")}
     assert cited, "review.md no longer cites single rules by number"

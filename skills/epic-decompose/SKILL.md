@@ -41,8 +41,14 @@ none of this happens and the sequence is the legacy one.
 **JQL mode** (`--jql`):
 
 ```bash
-python3 scripts/fetch_strategy.py fetch "<query>" --ids-file tmp/pipeline-all-ids.txt [--limit N] [--data-dir "<path>"] [--skip-if-has-epics]
+python3 scripts/fetch_strategy.py fetch "<query>" --ids-file tmp/pipeline-all-ids.txt [--limit N] [--data-dir "<path>"] [--skip-if-has-epics] [--reprocess]
 ```
+
+`--reprocess` goes on this command when the run was started with
+`--reprocess` (the marker file `tmp/fetch-reprocess` exists): without it
+the workload's skip policy silently drops every already-processed /
+already-decomposed issue and the JQL run reports "No work to decompose."
+despite the operator's override.
 
 Print `[DECOMPOSE] JQL: <jql>` from stderr output.
 

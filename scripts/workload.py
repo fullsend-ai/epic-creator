@@ -23,7 +23,7 @@ def _digest(obj: dict) -> str:
     return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def _policy_digest(path: "str | pathlib.Path") -> str:
+def _policy_digest(path: str | pathlib.Path) -> str:
     p = pathlib.Path(path)
     if not p.exists():
         raise ValueError(f"policy not found: {path}")
@@ -169,8 +169,8 @@ def policy_digests(wl: dict) -> dict:
 
 
 def select_workload(workload_id: str | None = None,
-                   source_issue: dict | None = None,
-                   registry: dict | None = None) -> dict:
+                    source_issue: dict | None = None,
+                    registry: dict | None = None) -> dict:
     """Choose workload: explicit --workload wins, else auto-select by (project, issue_type)."""
     reg = registry or load_registry()
     if workload_id:

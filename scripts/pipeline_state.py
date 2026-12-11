@@ -426,7 +426,7 @@ def check_binding(state, dry_run=False, artifacts_dir="artifacts"):
     if not wid:
         return True
     try:
-        from workload import load_registry
+        from workload import load_registry, policy_digests
         reg = load_registry()
     except Exception as e:
         print(f"binding check: registry unusable: {e}", file=sys.stderr)
@@ -438,7 +438,6 @@ def check_binding(state, dry_run=False, artifacts_dir="artifacts"):
     if state.get("workload_digest") != wl.get("_digest"):
         print(f"binding check: descriptor {wid} changed", file=sys.stderr)
         return False
-    from workload import policy_digests
     expected = policy_digests(wl)
     if state.get("workload_policies") != expected:
         # The recorded set must match the workload's exactly: a missing

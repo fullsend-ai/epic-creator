@@ -12,7 +12,10 @@ artifacts, and emit a single structured result file.
 ## Inputs
 
 - `FULLSEND_TASK` — skill invocation string (e.g. `/epic-decompose
-  RHAISTRAT-1234`). May be empty.
+  RHAISTRAT-1234`). May be empty. Besides source issue IDs and `--jql`,
+  the skill takes `--workload <id>` (ADR 0166; binds the workload into
+  pipeline state) and `--reprocess` (skip-policy override; recorded as
+  the run's opt-in marker).
 - `FULLSEND_OUTPUT_DIR` — write `agent-result.json` here.
 - `JIRA_SERVER`, `JIRA_USER`, `JIRA_TOKEN` — Jira REST credentials (always set;
   fullsend validates them before the run starts).
@@ -51,8 +54,8 @@ Jira.
 ## Available skills
 
 `/epic-decompose` (`/epic-creator:epic-decompose` is a compatibility alias). It
-accepts RHAISTRAT IDs or `--jql`. Phase agents are launched by the skill
-itself, not by this prompt.
+accepts source issue IDs, `--jql`, `--workload <id>`, and `--reprocess`.
+Phase agents are launched by the skill itself, not by this prompt.
 
 Follow the matching skill's `SKILL.md`. Do not reimplement a skill in this
 prompt.
