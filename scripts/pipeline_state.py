@@ -436,12 +436,13 @@ def check_binding(state, dry_run=False, artifacts_dir="artifacts"):
             return False
     # A source file that exists for an active ID must have been bound:
     # files cannot appear past the FETCH boundary and ride along unbound.
-    # Exemptions: dry runs record nothing by design, and BATCH_START is
-    # entering FETCH — sources are not bound yet there (a same-workload
-    # file kept by the purge completes FETCH and is bound at the next
-    # boundary). Found by the grounded e2e: a fresh init over leftover
-    # artifacts was refused before FETCH could re-bind them.
-    if state.get("phase") != "BATCH_START":
+    # Exemptions: dry runs record nothing by design, and BATCH_START/FETCH
+    # are source-producing — sources are not bound until FETCH completes
+    # (advance() records them). A same-workload file kept by the purge
+    # completes FETCH and is bound at the next boundary. Found by the
+    # grounded e2e: a fresh init over leftover artifacts was refused
+    # before FETCH could re-bind them.
+    if state.get("phase") not in ("BATCH_START", "FETCH"):
         for sid in ([] if dry_run else
                     _read_ids("tmp/pipeline-active-ids.txt")):
             src = f"{artifacts_dir}/strat-tasks/{sid}.md"
