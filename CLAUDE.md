@@ -27,9 +27,12 @@ artifacts/
     RHAISTRAT-1234-resolve-complete # Completion marker (resolver's final action)
     RHAISTRAT-1234-E001-request.json # Per-epic slice request (decompose-agent writes it)
     RHAISTRAT-1234-E001-result.json # Per-epic slice result (epic needs its own repo)
+    RHAISTRAT-1234-BRANCH-A-E002-request.json # Branch-epic slice request (keeps the
+                                              #  branch infix; result named the same way)
 
   decompose-runs/             # Pipeline run reports
     2026-05-04T12-00-00Z.yaml
+    2026-05-04T12-00-00Z-report.html  # HTML report (scripts/generate_html_report.py)
 ```
 
 ### Repository mode (ADR-0176)
@@ -76,7 +79,14 @@ python3 scripts/frontmatter.py set <path> field=value field=value ...
 
 # Read validated frontmatter as JSON
 python3 scripts/frontmatter.py read <path>
+
+# Read frontmatter from several files as a JSON array
+python3 scripts/frontmatter.py batch-read <path> <path> ...
 ```
+
+`set` and `read` detect the schema type from the file path; pass
+`--schema-type <type>` to override it (required by `set` when the path does
+not identify the type).
 
 ### State Persistence
 
@@ -97,6 +107,8 @@ python3 scripts/state.py timestamp                    # Print current UTC time (
 ### Read Operations (fetch strategies)
 
 Read operations use the Jira REST API via `scripts/fetch_strategy.py`.
+`scripts/fetch_components.py` also reads Jira at bootstrap: it writes the RHAI
+project's component list to `.context/rhai-components.txt`.
 
 ### Write Operations (create epics, link dependencies, apply labels)
 
@@ -106,22 +118,14 @@ strategy whose `artifacts/epic-reviews/{ID}-decomp-review.md` lacks `pass: true`
 (`_check_review_passed`), so `--all` submits only strategies with a passing
 review. For a strategy whose review passed, it:
 - Creates one Epic in the `RHAI` project per epic file of the strategy
-  (`artifacts/epic-tasks/{ID}-E*.md`) and writes the new key back to that
-  file's `jira_key` (a re-run skips epics that already have one). Conditional
+  (`artifacts/epic-tasks/{ID}-E*.md`) that passes `epic-task` validation and
+  writes the new key back to that file's `jira_key` (a re-run skips epics that already have one). Conditional
   branch files (`{ID}-BRANCH-*`) are not created as Epics: each branch is
   attached as a plan to its gating Investigation epic
 - Adds `Blocks` links for the DAG's dependencies
 - Labels the source RHAISTRAT `epic-creator-auto-decomposed`, only when all
   of its epics that passed `epic-task` validation were created; a file that
   fails validation is skipped with a warning and does not block the label
-
-`scripts/cleanup_epics.py` undoes a submission so the strategy can be
-decomposed again: it closes the auto-created epics as Obsolete, unlinks them
-from the strategy and removes the strategy label. It does not delete the epics
-or their `Blocks` links, and the `jira_key` values stay in the local epic files,
-so a re-submit from the same artifacts skips those epics, re-applies the
-strategy label and re-runs the link and attachment phases on them; re-decompose
-to fresh artifacts before re-submitting.
 
 In repository mode, `scripts/submit.py` additionally writes, per epic — only when
 `EPIC_CREATOR_REPOSITORY_MODE=true` is set in the submit process's own environment;
@@ -133,6 +137,14 @@ when the epics carry repository assignments:
 - a warning comment on unresolved epics (no repository could be assigned with evidence)
 
 All repository checks run before any Jira write.
+
+`scripts/cleanup_epics.py` undoes a submission so the strategy can be
+decomposed again: it closes the auto-created epics as Obsolete, unlinks them
+from the strategy and removes the strategy label. It does not delete the epics
+or their `Blocks` links, and the `jira_key` values stay in the local epic files,
+so a re-submit from the same artifacts skips those epics, re-applies the
+strategy label and re-runs the link and attachment phases on them; re-decompose
+to fresh artifacts before re-submitting.
 
 Required environment variables:
 
@@ -206,8 +218,13 @@ component list aborts the build before any case file is written, also under
 builder. A strategy's own key becomes its case's `synthetic_key` (the
 `RHAISTRAT-80xx` above); every other ticket key it references is re-keyed into
 7000-7899. `scan_real_pii.py` flags any
-Jira-prefixed key outside 7000-9999, so high-numbered real keys cannot slip
-through. Two lessons already paid for: keep public vendor names (a cloud
+Jira-prefixed key outside 7000-9999 in every non-vendored file under
+`eval/cases/` and `eval/shared/` (strategy, input and annotation files), so
+high-numbered real keys cannot slip through there. Vendored `.context/` files
+are exempt from the ticket-key and URL checks (and the token and local-path
+checks): they are verbatim public architecture docs, and some real-tier cases'
+vendored docs do contain real `RHOAIENG` keys while the scan still reports
+CLEAN. Two lessons already paid for: keep public vendor names (a cloud
 provider whose name is also a CRD kind was wrongly anonymized, contradicting the
 vendored public architecture docs), and never re-key technical identifiers that
 merely look like Jira keys (`KEM-768`, `AC-2`, `SHA-256`).
