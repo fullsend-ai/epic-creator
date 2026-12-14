@@ -268,8 +268,6 @@ def test_relaunch_attempts_are_bounded(workdir, monkeypatch):
         pipeline_state.cmd_next_action([])
     assert _load_state()["launch_attempts"][SID] == MAX_LAUNCH_ATTEMPTS
     pipeline_state.cmd_next_action([])
-    state = _load_state()
-    assert state["launch_capped"] == [SID]
     # Removed from the phase's id file: no later phase polls or launches it.
     assert SID not in open("tmp/pipeline-revise-ids.txt").read().split()
     # The cap is recorded as the review file's error row — the same shape
@@ -469,9 +467,8 @@ def test_partial_cap_launches_only_uncapped_ids(workdir, monkeypatch):
     state = pipeline_state._load_state()
     assert state["launch_attempts"][SID] == pipeline_state.MAX_LAUNCH_ATTEMPTS
     assert state["launch_attempts"][other] == 1
-    # The capped id is recorded and removed from the phase's id file, so
-    # no later wave or phase can poll or launch it (#85).
-    assert state["launch_capped"] == [SID]
+    # The capped id is removed from the phase's id file, so no later
+    # wave or phase can poll or launch it (#85).
     with open("tmp/pipeline-revise-ids.txt") as f:
         remaining_ids = f.read().split()
     assert SID not in remaining_ids

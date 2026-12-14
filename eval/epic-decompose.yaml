@@ -2010,8 +2010,10 @@ judges:
       pipeline_protocol judge is structurally blind to (its flattened trace
       has no turn boundaries): notification-idling, and a wave split across
       more than one assistant message. The split check counts top-level
-      assistant events carrying subagent launches between two next-action
-      calls: a compliant wave is exactly ONE launch event. On the case-mode
+      distinct assistant messages (one message.id) carrying subagent
+      launches between two next-action calls: a compliant wave is exactly
+      ONE launch message. (Claude Code writes one event per content
+      block, so counting events would count blocks of one message.) On the case-mode
       dataset every wave has one agent, so the split check is vacuously
       green there; a multi-strategy production run is what exercises it
       (and the one-message claim must not be re-judged from the flattened
@@ -2041,14 +2043,17 @@ judges:
       if not stdout_text.strip():
           return (True, "no stdout trace captured - not assessable (vacuous pass)")
       seq = []
-      # One-message-per-wave (#85): at most ONE assistant event may carry
-      # subagent launches between two next-action calls. Launch tools are
-      # matched broadly (Task/Agent with a prompt/subagent_type input) so
-      # a runtime rename cannot silently disable the check; the reset uses
-      # a substring test because a missed next-action would otherwise
-      # falsely accumulate launch events across a real wave boundary.
-      launch_events = 0
+      # One-message-per-wave (#85): between two next-actions, all subagent
+      # launches must come from ONE assistant message (one message.id —
+      # Claude Code writes one assistant event PER CONTENT BLOCK when a
+      # message carries several tool calls, so counting events counts
+      # blocks of the same message). Launch tools are matched broadly
+      # (Task/Agent with a prompt/subagent_type input) so a runtime rename
+      # cannot silently disable the check. Falls back to per-event counting
+      # when message.id is absent.
+      launch_message_ids = set()
       split_waves = 0
+      launch_fallback_events = 0
       for line in stdout_text.splitlines():
           line = line.strip()
           if not line:
@@ -2060,15 +2065,24 @@ judges:
           t = e.get("type")
           if t == "system" and e.get("subtype") == "init":
               seq.append("init")
-              launch_events = 0
+              launch_message_ids = set()
+              launch_fallback_events = 0
           elif t == "assistant" and not e.get("parent_tool_use_id"):
-              blocks = e.get("message", {}).get("content", [])
+              raw_message = e.get("message")
+              if not isinstance(raw_message, dict):
+                  # Non-dict message (null or absent): cannot carry tools.
+                  continue
+              blocks = raw_message.get("content")
               if not isinstance(blocks, list):
                   continue
               event_launches = False
               event_next_action = False
+              event_message_id = raw_message.get("id")
               for block in blocks:
-                  if block.get("type") != "tool_use":
+                  if not isinstance(block, dict) or block.get("type") != "tool_use":
+                      if isinstance(block, dict):
+                          continue
+                      seq.append("pipeline_work")
                       continue
                   tool_name = block.get("name")
                   tool_input = block.get("input") or {}
@@ -2077,15 +2091,25 @@ judges:
                       continue
                   if tool_name in ("Task", "Agent") and (
                           "prompt" in tool_input
-                          or "subagent_type" in tool_input):
+                          and "epic-decompose/prompts/"
+                          in str(tool_input.get("prompt", ""))):
+                      # Wave launches carry the phase prompt path the
+                      # dispatcher embeds (skills/epic-decompose/
+                      # prompts/<name>-agent.md); helper agents (Explore,
+                      # general) do not, so they never count and never
+                      # fabricate a split.
                       event_launches = True
                   if tool_name in ("Write", "Edit"):
                       output_path = tool_input.get("file_path") or tool_input.get("path") or ""
                       output_only = output_path.endswith("agent-result.json")
                   elif tool_name == "Bash":
                       command = tool_input.get("command", "")
-                      if ("pipeline_state.py" in command
-                              and "next-action" in command):
+                      try:
+                          _words = shlex.split(command)
+                      except ValueError:
+                          _words = []
+                      if _words[:3] == ["python3", "scripts/pipeline_state.py",
+                                        "next-action"]:
                           event_next_action = True
                       try:
                           words = shlex.split(command)
@@ -2104,11 +2128,18 @@ judges:
                   if not output_only:
                       seq.append("pipeline_work")
               if event_next_action:
-                  launch_events = 0
+                  launch_message_ids = set()
+                  launch_fallback_events = 0
               if event_launches:
-                  launch_events += 1
-                  if launch_events > 1:
-                      split_waves += 1
+                  if event_message_id:
+                      launch_message_ids.add(event_message_id)
+                      if len(launch_message_ids) > 1:
+                          split_waves += 1
+                          launch_message_ids = {event_message_id}
+                  else:
+                      launch_fallback_events += 1
+                      if launch_fallback_events > 1:
+                          split_waves += 1
       n_segments = seq.count("init")
       if split_waves:
           return (False, "%d wave(s) were split across multiple assistant"

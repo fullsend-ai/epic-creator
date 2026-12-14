@@ -224,6 +224,91 @@ def test_dispatcher_turn_discipline_allows_editing_result_file():
     assert passed
 
 
+def _launch_event(message_id, prompt="read skills/epic-decompose/prompts/decompose-agent.md"):
+    return {
+        "type": "assistant",
+        "message": {
+            "id": message_id,
+            "content": [
+                {"type": "tool_use", "name": "Task",
+                 "input": {"prompt": prompt, "subagent_type": "general"}},
+            ],
+        },
+    }
+
+
+def _next_action_event(message_id):
+    return {
+        "type": "assistant",
+        "message": {
+            "id": message_id,
+            "content": [
+                {"type": "tool_use", "name": "Bash",
+                 "input": {"command":
+                           "python3 scripts/pipeline_state.py next-action"}},
+            ],
+        },
+    }
+
+
+def test_dispatcher_turn_discipline_allows_multi_agent_wave_one_message():
+    """Claude Code writes one assistant event per content block with a
+    shared message.id; a 3-agent wave sent in one message must pass (#85)."""
+    events = [_init_event(), _next_action_event("m0")]
+    # Same message.id, three launch blocks = one compliant wave.
+    for agent in ("fetch-agent.md", "decompose-agent.md", "review-agent.md"):
+        events.append({
+            "type": "assistant",
+            "message": {
+                "id": "wave1",
+                "content": [
+                    {"type": "tool_use", "name": "Task",
+                     "input": {"prompt": f"read skills/epic-decompose/prompts/{agent}",
+                               "subagent_type": "general"}},
+                ],
+            },
+        })
+    events.append(_next_action_event("m1"))
+    passed, _ = _run_dispatcher_turn_discipline(events)
+
+    assert passed
+
+
+def test_dispatcher_turn_discipline_fails_wave_split_across_messages():
+    """One launch per assistant message, twice before the next next-action,
+    is a wave split across messages — a violation (#85)."""
+    events = [
+        _init_event(),
+        _next_action_event("m0"),
+        _launch_event("wave-part-1"),
+        _launch_event("wave-part-2"),
+        _next_action_event("m1"),
+    ]
+    passed, rationale = _run_dispatcher_turn_discipline(events)
+
+    assert not passed
+    assert "split" in rationale
+
+
+def test_dispatcher_turn_discipline_ignores_id_less_events_per_block():
+    """When message.id is absent, one launch per event with a next-action
+    between waves is the compliant shape (case-mode dataset)."""
+    def id_less_launch():
+        return {
+            "type": "assistant",
+            "message": {"content": [
+                {"type": "tool_use", "name": "Task",
+                 "input": {"prompt": "read skills/epic-decompose/prompts/decompose-agent.md",
+                           "subagent_type": "general"}},
+            ]},
+        }
+    events = [_init_event(), _next_action_event("m0"), id_less_launch(),
+              _next_action_event("m1"), id_less_launch()]
+    passed, _ = _run_dispatcher_turn_discipline(events)
+
+    assert passed
+
+
 def test_dispatcher_turn_discipline_fails_resumed_pipeline_run_phase():
     passed, _ = _run_dispatcher_turn_discipline(
         [

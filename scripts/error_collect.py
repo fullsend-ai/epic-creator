@@ -18,25 +18,32 @@ def main():
         all_ids = [line.strip() for line in f if line.strip()]
 
     error_ids = []
+    stale_reviews = []
     for strat_id in all_ids:
         decomp = f"artifacts/epic-tasks/{strat_id}-decomposition.md"
         review = f"artifacts/epic-reviews/{strat_id}-decomp-review.md"
 
-        if not os.path.exists(decomp):
-            error_ids.append(strat_id)
-            continue
-
         if os.path.exists(review):
-            data, _ = read_frontmatter(review)
-            if data and data.get("error"):
+            try:
+                data, _ = read_frontmatter(review)
+            except Exception:
+                # An unreadable review cannot be produced by a healthy
+                # revise flow; treat it as retryable and drop it so the
+                # retry can re-review the id fresh.
+                data = None
+            if data is None or data.get("error"):
                 error_ids.append(strat_id)
                 # An error-flagged review is terminal for the poller
                 # (check_id returns "error", never "pending"), so a retry
                 # would never re-launch the review wave for this id.
-                # Delete it, the same invalidation RE_REVIEW_CHECK performs
-                # before its re-review waves — the error is preserved in
-                # the retry list and the run's logs.
-                os.remove(review)
+                # Mark it stale here and remove it once the retry list is
+                # durably written (the error is preserved there and in
+                # the run's logs).
+                stale_reviews.append(review)
+                continue
+
+        if not os.path.exists(decomp):
+            error_ids.append(strat_id)
 
     if error_ids:
         os.makedirs("tmp", exist_ok=True)
@@ -48,6 +55,14 @@ def main():
         with open("tmp/pipeline-batch-1-ids.txt", "w") as f:
             for eid in error_ids:
                 f.write(f"{eid}\n")
+
+        # The retry list is durable on disk before any artifact is
+        # removed: a crash here can be re-run idempotently.
+        for review in stale_reviews:
+            try:
+                os.remove(review)
+            except OSError:
+                pass
 
         # Read current state and update
         import yaml

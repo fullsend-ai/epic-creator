@@ -64,11 +64,12 @@ SETTABLE_KEYS = {"total_batches"}
 # never observes whether an emitted agent actually started (a compacted
 # or resumed turn can re-offer a wave without a launch), so a resume can
 # consume an attempt without a run; the error-row flow below bounds that
-# cost. Capped ids are recorded in state["launch_capped"] and removed
-# from the phase's id file, so no later phase polls or launches them —
-# advancing past an incomplete artifact is never allowed — and the run
-# continues to BATCH_DONE, where the existing ERROR_COLLECT retry and
-# the report's error rows own recovery (#85).
+# cost. Capped ids are removed from the phase's id file and recorded as
+# the review file's error row (the same shape the review agent writes
+# for "decomposition summary missing"), so no later phase polls or
+# launches them — advancing past an incomplete artifact is never
+# allowed — and the run continues to BATCH_DONE, where the existing
+# ERROR_COLLECT retry and the report's error rows own recovery (#85).
 MAX_LAUNCH_ATTEMPTS = 3
 
 MAX_NEXT_ACTION_ITERATIONS = 50
@@ -897,58 +898,65 @@ def cmd_next_action(args):
             # Bounded relaunch (#85): a blocking agent that returns without
             # completing keeps its strategy pending forever; relaunching it
             # past MAX_LAUNCH_ATTEMPTS would burn the job's wall clock on a
-            # deterministic failure. Capped ids become per-id error rows:
-            # they are recorded in state["launch_capped"] and removed from
-            # the phase's id file so no later phase polls or launches them
-            # (never let later phases consume the incomplete artifact), and
-            # the run continues — BATCH_DONE's error scan routes them into
-            # the existing ERROR_COLLECT retry, and the run report carries
-            # them as status "error" rows. Halting the whole run here would
-            # strand every completed strategy's report for one bad id.
+            # deterministic failure. The cap is recorded the way the pipeline
+            # records every other per-strategy failure: as the review file's
+            # error row — the same shape the review agent itself writes for
+            # "decomposition summary missing" (review-agent.md Step 1.3).
+            # Every consumer already reads this — the poller's error state,
+            # BATCH_DONE's error scan, error_collect's retry routing and
+            # build_row's error row — so no other signature changes.
+            # Stubs are written BEFORE the id file is rewritten and the
+            # state saved, and a pre-existing entry at the review path is
+            # removed first (any agent's output there made it cap-worthy
+            # already), so an interrupted write cannot leave the id out of
+            # the phase with no stub and no record. A per-id failure only
+            # skips that id's stub — the run continues.
             attempts = state.get("launch_attempts") or {}
             capped = [i for i in remaining
                       if attempts.get(i, 0) >= MAX_LAUNCH_ATTEMPTS]
             if capped:
                 capped_set = set(capped)
-                recorded = state.get("launch_capped") or []
-                state["launch_capped"] = list(
-                    dict.fromkeys(recorded + capped))
-                _write_ids(ids_file,
-                           [i for i in all_ids if i not in capped_set])
-                # Record the cap the way the pipeline records every other
-                # per-strategy failure: as the review file's error row —
-                # the same shape the review agent itself writes for
-                # "decomposition summary missing" (review-agent.md Step
-                # 1.3). Every consumer already reads this — the poller's
-                # error state, BATCH_DONE's error scan, error_collect's
-                # retry routing and build_row's error row — so no other
-                # signature changes anywhere (#85).
                 from artifact_utils import write_frontmatter
                 for strat_id in capped:
                     review_path = (f"artifacts/epic-reviews/"
                                    f"{strat_id}-decomp-review.md")
-                    if os.path.islink(review_path):
-                        # The checkout is agent-writable: never write
-                        # through a planted symlink. The cap stays
-                        # recorded in state and the run continues.
-                        print(f"next-action: refusing to write the cap"
-                              f" review through symlink {review_path}",
-                              file=sys.stderr)
-                        continue
-                    write_frontmatter(review_path, {
-                        "strat_id": strat_id,
-                        "score": 0,
-                        "pass": False,
-                        "recommendation": "revise",
-                        "error": (f"launch cap: {phase},"
-                                  f" {MAX_LAUNCH_ATTEMPTS} attempts"
-                                  " without completing"),
-                    }, "decomp-review")
-                print(f"next-action: {', '.join(capped)} failed"
+                    try:
+                        if os.path.islink(review_path) or os.path.isfile(
+                                review_path):
+                            os.unlink(review_path)
+                        elif os.path.isdir(review_path):
+                            import shutil
+                            shutil.rmtree(review_path)
+                        write_frontmatter(review_path, {
+                            "strat_id": strat_id,
+                            "score": 0,
+                            "pass": False,
+                            "recommendation": "revise",
+                            "error": (f"launch cap: {phase},"
+                                      f" {MAX_LAUNCH_ATTEMPTS} attempts"
+                                      " without completing"),
+                        }, "decomp-review")
+                    except OSError as exc:
+                        # A stub-write failure is a systemic failure
+                        # (permissions, filesystem, path state), not a
+                        # strategy failure: half-recording the cap and
+                        # relaunching would loop forever. Stop the run
+                        # loudly instead; the state is re-derivable on
+                        # rerun.
+                        print(f"next-action: could not record the cap"
+                              f" review for {strat_id}: {exc}. Stop the"
+                              " run; fix the underlying problem and"
+                              " rerun.", file=sys.stderr)
+                        sys.exit(1)
+                _write_ids(ids_file,
+                           [i for i in all_ids
+                            if i not in capped_set])
+                print(f"next-action: {', '.join(sorted(capped_set))} failed"
                       f" {MAX_LAUNCH_ATTEMPTS} launches in phase {phase}"
                       " and remains pending: recorded as error rows and"
-                      " removed from the phase. Do not advance past them,"
-                      " do not do their work yourself.", file=sys.stderr)
+                      " removed from the phase. They will not be attempted"
+                      " again this run; the run continues around them.",
+                      file=sys.stderr)
                 remaining = [i for i in remaining
                              if i not in capped_set]
 
