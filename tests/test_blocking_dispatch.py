@@ -283,7 +283,7 @@ def test_relaunch_attempts_are_bounded(workdir, monkeypatch):
     assert data["score"] == 0 and data["pass"] is False
     # The run reached BATCH_DONE's error scan and was routed to the
     # ERROR_COLLECT retry rather than exiting.
-    assert state["phase"] == "ERROR_COLLECT"
+    assert _load_state()["phase"] == "ERROR_COLLECT"
 
 
 def test_re_review_check_deletes_old_review_before_dispatch(workdir):
