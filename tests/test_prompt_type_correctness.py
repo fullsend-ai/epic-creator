@@ -39,3 +39,13 @@ def test_revise_type_correctness_handles_remove_together_remedy():
     assert bullet, "revise-agent.md Type Correctness has no handler for an unaffected epic"
     for term in ("dependencies", "gated_by", "gate_failure_impact", "Dependency DAG"):
         assert term in bullet, f"handler does not mention {term!r}"
+
+
+def test_revise_handler_preserves_gate_on_a_different_investigation():
+    section = _section((PROMPTS / "revise-agent.md").read_text(), "Type Correctness issues")
+    bullet = next(line for line in section.splitlines()
+                  if line.startswith("- **Unaffected epic lists an Investigation**"))
+    # Clearing is conditional on gated_by naming the removed Investigation ...
+    assert "only when `gated_by` names that removed Investigation" in bullet
+    # ... and a valid gate on another Investigation is kept.
+    assert "preserve `gated_by` and `gate_failure_impact`" in bullet
