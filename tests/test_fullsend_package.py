@@ -610,6 +610,13 @@ def test_blocking_protocol_prose_pins():
         "review-agent.md", "revise-agent.md"]
     for prompt in prompts_dir.glob("*.md"):
         assert done_line in prompt.read_text(encoding="utf-8"), prompt
+    # #104 (case-009): the dispatcher must never rationalize a below-
+    # threshold strategy into inline work. The unconditional rule is
+    # pinned so it cannot quietly regress.
+    skill = (ROOT / "skills" / "epic-decompose" / "SKILL.md").read_text(
+        encoding="utf-8")
+    assert "a one-agent wave is still a wave" in skill
+    assert "only agents author artifacts" in skill
 
 
 def _compact_hook_commands(path):

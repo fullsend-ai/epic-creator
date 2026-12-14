@@ -55,10 +55,10 @@ python3 scripts/repository_resolution.py check-epics <ID> # validate epic reposi
 ```
 
 `scripts/bootstrap.sh` is the single bootstrap entry point every launcher
-calls. `scripts/fetch-architecture-context.sh` now runs under
+calls. `scripts/fetch-architecture-context.sh` runs under
 `set -euo pipefail`: a failed clone, sparse-checkout, pull or symlink exits
-non-zero instead of the previous exit 0, so a launcher that called it
-directly sees failures it used to miss.
+non-zero, so a caller that does not want its run stopped by an unusable
+architecture context must check the exit status.
 
 ### Frontmatter
 

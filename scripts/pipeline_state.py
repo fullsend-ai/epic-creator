@@ -35,7 +35,6 @@ from repository_paths import MANIFEST_PATH, marker_path, request_path, result_pa
 STATE_FILE = "tmp/pipeline-state.yaml"
 WAVE_IDS_FILE = "tmp/pipeline-wave-ids.txt"
 DISPATCH_MARKER = "tmp/.dispatch-marker"
-PHASE_ENTRY_FILE = "tmp/pipeline-phase-entry.txt"
 
 # Claude Code's own concurrent-subagent ceiling. Waves larger than this are
 # rejected by the runtime ("Concurrent subagent limit reached. Do not
@@ -61,11 +60,15 @@ SETTABLE_KEYS = {"total_batches"}
 # Dispatch attempts per strategy id within one phase entry (#85): a
 # blocking agent that returns without completing keeps its phase pending,
 # and relaunching it forever would burn the job until its wall clock runs
-# out. Capped ids are withheld from further waves — never dropped:
-# advancing past a revise-phase artifact that is merely stale would
-# resurrect the #85 failure. Once only capped ids remain, next-action
-# exits non-zero: ERROR_COLLECT is never reached, and the next idempotent
-# scheduled run owns recovery.
+# out. Attempts are counted when a wave is EMITTED — the state machine
+# never observes whether an emitted agent actually started (a compacted
+# or resumed turn can re-offer a wave without a launch), so a resume can
+# consume an attempt without a run; the error-row flow below bounds that
+# cost. Capped ids are recorded in state["launch_capped"] and removed
+# from the phase's id file, so no later phase polls or launches them —
+# advancing past an incomplete artifact is never allowed — and the run
+# continues to BATCH_DONE, where the existing ERROR_COLLECT retry and
+# the report's error rows own recovery (#85).
 MAX_LAUNCH_ATTEMPTS = 3
 
 MAX_NEXT_ACTION_ITERATIONS = 50
@@ -241,19 +244,36 @@ def _stamp_phase_entry(state):
     next-action in the same phase never rewrites it."""
     phase = state["phase"]
     if state.get("phase_entry_for") == phase:
-        return state.get("phase_entry_ns") or state.get("phase_entry_ts")
-    now_ns = time.time_ns()
-    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    state["phase_entry_for"] = phase
-    state["phase_entry_ts"] = ts
+        return state.get("phase_entry_ns")
     # Nanosecond resolution: a whole-second floor would admit a same-second
-    # file written just before the stamp.
-    state["phase_entry_ns"] = now_ns
+    # file written just before the stamp. There is no string fallback —
+    # nothing produces one, and a cycle phase without this anchor fails
+    # closed (see _freshness_anchor).
+    state["phase_entry_for"] = phase
+    state["phase_entry_ns"] = time.time_ns()
     state["launch_attempts"] = {}
-    os.makedirs(os.path.dirname(PHASE_ENTRY_FILE) or "tmp", exist_ok=True)
-    with open(PHASE_ENTRY_FILE, "w") as f:
-        f.write(ts)
-    return now_ns
+    return state["phase_entry_ns"]
+
+
+def _freshness_anchor(state, phase):
+    """The phase-entry freshness floor for ``phase``, failing closed (#85).
+
+    Cycle phases MUST have a nanosecond anchor: a missing one means the
+    state predates the blocking-dispatch protocol or is corrupt, and
+    silently passing ``None`` would disable the floor — the one fail-open
+    hole in an otherwise fail-closed gate. The caller cannot continue.
+    """
+    if phase not in CYCLE_PHASES:
+        return None
+    ns = state.get("phase_entry_ns")
+    if not isinstance(ns, int) or ns <= 0:
+        print(f"next-action: cycle phase {phase} has no phase_entry_ns"
+              " in tmp/pipeline-state.yaml — the state predates the"
+              " blocking-dispatch protocol or is corrupt. Delete"
+              " tmp/pipeline-state.yaml and restart the run.",
+              file=sys.stderr)
+        sys.exit(1)
+    return ns
 
 
 def _set_phase(state, next_phase):
@@ -865,10 +885,9 @@ def cmd_next_action(args):
             # Freshness floor applies only to phases that revisit work an
             # earlier cycle produced: single-visit phases (FETCH included)
             # accept preloaded inputs that predate phase entry — the eval
-            # harness provisions strategy files before init (#85).
-            since = (state.get("phase_entry_ns") or
-                     state.get("phase_entry_ts")) \
-                if phase in CYCLE_PHASES else None
+            # harness provisions strategy files before init (#85). A cycle
+            # phase without an anchor fails closed (_freshness_anchor).
+            since = _freshness_anchor(state, phase)
             for strat_id in all_ids:
                 for pphase in phases_to_check:
                     if check_id(pphase, strat_id, since=since) == "pending":
@@ -878,22 +897,60 @@ def cmd_next_action(args):
             # Bounded relaunch (#85): a blocking agent that returns without
             # completing keeps its strategy pending forever; relaunching it
             # past MAX_LAUNCH_ATTEMPTS would burn the job's wall clock on a
-            # deterministic failure. Cap it, fail the run loudly, and leave
-            # recovery to the scheduled idempotent rerun — never let later
-            # phases consume the incomplete artifact.
+            # deterministic failure. Capped ids become per-id error rows:
+            # they are recorded in state["launch_capped"] and removed from
+            # the phase's id file so no later phase polls or launches them
+            # (never let later phases consume the incomplete artifact), and
+            # the run continues — BATCH_DONE's error scan routes them into
+            # the existing ERROR_COLLECT retry, and the run report carries
+            # them as status "error" rows. Halting the whole run here would
+            # strand every completed strategy's report for one bad id.
             attempts = state.get("launch_attempts") or {}
             capped = [i for i in remaining
                       if attempts.get(i, 0) >= MAX_LAUNCH_ATTEMPTS]
             if capped:
-                if len(capped) == len(remaining):
-                    print(f"next-action: strategies failed"
-                          f" {MAX_LAUNCH_ATTEMPTS} launches in phase"
-                          f" {phase} and remain pending:"
-                          f" {', '.join(capped)}. Stop the run and report"
-                          " it; do not advance, do not do their work"
-                          " yourself.", file=sys.stderr)
-                    sys.exit(1)
-                remaining = [i for i in remaining if i not in set(capped)]
+                capped_set = set(capped)
+                recorded = state.get("launch_capped") or []
+                state["launch_capped"] = list(
+                    dict.fromkeys(recorded + capped))
+                _write_ids(ids_file,
+                           [i for i in all_ids if i not in capped_set])
+                # Record the cap the way the pipeline records every other
+                # per-strategy failure: as the review file's error row —
+                # the same shape the review agent itself writes for
+                # "decomposition summary missing" (review-agent.md Step
+                # 1.3). Every consumer already reads this — the poller's
+                # error state, BATCH_DONE's error scan, error_collect's
+                # retry routing and build_row's error row — so no other
+                # signature changes anywhere (#85).
+                from artifact_utils import write_frontmatter
+                for strat_id in capped:
+                    review_path = (f"artifacts/epic-reviews/"
+                                   f"{strat_id}-decomp-review.md")
+                    if os.path.islink(review_path):
+                        # The checkout is agent-writable: never write
+                        # through a planted symlink. The cap stays
+                        # recorded in state and the run continues.
+                        print(f"next-action: refusing to write the cap"
+                              f" review through symlink {review_path}",
+                              file=sys.stderr)
+                        continue
+                    write_frontmatter(review_path, {
+                        "strat_id": strat_id,
+                        "score": 0,
+                        "pass": False,
+                        "recommendation": "revise",
+                        "error": (f"launch cap: {phase},"
+                                  f" {MAX_LAUNCH_ATTEMPTS} attempts"
+                                  " without completing"),
+                    }, "decomp-review")
+                print(f"next-action: {', '.join(capped)} failed"
+                      f" {MAX_LAUNCH_ATTEMPTS} launches in phase {phase}"
+                      " and remains pending: recorded as error rows and"
+                      " removed from the phase. Do not advance past them,"
+                      " do not do their work yourself.", file=sys.stderr)
+                remaining = [i for i in remaining
+                             if i not in capped_set]
 
             if not remaining:
                 if config.get("post_verify"):
@@ -1011,9 +1068,7 @@ def cmd_advance(args):
                   f" not current phase {phase}", file=sys.stderr)
             sys.exit(1)
     if phase_type == "agent" and not dry_run:
-        since = ((state.get("phase_entry_ns") or
-                  state.get("phase_entry_ts"))
-                 if phase in CYCLE_PHASES else None)
+        since = _freshness_anchor(state, phase)
         if not _check_agent_phase_complete(config, since=since):
             print(f"advance: agent phase {phase} has pending agents."
                   f" Run: python3 scripts/pipeline_state.py"

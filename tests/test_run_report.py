@@ -877,10 +877,31 @@ def test_epic_name_pattern_parity(tmp_path, monkeypatch):
         (f"RHAISTRAT-90021-E001.md", False),         # key extension cousin
         ("RHAISTRAT-9002E001.md", False),            # missing separator
         (f"{sid}-E001.md\n", False),                  # trailing-newline name
+        (f"{sid}-BRANCH-A-E001.md", None),          # symlinked entry (below)
+        (f"{sid}-E777.md", None),                    # directory (below)
     ]
+    special = {f"{sid}-BRANCH-A-E001.md", f"{sid}-E777.md"}
     for name, should_count in corpus:
         epic_dir = tmp_path / "artifacts" / "epic-tasks"
         epic_dir.mkdir(parents=True, exist_ok=True)
+        if name in special:
+            # Non-regular entries are not epic files on either side of the
+            # boundary: a symlinked epic and a directory named like one
+            # count nowhere (#85 parity).
+            if name.endswith("E777.md"):
+                (epic_dir / name).mkdir()
+            else:
+                target = epic_dir / "target.md"
+                target.write_text("body\n")
+                (epic_dir / name).symlink_to(target)
+            assert len(compute_dag_metrics.find_epics(sid)) == 0, name
+            assert publisher._count_epic_files(str(tmp_path), sid) == 0, name
+            if name.endswith("E777.md"):
+                (epic_dir / name).rmdir()
+            else:
+                (epic_dir / name).unlink()
+                target.unlink()
+            continue
         (epic_dir / name).write_text("body\n")
         assert len(compute_dag_metrics.find_epics(sid)) == (
             1 if should_count else 0), name

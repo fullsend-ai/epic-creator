@@ -256,8 +256,10 @@ def test_freshness_floor_scoped_to_cycle_phases(workdir, monkeypatch):
 
 
 def test_relaunch_attempts_are_bounded(workdir, monkeypatch):
-    """A strategy whose agent never completes stops the run loudly after
-    MAX_LAUNCH_ATTEMPTS launches instead of burning the job's wall clock."""
+    """A strategy whose agent never completes is recorded as an error row
+    after MAX_LAUNCH_ATTEMPTS launches; the run continues to the retry
+    machinery instead of dying and stranding every completed strategy
+    (#85)."""
     from pipeline_state import _load_state
     import check_decompose_progress as cdp
     monkeypatch.setattr(cdp, "check_id", lambda *a, **k: "pending")
@@ -265,6 +267,142 @@ def test_relaunch_attempts_are_bounded(workdir, monkeypatch):
     for _ in range(MAX_LAUNCH_ATTEMPTS):
         pipeline_state.cmd_next_action([])
     assert _load_state()["launch_attempts"][SID] == MAX_LAUNCH_ATTEMPTS
+    pipeline_state.cmd_next_action([])
+    state = _load_state()
+    assert state["launch_capped"] == [SID]
+    # Removed from the phase's id file: no later phase polls or launches it.
+    assert SID not in open("tmp/pipeline-revise-ids.txt").read().split()
+    # The cap is recorded as the review file's error row — the same shape
+    # the review agent writes for "decomposition summary missing" — so the
+    # poller, BATCH_DONE's error scan, error_collect's retry routing and
+    # build_row all read it without any signature changes (#85).
+    from artifact_utils import read_frontmatter
+    data, _ = read_frontmatter(
+        f"artifacts/epic-reviews/{SID}-decomp-review.md")
+    assert data["error"] == (
+        f"launch cap: RE_REVIEW, {MAX_LAUNCH_ATTEMPTS} attempts"
+        " without completing")
+    assert data["score"] == 0 and data["pass"] is False
+    # The run reached BATCH_DONE's error scan and was routed to the
+    # ERROR_COLLECT retry rather than exiting.
+    assert state["phase"] == "ERROR_COLLECT"
+
+
+def test_re_review_check_deletes_old_review_before_dispatch(workdir):
+    """#85 council pin: a re-review wave must never be satisfied by a
+    previous cycle's review. RE_REVIEW_CHECK deletes the old review file
+    before the wave is offered, so reused completion fields (score/pass)
+    cannot complete the phase and a body edit cannot refresh a stale
+    verdict into a fresh one."""
+    state = {"phase": "RE_REVIEW_CHECK", "batch": 1, "total_batches": 1,
+             "batch_size": 25, "retry_cycle": 0,
+             "no_edit_re_reviewed": []}
+    _stamp_phase_entry(state)
+    pipeline_state._save_state(state)
+    with open("tmp/pipeline-revise-ids.txt", "w") as f:
+        f.write(f"{SID}\n")
+    with open("artifacts/epic-tasks/"
+              f"{SID}-decomposition.md", "w") as f:
+        f.write("---\n" + yaml.dump({"parent_strat": SID,
+                                      "revised": True}) + "---\nbody\n")
+    review = f"artifacts/epic-reviews/{SID}-decomp-review.md"
+    with open(review, "w") as f:
+        f.write("---\n" + yaml.dump({"strat_id": SID, "score": 3,
+                                      "pass": True}) + "---\nbody\n")
+
+    pipeline_state.cmd_advance([])
+    assert pipeline_state._load_state()["phase"] == "RE_REVIEW"
+    assert not os.path.exists(review), \
+        "RE_REVIEW_CHECK must delete the old review before dispatch"
+
+
+def test_revise_transition_resets_revised_flag(workdir):
+    """#85 council pin: the revise wave is invalidated pre-dispatch by
+    removing ``revised`` from the decomposition frontmatter, so a previous
+    cycle's flag cannot complete the revise poll."""
+    state = {"phase": "REVIEW_DECOMP", "batch": 1, "total_batches": 1,
+             "batch_size": 25, "retry_cycle": 0}
+    _stamp_phase_entry(state)
+    pipeline_state._save_state(state)
+    with open("tmp/pipeline-active-ids.txt", "w") as f:
+        f.write(f"{SID}\n")
+    with open("artifacts/epic-tasks/"
+              f"{SID}-decomposition.md", "w") as f:
+        f.write("---\n" + yaml.dump({"parent_strat": SID,
+                                      "revised": False}) + "---\nbody\n")
+    with open(f"artifacts/epic-reviews/{SID}-decomp-review.md", "w") as f:
+        f.write("---\n" + yaml.dump({"strat_id": SID, "score": 3,
+                                      **{"pass": False}}) + "---\nbody\n")
+
+    pipeline_state.cmd_advance([])
+    assert pipeline_state._load_state()["phase"] == "REVISE_DECOMP"
+    from artifact_utils import read_frontmatter
+    data, _ = read_frontmatter(
+        f"artifacts/epic-tasks/{SID}-decomposition.md")
+    assert "revised" not in (data or {}), \
+        "the revise wave must start with the completion flag cleared"
+
+
+def test_error_collect_routes_capped_ids_and_clears_stub(workdir,
+                                                           monkeypatch):
+    """The cap's error review routes the id into the ERROR_COLLECT retry
+    and is deleted with it, so the retry's review wave can run fresh
+    (check_id treats an error review as terminal, never pending) (#85)."""
+    import check_decompose_progress as cdp
+    monkeypatch.setattr(cdp, "check_id", lambda *a, **k: "pending")
+    _agent_phase_harness(workdir, "RE_REVIEW")
+    with open(f"artifacts/epic-tasks/{SID}-decomposition.md", "w") as f:
+        f.write("---\n" + yaml.dump({"parent_strat": SID,
+                                      "epic_count": 1}) + "---\nbody\n")
+    for _ in range(MAX_LAUNCH_ATTEMPTS + 1):
+        pipeline_state.cmd_next_action([])
+    review = f"artifacts/epic-reviews/{SID}-decomp-review.md"
+    assert os.path.exists(review)
+
+    import error_collect
+    error_collect.main()
+    with open("tmp/pipeline-retry-ids.txt") as f:
+        assert f.read().split() == [SID]
+    assert not os.path.exists(review), \
+        "the stale error review must be deleted with the retry"
+
+
+def test_capped_error_review_is_replaced_by_real_verdict(workdir,
+                                                         monkeypatch):
+    """A completed retry review replaces the cap's error row: the stub is
+    a record, not a verdict (#85)."""
+    import check_decompose_progress as cdp
+    monkeypatch.setattr(cdp, "check_id", lambda *a, **k: "pending")
+    _agent_phase_harness(workdir, "RE_REVIEW")
+    with open(f"artifacts/epic-tasks/{SID}-decomposition.md", "w") as f:
+        f.write("---\n" + yaml.dump({"parent_strat": SID,
+                                      "epic_count": 1}) + "---\nbody\n")
+    for _ in range(MAX_LAUNCH_ATTEMPTS + 1):
+        pipeline_state.cmd_next_action([])
+
+    import generate_run_report as grr
+    row = grr.build_row(SID)
+    assert row["status"] == "error"
+    assert "launch cap" in row["error"]
+
+    from artifact_utils import write_frontmatter
+    write_frontmatter(f"artifacts/epic-reviews/{SID}-decomp-review.md", {
+        "strat_id": SID, "score": 13, **{"pass": True},
+        "recommendation": "accept"}, "decomp-review")
+    row = grr.build_row(SID)
+    assert row["status"] == "passed"
+    assert row["score"] == 13
+
+
+def test_cycle_phase_missing_anchor_fails_closed(workdir):
+    """A cycle phase whose state lacks the nanosecond freshness anchor is
+    corrupt or predates the protocol: next-action must fail closed with a
+    restart instruction, never silently disable the floor (#85)."""
+    _agent_phase_harness(workdir, "RE_REVIEW")
+    state = pipeline_state._load_state()
+    for key in ("phase_entry_ns", "phase_entry_for"):
+        state.pop(key, None)
+    pipeline_state._save_state(state)
     with pytest.raises(SystemExit) as e:
         pipeline_state.cmd_next_action([])
     assert e.value.code == 1
@@ -303,9 +441,9 @@ def test_set_allowlist(workdir):
 
 
 def test_partial_cap_launches_only_uncapped_ids(workdir, monkeypatch):
-    """Capped ids are withheld from waves, not dropped: others still
-    launch, and the run fails loudly only when nothing else remains
-    (#85)."""
+    """Capped ids are withheld from waves and recorded as error rows:
+    others still launch, and the run never advances past the capped id's
+    incomplete artifact (#85)."""
     import io
     import contextlib
     import check_decompose_progress as cdp
@@ -331,6 +469,26 @@ def test_partial_cap_launches_only_uncapped_ids(workdir, monkeypatch):
     state = pipeline_state._load_state()
     assert state["launch_attempts"][SID] == pipeline_state.MAX_LAUNCH_ATTEMPTS
     assert state["launch_attempts"][other] == 1
+    # The capped id is recorded and removed from the phase's id file, so
+    # no later wave or phase can poll or launch it (#85).
+    assert state["launch_capped"] == [SID]
+    with open("tmp/pipeline-revise-ids.txt") as f:
+        remaining_ids = f.read().split()
+    assert SID not in remaining_ids
+    assert other in remaining_ids
+    from artifact_utils import read_frontmatter
+    data, _ = read_frontmatter(
+        f"artifacts/epic-reviews/{SID}-decomp-review.md")
+    assert "launch cap" in data["error"]
+    # Only capped ids get the error review.
+    assert not os.path.exists(
+        f"artifacts/epic-reviews/{other}-decomp-review.md")
+
+
+def _ns(at):
+    """Nanosecond anchor for a UTC timestamp string, matching _touch."""
+    return int(time.mktime(datetime.strptime(
+        at, "%Y-%m-%dT%H:%M:%SZ").timetuple()) * 1e9)
 
 
 def test_freshness_floor_marks_old_artifact_pending(workdir):
@@ -338,12 +496,12 @@ def test_freshness_floor_marks_old_artifact_pending(workdir):
     path = workdir / "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md"
     _touch(path, "2026-12-10T00:00:00Z")
     assert check_id(
-        "review_decomp", "RHAISTRAT-1", since="2026-12-09T00:00:00Z"
+        "review_decomp", "RHAISTRAT-1", since=_ns("2026-12-09T00:00:00Z")
     ) == "completed"
     # A file older than this cycle's phase entry counts as pending, even
     # though its content alone would satisfy the check.
     assert check_id(
-        "review_decomp", "RHAISTRAT-1", since="2026-12-11T00:00:00Z"
+        "review_decomp", "RHAISTRAT-1", since=_ns("2026-12-11T00:00:00Z")
     ) == "pending"
 
 
@@ -365,13 +523,15 @@ def test_freshness_floor_ns_resolution(workdir):
 
 
 def test_freshness_floor_rejects_unparseable_anchor(workdir):
-    """A malformed anchor fails closed: freshness cannot be shown."""
+    """A non-integer anchor fails closed: freshness cannot be shown."""
     from check_decompose_progress import check_id
     path = workdir / "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md"
     _touch(path, "2026-12-10T00:00:00Z")
     assert check_id(
         "review_decomp", "RHAISTRAT-1", since="not-a-timestamp"
     ) == "pending"
+    assert check_id(
+        "review_decomp", "RHAISTRAT-1", since=None) == "completed"
 
 
 def test_freshness_floor_stat_failure_is_pending(workdir, monkeypatch):
@@ -379,10 +539,10 @@ def test_freshness_floor_stat_failure_is_pending(workdir, monkeypatch):
     path = workdir / "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md"
     _touch(path, "2026-12-10T00:00:00Z")
 
-    def boom(_path):
+    def boom(_path, **_kw):
         raise OSError("stat failed")
 
-    monkeypatch.setattr(os.path, "getmtime", boom)
+    monkeypatch.setattr(os, "stat", boom)
     assert check_id(
-        "review_decomp", "RHAISTRAT-1", since="2026-12-09T00:00:00Z"
+        "review_decomp", "RHAISTRAT-1", since=_ns("2026-12-09T00:00:00Z")
     ) == "pending"

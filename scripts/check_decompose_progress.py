@@ -9,7 +9,6 @@ import argparse
 import os
 import sys
 import time
-from datetime import datetime, timezone
 
 import yaml
 
@@ -43,30 +42,22 @@ def _decompose_complete(strat_id, data):
 def check_id(phase, strat_id, since=None):
     """Check one ID. Returns 'completed', 'pending', or 'error'.
 
-    ``since`` is the phase-entry freshness anchor (#85): when set, an
-    artifact last modified before it belongs to a previous cycle and
-    counts as pending, so revise/re-review cycles can never advance on
-    files the current cycle's agents did not write (rfe-creator's
-    AISDSC-33 lesson, ported for the blocking-dispatch protocol).
+    ``since`` is the phase-entry freshness anchor (#85): a nanosecond
+    int (state["phase_entry_ns"]). When set, an artifact last modified
+    before it belongs to a previous cycle and counts as pending, so
+    revise/re-review cycles can never advance on files the current
+    cycle's agents did not write (rfe-creator's AISDLC-33 lesson,
+    ported for the blocking-dispatch protocol). Only next-action passes
+    it; the CLI never does.
     """
     result = _check_id(phase, strat_id)
     if result != "pending" and since is not None:
         path = PHASE_CHECKS[phase](strat_id)
         try:
-            if isinstance(since, int) or (
-                    isinstance(since, str) and since.isdigit()):
-                # Nanosecond floor (state["phase_entry_ns"]): a whole-second
-                # anchor would admit a same-second artifact written just
-                # before the stamp.
-                floor_ns = int(since)
-                stale = os.stat(path).st_mtime_ns < floor_ns
-            else:
-                mtime = datetime.fromtimestamp(
-                    os.path.getmtime(path), tz=timezone.utc)
-                floor = datetime.strptime(
-                    since, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-                stale = mtime < floor
-        except (OSError, ValueError):
+            # Nanosecond floor: a whole-second anchor would admit a
+            # same-second artifact written just before the stamp.
+            stale = os.stat(path).st_mtime_ns < int(since)
+        except (OSError, ValueError, TypeError):
             # Fail closed: a malformed anchor or an unreadable mtime means
             # freshness cannot be shown, so the artifact is not accepted.
             return "pending"
@@ -210,9 +201,6 @@ def main():
     parser.add_argument("--wait", action="store_true",
                         help="Block until all agents complete, sleeping "
                              "internally between checks. Exit 0 when done.")
-    parser.add_argument("--since", metavar="TS", default=None,
-                        help="Freshness anchor (UTC, YYYY-MM-DDTHH:MM:SSZ):"
-                        " artifacts last modified before it count as pending")
     parser.add_argument("--max-wait", type=int, default=90,
                         help="Max seconds to wait in --wait mode before timing out (exit 3). "
                              "Default 90 (fits within 2-min bash timeout).")
@@ -241,7 +229,7 @@ def main():
             max_poll = 0
             for phase in phases:
                 completed, errors, pending, total, next_poll = \
-                    _check_phase(phase, ids, fast, since=args.since)
+                    _check_phase(phase, ids, fast)
                 print(_format_status(
                     phase, completed, errors, pending, total, next_poll),
                     flush=True)
@@ -259,8 +247,7 @@ def main():
                 pending_ids = set()
                 for phase in phases:
                     for strat_id in ids:
-                        if check_id(phase, strat_id,
-                                    since=args.since) == "pending":
+                        if check_id(phase, strat_id) == "pending":
                             pending_ids.add(strat_id)
                 id_list = sorted(pending_ids)
                 if len(id_list) > 5:
@@ -276,7 +263,7 @@ def main():
             time.sleep(max_poll)
     else:
         completed, errors, pending, total, next_poll = \
-            _check_phase(args.phase, ids, fast, since=args.since)
+            _check_phase(args.phase, ids, fast)
         parts = [f"COMPLETED={completed}/{total}"]
         if pending:
             parts.append(f"PENDING={pending}")

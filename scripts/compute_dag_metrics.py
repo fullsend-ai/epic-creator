@@ -71,7 +71,14 @@ def find_epics(strat_id, epic_dir=EPIC_DIR):
         r"^(" + re.escape(strat_id) + r"-(BRANCH-[A-Z]-)?E\d{3})\.md\Z")
     epics = {}
     if os.path.isdir(epic_dir):
-        for name in sorted(os.listdir(epic_dir)):
+        # Regular files only, matching _count_epic_files exactly
+        # (is_file(follow_symlinks=False)): a symlinked entry or a
+        # directory named like an epic is not an epic file on either
+        # side of the boundary, so the two counts can never disagree.
+        with os.scandir(epic_dir) as entries:
+            names = [e.name for e in entries
+                     if e.is_file(follow_symlinks=False)]
+        for name in sorted(names):
             m = pat.match(name)
             if m:
                 epics[m.group(1)] = bool(m.group(2))

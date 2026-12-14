@@ -30,6 +30,13 @@ def main():
             data, _ = read_frontmatter(review)
             if data and data.get("error"):
                 error_ids.append(strat_id)
+                # An error-flagged review is terminal for the poller
+                # (check_id returns "error", never "pending"), so a retry
+                # would never re-launch the review wave for this id.
+                # Delete it, the same invalidation RE_REVIEW_CHECK performs
+                # before its re-review waves — the error is preserved in
+                # the retry list and the run's logs.
+                os.remove(review)
 
     if error_ids:
         os.makedirs("tmp", exist_ok=True)
