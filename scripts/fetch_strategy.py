@@ -333,7 +333,7 @@ def resolve_source_body(issue_data, workload, server=None, user=None,
 
 
 def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
-                    server=None, user=None, token=None):
+                    server=None, user=None, token=None, workload=None):
     key = issue_data["key"]
     fields = issue_data["fields"]
     title = fields.get("summary", "")
@@ -349,7 +349,10 @@ def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
 
     # Workload binding (ADR 0166): door checks stop the fetch before any
     # artifact is published; None keeps today's legacy flow unchanged.
-    workload = _current_workload()
+    # Allow caller to pass the already-selected workload (stateless CLI path);
+    # fall back to state file for in-pipeline invocations.
+    if workload is None:
+        workload = _current_workload()
     # A file left over from an earlier run must never survive a failed
     # fetch under a bound workload: FETCH completion is file existence,
     # so a stale artifact would be bound past the checks below. Remove
@@ -620,7 +623,10 @@ def cmd_fetch(args):
     # Complete all skip checks before writing any new strategy inputs or IDs.
     for issue in selected:
         key = issue["key"]
-        _write_strategy(issue, server=server, user=user, token=token)
+        if workload is not None:
+            _write_strategy(issue, server=server, user=user, token=token, workload=workload)
+        else:
+            _write_strategy(issue, server=server, user=user, token=token)
         print(f"Fetched {key}: {issue['fields'].get('summary', '')[:60]}",
               file=sys.stderr)
 
@@ -705,7 +711,10 @@ def cmd_fetch_one(args):
                 _refuse(f"{opts.key}: already has linked epics "
                         "(skip_policy: child-epics); pass --reprocess to "
                         "fetch it anyway")
-    path = _write_strategy(issue, server=server, user=user, token=token)
+    if workload is not None:
+        path = _write_strategy(issue, server=server, user=user, token=token, workload=workload)
+    else:
+        path = _write_strategy(issue, server=server, user=user, token=token)
     _clear_fetch_refusal(opts.key)
     print(path)
 

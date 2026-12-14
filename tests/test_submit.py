@@ -1420,7 +1420,9 @@ class TestIntentJournal:
              patch("submit.markdown_to_adf", return_value={}):
             with patch("submit.api_call_with_retry", return_value={
                     "issues": [{"key": "RHAI-42",
-                                "fields": {"summary": "found"}}],
+                                "fields": {"summary": plan[0]["title"],
+                                           "parent": {"key": "RHAISTRAT-9999"},
+                                           "project": {"key": S.TARGET_PROJECT}}}],
                     "isLast": True}):
                 id_map, errors = _create_epics("s", "u", "t", plan,
                                                "RHAISTRAT-9999")

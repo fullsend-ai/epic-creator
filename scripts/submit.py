@@ -442,12 +442,14 @@ def _reconcile_ambiguous_intent(server, user, token, strat_id, epic_id,
     create non-blind)."""
     import urllib.parse
     from jira_utils import search_issues_page
+    # JQL text fields don't support '=' — search by parent/project (supported),
+    # then filter exact summary in Python. Escape project for JQL.
+    jql_project = intent["project"].replace("\\", "\\\\").replace('"', '\\"')
     jql = urllib.parse.quote(
-        f'parent = {strat_id} AND project = {intent["project"]} '
-        f'AND summary = "{intent["title"]}"')
+        f'parent = {strat_id} AND project = {jql_project}')
     try:
         result = api_call_with_retry(
-            server, f"/search/jql?jql={jql}&fields=summary&maxResults=5",
+            server, f"/search/jql?jql={jql}&fields=summary,parent,project&maxResults=20",
             user, token)
     except Exception as e:
         # The search itself failed: reconciling is impossible, do not
@@ -455,11 +457,14 @@ def _reconcile_ambiguous_intent(server, user, token, strat_id, epic_id,
         raise JiraReadError(
             f"journal reconcile for {epic_id} could not search Jira: "
             f"{safe_error_message(e)}") from None
-    # The search includes the parent; an adopted key must never be
-    # the source strategy itself.
+    # Filter in Python: exact summary + not the source strategy itself.
+    # Also verify parent/project match to avoid adopting unrelated issues.
+    expected_title = intent["title"]
     issues = [i for i in (result.get("issues") or [])
-              if i.get("key") != strat_id]
+              if i.get("key") != strat_id
+              and i.get("fields", {}).get("summary") == expected_title]
     if issues:
+        # Prefer the one whose parent is the strategy; take first exact match.
         adopted = issues[0]["key"]
         _journal_append(strat_id, {"stage": "adopt", "epic_id": epic_id,
                                    "jira_key": adopted,
@@ -516,6 +521,31 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None):
             print(f"  SKIP {entry['jira_key']} <- {epic_id} "
                   f"(already created)")
             continue
+
+        # Recover from a confirmed receipt/adopt that never made it to
+        # frontmatter (crash between receipt and frontmatter update).
+        # The journal is authoritative; restore the key before deciding
+        # to create. (finding f_0a2ccbfd07ce51bf)
+        if not entry["jira_key"]:
+            for rec in reversed(_journal_read(strat_id)):
+                if rec.get("epic_id") == epic_id and rec.get("stage") in ("receipt", "adopt"):
+                    last_key = rec.get("jira_key")
+                    if last_key:
+                        print(f"  Recovered {last_key} <- {epic_id} "
+                              f"(from journal receipt, before frontmatter)")
+                        try:
+                            update_frontmatter(entry["path"],
+                                               {"jira_key": last_key}, "epic-task")
+                        except Exception as e:
+                            print(f"  ERROR persisting recovered key {last_key} "
+                                  f"for {epic_id}: {e}", file=sys.stderr)
+                        entry["jira_key"] = last_key
+                        id_to_jira_key[epic_id] = last_key
+                        break
+            if entry["jira_key"]:
+                print(f"  SKIP {entry['jira_key']} <- {epic_id} "
+                      f"(recovered from journal)")
+                continue
 
         # Reconcile any ambiguous PRIOR outcome (ADR 0165) before
         # the create — checked before this iteration's own intent is

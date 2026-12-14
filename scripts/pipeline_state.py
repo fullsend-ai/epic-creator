@@ -407,6 +407,10 @@ def check_binding(state, dry_run=False, artifacts_dir="artifacts"):
     """
     wid = state.get("workload_id")
     if not wid:
+        # If digests remain without an ID, state is corrupt — don't silently downgrade to legacy.
+        if state.get("workload_digest") or state.get("workload_policies"):
+            print("binding check: workload_id missing but binding evidence remains", file=sys.stderr)
+            return False
         return True
     try:
         from workload import load_registry, policy_digests
