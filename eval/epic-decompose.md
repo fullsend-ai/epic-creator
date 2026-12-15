@@ -42,8 +42,12 @@ revise → re-review loop of background subagents to produce a validated impleme
 DAG under `artifacts/`. The top-level skill does no decomposition itself — it parses
 arguments, initializes `tmp/pipeline-state.yaml` (`scripts/pipeline_state.py init`),
 bootstraps `.context/`, then loops on `pipeline_state.py next-action`, launching one
-background Agent per strategy per phase. The real work lives in five prompt files under
-`skills/epic-decompose/prompts/` (the resolve agent runs only in repository mode,
+background Agent per strategy per phase. The core decomposition, review, and revision
+rules live in workload policy documents under `workloads/policies/` (e.g.,
+`workloads/policies/rhai/v1/decompose.md`, `review.md`, `revise.md`), with the
+five prompt files under `skills/epic-decompose/prompts/` acting as generic drivers
+parameterized by the selected workload descriptor's `$POLICY_FILE` and
+`$ARTIFACT_TEMPLATE` (the resolve agent runs only in repository mode,
 `EPIC_CREATOR_REPOSITORY_MODE=true`, ADR-0176):
 
 | Phase agent | Produces |
@@ -181,8 +185,9 @@ protocol adherence graded from tool evidence.
 
 **Known edge cases:** triage paths legitimately produce one epic; `BRANCH-[A-Z]-` infix
 in conditional decompositions; final review may legitimately fail after the revise cap;
-`--reprocess` is parsed but dead; the Jira write side (`scripts/submit.py`) is not
-invoked by this skill — no Jira writes occur during a run.
+`--reprocess` is an operator opt-in that overrides the workload's skip policy
+(`processed-label` / `child-epics`) via `tmp/fetch-reprocess` marker; the Jira write
+side (`scripts/submit.py`) is not invoked by this skill — no Jira writes occur during a run.
 
 **Reward:** `decomposition_quality` (normalized 1–5) is the reward; boolean judges
 (`budget_check`, `artifact_contract`, `dag_valid`, `pipeline_protocol`) gate it to zero

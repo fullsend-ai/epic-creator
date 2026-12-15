@@ -1418,12 +1418,11 @@ class TestIntentJournal:
             "parent": "RHAISTRAT-9999", "ts": "2026-12-11T00:00:00Z"})
         with patch("submit.create_issue") as create, \
              patch("submit.markdown_to_adf", return_value={}):
-            with patch("submit.api_call_with_retry", return_value={
-                    "issues": [{"key": "RHAI-42",
-                                "fields": {"summary": plan[0]["title"],
-                                           "parent": {"key": "RHAISTRAT-9999"},
-                                           "project": {"key": S.TARGET_PROJECT}}}],
-                    "isLast": True}):
+            with patch("jira_utils.search_issues_page", return_value=(
+                    [{"key": "RHAI-42",
+                      "fields": {"summary": plan[0]["title"],
+                                 "parent": {"key": "RHAISTRAT-9999"},
+                                 "project": {"key": S.TARGET_PROJECT}}}], None)):
                 id_map, errors = _create_epics("s", "u", "t", plan,
                                                "RHAISTRAT-9999")
         create.assert_not_called()
@@ -1443,9 +1442,8 @@ class TestIntentJournal:
             "epic_id": "RHAISTRAT-9999-E001", "title": plan[0]["title"],
             "project": S.TARGET_PROJECT, "issue_type": S.TARGET_ISSUE_TYPE,
             "parent": "RHAISTRAT-9999", "ts": "2026-12-11T00:00:00Z"})
-        with patch("submit.api_call_with_retry", return_value={
-                "issues": [{"key": "RHAISTRAT-9999"}],  # only the parent
-                "isLast": True}), \
+        with patch("jira_utils.search_issues_page", return_value=(
+                [{"key": "RHAISTRAT-9999"}], None)), \
              patch("submit.create_issue", return_value="RHAI-501") as c, \
              patch("submit.markdown_to_adf", return_value={}):
             id_map, errors = _create_epics("s", "u", "t", plan,
