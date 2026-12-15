@@ -576,12 +576,12 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None, artifac
         # a prior intent without a receipt means the run died between
         # "decided to create" and "confirmed created". Search; adopt a
         # found issue, supersede a provably-absent one.
-        prior = _unconfirmed_intent(strat_id, epic_id)
+        prior = _unconfirmed_intent(strat_id, epic_id, artifacts_dir)
         if prior is not None:
             try:
                 adopted = _reconcile_ambiguous_intent(
                     server, user, token, strat_id, epic_id, prior,
-                    project=project)
+                    project=project, artifacts_dir=artifacts_dir)
             except JiraReadError as e:
                 print(f"  ERROR reconciling {epic_id}: {e}", file=sys.stderr)
                 errors += 1
@@ -606,7 +606,7 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None, artifac
             "stage": "intent", "strat_id": strat_id, "epic_id": epic_id,
             "title": entry["title"], "project": project,
             "issue_type": issue_type, "parent": strat_id,
-            "ts": _now_iso()})
+            "ts": _now_iso()}, artifacts_dir)
 
         try:
             # Build description ADF
@@ -653,7 +653,7 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None, artifac
                                    "epic_id": epic_id,
                                    "jira_key": jira_key,
                                    "title": entry["title"],
-                                   "ts": _now_iso()})
+                                   "ts": _now_iso()}, artifacts_dir)
 
         # Persist jira_key to frontmatter immediately — this is the
         # durable marker that makes re-runs safe.  Separated from the

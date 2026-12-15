@@ -1720,3 +1720,51 @@ class TestLiveSourceRecheckEdgeCases:
                    return_value=True):
             assert _recheck_live_source("s", "u", "t", "RHAISTRAT-9999",
                                         self.WL) is None
+
+
+class TestJournalArtifactsDirThreading:
+    """fs-review f_c49f0b: E2's artifacts_dir isolation reached the recovery
+    block but not the reconcile helpers — under a custom --artifacts-dir the
+    crash-recovery guarantees silently read the wrong journal."""
+
+    def _plan(self):
+        _setup_strategy(epic_count=1)
+        epics = _scan_epics("artifacts", "RHAISTRAT-9999")
+        return _build_plan(epics, set())
+
+    def test_reconcile_reads_custom_artifacts_dir(self, tmp_dir):
+        """An unconfirmed intent recorded under the custom dir must reach
+        the reconcile path — adopt the found issue, never create blind."""
+        import submit as S
+        plan = self._plan()
+        os.makedirs("artifacts-custom/submission-journal", exist_ok=True)
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "intent", "strat_id": "RHAISTRAT-9999",
+            "epic_id": "RHAISTRAT-9999-E001", "title": plan[0]["title"],
+            "project": S.TARGET_PROJECT, "issue_type": S.TARGET_ISSUE_TYPE,
+            "parent": "RHAISTRAT-9999", "ts": "t"}, artifacts_dir="artifacts-custom")
+        with patch("jira_utils.search_issues_page", return_value=(
+                [{"key": "RHAI-42",
+                  "fields": {"summary": plan[0]["title"],
+                             "parent": {"key": "RHAISTRAT-9999"},
+                             "project": {"key": S.TARGET_PROJECT}}}], None)), \
+             patch("submit.create_issue") as create, \
+             patch("submit.markdown_to_adf", return_value={}):
+            id_map, errors = _create_epics("s", "u", "t", plan, "RHAISTRAT-9999",
+                                           artifacts_dir="artifacts-custom")
+        create.assert_not_called()
+        assert errors == 0
+        assert id_map["RHAISTRAT-9999-E001"] == "RHAI-42"
+
+    def test_intent_and_receipt_written_to_custom_artifacts_dir(self, tmp_dir):
+        """Every journal write in the create path lands under the artifacts
+        dir in play — the default tree stays untouched."""
+        import submit as S
+        plan = self._plan()
+        with patch("submit.create_issue", return_value="RHAI-501"), \
+             patch("submit.markdown_to_adf", return_value={}):
+            _create_epics("s", "u", "t", plan, "RHAISTRAT-9999",
+                          artifacts_dir="artifacts-custom")
+        recs = S._journal_read("RHAISTRAT-9999", "artifacts-custom")
+        assert [r["stage"] for r in recs] == ["intent", "receipt"]
+        assert not os.path.exists("artifacts/submission-journal/RHAISTRAT-9999.jsonl")
