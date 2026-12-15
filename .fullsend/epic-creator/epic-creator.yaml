@@ -40,6 +40,8 @@ env:
     JIRA_USER: "${JIRA_USER}"
     CLAUDE_CODE_SUBAGENT_MODEL: "claude-opus-4-6"
     CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: "20"
+    # #85: waves are blocking — the runtime must refuse background agents.
+    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
     EPIC_CREATOR_ENABLE_CONTEXT_HOOK: "1"
     EPIC_SKIP_BOOTSTRAP: "1"
     EPIC_SKIP_COMPONENT_FETCH: "1"

@@ -106,8 +106,9 @@ pre-script and post-script. It overrides:
   a result-file retry and the post-script fit the eval's 14400 s
   `execution.timeout`; two full iterations intentionally do not fit;
 
-- `env.sandbox`: `JIRA_SERVER`/`JIRA_USER` as literals, and
-  `CLAUDE_CODE_SUBAGENT_MODEL` from `${AGENT_EVAL_SUBAGENT_MODEL}`;
+- `env.sandbox`: `JIRA_SERVER`/`JIRA_USER` as literals,
+  `CLAUDE_CODE_SUBAGENT_MODEL` from `${AGENT_EVAL_SUBAGENT_MODEL}`, and
+  `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"` (#85: waves are blocking);
 - `env.runner`: the three `JIRA_*` keys as literals (`JIRA_TOKEN: "eval-no-jira"`), so the
   host needs no Jira credentials, plus `EPIC_SKIP_BOOTSTRAP=1` and
   `EPIC_SKIP_COMPONENT_FETCH=1`; the inherited pre-script runs on the host before

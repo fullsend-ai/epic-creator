@@ -37,6 +37,8 @@ env:
     JIRA_USER: "eval"
     # Exported by the eval runner; the base pins a literal.
     CLAUDE_CODE_SUBAGENT_MODEL: "${AGENT_EVAL_SUBAGENT_MODEL}"
+    # #85: waves are blocking — the runtime must refuse background agents.
+    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
   runner:
     # Literals, so a host without Jira credentials passes env validation.
     JIRA_SERVER: "https://redhat.atlassian.net"
