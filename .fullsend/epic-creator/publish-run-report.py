@@ -8,8 +8,8 @@ decompose/revise write), which leaves the report contradicting them.  This
 script runs from the post-script, after the sandbox has exited and no
 writer can still be running.  It regenerates the report from the settled
 artifacts and verifies it, so the published report always agrees with the
-published artifacts, including when the dispatcher reached DONE with
-``set-phase DONE`` and never ran REPORT.
+published artifacts, including when the state file was advanced to DONE directly and REPORT
+never ran.
 
 Trust model: this runs on the host with the runner environment in scope, and
 the checkout is agent-writable.  It therefore only READS files from the
@@ -136,6 +136,47 @@ def _type_name(value):
     return type(value).__name__
 
 
+def _count_epic_files(root, strat_id):
+    """Count this strategy's epic files on disk in artifacts/epic-tasks.
+
+    Main-plan epics are ``{ID}-ENNN.md``; branch epics are
+    ``{ID}-BRANCH-<X>-ENNN.md`` — exactly the names the count writer
+    (compute_dag_metrics.find_epics) accepts, so the two sides can never
+    disagree on what an epic file is. Signal files carry an
+    ``-ai-signals`` suffix and never count. Symlinked entries are skipped,
+    not followed; a directory that cannot be enumerated fails publication
+    (fail-closed) rather than bypassing the check.
+    """
+    # The same name rule as scripts/compute_dag_metrics.py find_epics: the
+    # two must accept identical files, because the gate compares the tree
+    # against the count that writer produced. tests/test_run_report.py
+    # (test_epic_name_pattern_parity) keeps them in sync across CI. The
+    # rule is duplicated here on purpose — the checkout is agent-writable
+    # (see this file's docstring) — so never import one from the other.
+    pattern = re.compile(
+        rf"^{re.escape(strat_id)}-(BRANCH-[A-Z]-)?E\d{{3}}\.md\Z")
+    epic_dir = os.path.join(root, "artifacts", "epic-tasks")
+    count = 0
+    try:
+        with os.scandir(epic_dir) as entries:
+            for entry in entries:
+                if entry.is_symlink() and pattern.match(entry.name):
+                    raise ReportError(
+                        f"artifacts/epic-tasks/{entry.name} is a symlink;"
+                        f" epic files must be regular files (submit.py"
+                        f" follows links when reading them)")
+                if entry.is_file(follow_symlinks=False) and pattern.match(
+                        entry.name):
+                    count += 1
+    except OSError as exc:
+        # Fail closed: an unreadable artifacts/epic-tasks must never
+        # publish unverified (#85).
+        raise ReportError(
+            f"cannot enumerate artifacts/epic-tasks to verify the epic"
+            f" count for {strat_id}: {exc}") from exc
+    return count
+
+
 def build_row(root, strat_id):
     entry = {"strat_id": strat_id, "status": "missing"}
     decomp = f"artifacts/epic-tasks/{strat_id}-decomposition.md"
@@ -247,10 +288,76 @@ def write_report(root, rel, report):
         raise
 
 
+def check_published_epic_files(root, rows):
+    """Host-side consistency gate (#85): every decomposition's epic_count
+    must match the epic files actually being published. A mismatch means a
+    file was created or deleted after the summary was written — a
+    self-contradicting snapshot that must never publish. This runs at the
+    post-sandbox boundary, where no agent can reach it, and deliberately
+    not inside build_row: build_row stays byte-identical to the
+    agent-writable generate_run_report.py copy, which the pin tests hold
+    to the same output."""
+    for row in rows:
+        expected = row.get("epic_count")
+        strat_id = row.get("strat_id")
+        if not isinstance(strat_id, str):
+            continue
+        review = _frontmatter(
+            root, f"artifacts/epic-reviews/{strat_id}-decomp-review.md")
+        error_and_not_passing = (
+            row.get("status") == "error"
+            and not (isinstance(review, dict) and review.get("pass") is True))
+        if error_and_not_passing:
+            # An error row whose review is not a pass is a recorded
+            # failure, not a completion claim: submit.py never submits it
+            # (_check_review_passed keys on `pass` alone), so its epic
+            # count protects nothing downstream, and a contradiction here
+            # would strand every healthy row in the batch. Error rows
+            # carrying `pass: true` stay fully checked — that pairing is
+            # indistinguishable from a tampered tree (#85 late-writer
+            # tripwire). Stale counts on error rows remain visible in the
+            # report row; they are the agent's unverified claim, not a
+            # consistency guarantee.
+            continue
+        if not _is_int(expected):
+            # A summary that reached publication without its required
+            # epic_count is an invalid snapshot, not an exempt strategy:
+            # only a strategy with NO decomposition summary skips the
+            # comparison. That is a "missing" row, a non-passing error
+            # row, or an "error" row whose review failed before any
+            # summary existed (build_row reports that as status "error"
+            # with no epic_count).
+            if row.get("status") != "missing" and _frontmatter(
+                    root,
+                    f"artifacts/epic-tasks/{strat_id}-decomposition.md"
+            ) is not None:
+                raise ReportError(
+                    f"artifacts/epic-tasks/{strat_id}-decomposition.md:"
+                    f" published without an integer epic_count")
+            if (isinstance(review, dict) and review.get("pass") is True
+                    and _count_epic_files(root, strat_id)):
+                # submit.py submits on `pass` alone; a pass:true review
+                # with epic files on disk but no verifiable count would
+                # reach Jira uncounted. Refuse (#85).
+                raise ReportError(
+                    f"artifacts/epic-tasks/{strat_id}-decomposition.md:"
+                    f" review is pass:true with epic files on disk but the"
+                    f" decomposition summary carries no verifiable"
+                    f" epic_count; refusing to publish uncounted epics")
+            continue
+        on_disk = _count_epic_files(root, strat_id)
+        if on_disk != expected:
+            raise ReportError(
+                f"artifacts/epic-tasks/{strat_id}-decomposition.md:"
+                f" epic_count is {expected} but artifacts/epic-tasks"
+                f" holds {on_disk} epic files for {strat_id}")
+
+
 def publish(root):
     start, batch_size, ids = load_inputs(root)
     rel = f"artifacts/decompose-runs/{start.replace(':', '-')}.yaml"
     rows = [build_row(root, strat_id) for strat_id in ids]
+    check_published_epic_files(root, rows)
     report = {
         "started": start,
         "completed": datetime.now(timezone.utc).strftime(START_FMT),

@@ -1,16 +1,15 @@
-"""Phase-aware progress checker for agent polling.
+"""Phase-aware progress checker for the epic-decompose pipeline.
 
-Reports completion status for a list of strategy IDs based on the current phase.
-Supports ``--wait`` mode which sleeps internally so the caller does not need
-to parse ``NEXT_POLL`` values.
+Reports completion status for a list of strategy IDs based on the phase,
+for humans. The pipeline itself imports ``check_id`` (with the phase-entry
+freshness anchor); this CLI does not apply it, so output is only meaningful
+for current phases.
 """
 
 import argparse
 import os
 import sys
-import time
 
-import yaml
 
 sys.path.insert(0, os.path.dirname(__file__))
 from artifact_utils import read_frontmatter
@@ -32,14 +31,40 @@ def _decompose_complete(strat_id, data):
 
     The agent sets ``decompose_complete`` as its final action (Step 8c), so
     that field is authoritative.  When the field is absent (agent died or
-    older prompt), returns False — the pipeline's --max-wait timeout will
-    report the strategy as stuck rather than silently proceeding with
-    incomplete output.
+    older prompt), returns False — the pipeline treats the strategy as not
+    finished rather than silently proceeding with incomplete output.
     """
     return bool(data.get("decompose_complete"))
 
 
-def check_id(phase, strat_id):
+def check_id(phase, strat_id, since=None):
+    """Check one ID. Returns 'completed', 'pending', or 'error'.
+
+    ``since`` is the phase-entry freshness anchor (#85): a nanosecond
+    int (state["phase_entry_ns"]). When set, an artifact last modified
+    before it belongs to a previous cycle and counts as pending, so
+    revise/re-review cycles can never advance on files the current
+    cycle's agents did not write (rfe-creator's AISDLC-33 lesson,
+    ported for the blocking-dispatch protocol). Only next-action passes
+    it; the CLI never does.
+    """
+    result = _check_id(phase, strat_id)
+    if result != "pending" and since is not None:
+        path = PHASE_CHECKS[phase](strat_id)
+        try:
+            # Nanosecond floor: a whole-second anchor would admit a
+            # same-second artifact written just before the stamp.
+            stale = os.stat(path).st_mtime_ns < int(since)
+        except (OSError, ValueError, TypeError):
+            # Fail closed: a malformed anchor or an unreadable mtime means
+            # freshness cannot be shown, so the artifact is not accepted.
+            return "pending"
+        if stale:
+            return "pending"
+    return result
+
+
+def _check_id(phase, strat_id):
     """Check one ID. Returns 'completed', 'pending', or 'error'."""
     path = PHASE_CHECKS[phase](strat_id)
     if not os.path.exists(path):
@@ -66,7 +91,8 @@ def check_id(phase, strat_id):
         # frontmatter.py seconds later. A file that exists without parseable
         # frontmatter is mid-write, not failed — same reasoning as the
         # decompose branch above. Returning "error" here released the
-        # wait-for-wave barrier early (ERRORS=1, pending=0 -> NEXT_POLL=0) in
+        # since-removed wait-for-wave barrier early (ERRORS=1, pending=0 ->
+        # NEXT_POLL=0) in
         # three cases of the 2026-08-19 eval run, letting the dispatcher
         # advance phases while the reviewer was still writing.
         try:
@@ -95,14 +121,14 @@ def check_id(phase, strat_id):
     return "completed"
 
 
-def _check_phase(phase, ids, fast):
+def _check_phase(phase, ids, fast, since=None):
     """Check one phase and return (completed, errors, pending, total, next_poll)."""
     completed = 0
     errors = 0
     pending_ids = []
 
     for strat_id in ids:
-        result = check_id(phase, strat_id)
+        result = check_id(phase, strat_id, since=since)
         if result == "completed":
             completed += 1
         elif result == "error":
@@ -138,44 +164,15 @@ def _format_status(phase, completed, errors, pending, total, next_poll):
     return f"{phase}: {', '.join(parts)}"
 
 
-def _detect_fast(explicit_flag):
-    """Return True if fast-poll should be used."""
-    if explicit_flag:
-        return True
-    for cfg in ("tmp/decompose-config.yaml", "tmp/pipeline-state.yaml"):
-        if os.path.exists(cfg):
-            try:
-                with open(cfg) as f:
-                    data = yaml.safe_load(f)
-                if data and data.get("headless") is False:
-                    return True
-            except Exception:
-                pass
-    return False
-
-
 def main():
     parser = argparse.ArgumentParser(
         description="Check decomposition pipeline progress by phase")
     parser.add_argument("--phase", required=True,
                         choices=list(PHASE_CHECKS.keys()),
                         help="Pipeline phase to check")
-    parser.add_argument("--also-phase", action="append",
-                        dest="also_phases",
-                        choices=list(PHASE_CHECKS.keys()),
-                        help="Additional phases to check (wait mode)")
     parser.add_argument("--id-file",
                         help="File containing IDs (one per line or "
                              "space-separated)")
-    parser.add_argument("--fast-poll", action="store_true",
-                        help="Cap poll interval at 15s (interactive mode). "
-                             "Auto-enabled when config files show headless=false.")
-    parser.add_argument("--wait", action="store_true",
-                        help="Block until all agents complete, sleeping "
-                             "internally between checks. Exit 0 when done.")
-    parser.add_argument("--max-wait", type=int, default=90,
-                        help="Max seconds to wait in --wait mode before timing out (exit 3). "
-                             "Default 90 (fits within 2-min bash timeout).")
     parser.add_argument("ids", nargs="*", metavar="ID",
                         help="Strategy IDs to check")
     args = parser.parse_args()
@@ -188,61 +185,15 @@ def main():
         print("No IDs provided", file=sys.stderr)
         sys.exit(2)
 
-    fast = _detect_fast(args.fast_poll)
-    phases = [args.phase] + (args.also_phases or [])
-
-    if args.max_wait < 0:
-        parser.error("--max-wait must be non-negative")
-
-    if args.wait:
-        start = time.monotonic()
-        while True:
-            all_complete = True
-            max_poll = 0
-            for phase in phases:
-                completed, errors, pending, total, next_poll = \
-                    _check_phase(phase, ids, fast)
-                print(_format_status(
-                    phase, completed, errors, pending, total, next_poll),
-                    flush=True)
-                if pending > 0:
-                    all_complete = False
-                max_poll = max(max_poll, next_poll)
-
-            if all_complete:
-                if len(phases) > 1:
-                    print("All phases complete.")
-                break
-
-            elapsed = time.monotonic() - start
-            if args.max_wait > 0 and (elapsed + max_poll) > args.max_wait:
-                pending_ids = set()
-                for phase in phases:
-                    for strat_id in ids:
-                        if check_id(phase, strat_id) == "pending":
-                            pending_ids.add(strat_id)
-                id_list = sorted(pending_ids)
-                if len(id_list) > 5:
-                    id_summary = ' '.join(id_list[:5]) + f' ... and {len(id_list) - 5} more'
-                else:
-                    id_summary = ' '.join(id_list)
-                print(f"Waited {int(elapsed)}s, still pending: "
-                      f"{id_summary}. "
-                      f"Re-run this command.", flush=True)
-                sys.exit(3)
-
-            print(f"Sleeping {max_poll}s...", flush=True)
-            time.sleep(max_poll)
-    else:
-        completed, errors, pending, total, next_poll = \
-            _check_phase(args.phase, ids, fast)
-        parts = [f"COMPLETED={completed}/{total}"]
-        if pending:
-            parts.append(f"PENDING={pending}")
-        if errors:
-            parts.append(f"ERRORS={errors}")
-        parts.append(f"NEXT_POLL={next_poll}")
-        print(", ".join(parts))
+    completed, errors, pending, total, next_poll = \
+        _check_phase(args.phase, ids, False)
+    parts = [f"COMPLETED={completed}/{total}"]
+    if pending:
+        parts.append(f"PENDING={pending}")
+    if errors:
+        parts.append(f"ERRORS={errors}")
+    parts.append(f"NEXT_POLL={next_poll}")
+    print(", ".join(parts))
 
 
 if __name__ == "__main__":

@@ -358,3 +358,25 @@ class TestReReviewAfterUnchangedRevision:
         self._revise(workdir, {"RHAISTRAT-1": FAIL}, revised=False)
         state["phase"] = "RE_REVIEW_CHECK"
         assert self._run_loop(workdir, state, FAIL) == (1, 1)
+
+
+class TestWriteIdsAtomic:
+    def test_normal_write_replaces_contents(self, tmp_path):
+        target = tmp_path / "tmp" / "ids.txt"
+        target.parent.mkdir()
+        target.write_text("OLD-1\nOLD-2\n")
+        pipeline_state._write_ids(str(target), ["NEW-1"])
+        assert target.read_text().split() == ["NEW-1"]
+
+    def test_crash_before_rename_leaves_original_intact(self, tmp_path, monkeypatch):
+        target = tmp_path / "tmp" / "ids.txt"
+        target.parent.mkdir()
+        target.write_text("OLD-1\nOLD-2\n")
+
+        def bomb(*args, **kwargs):
+            raise RuntimeError("simulated crash mid-rewrite")
+
+        monkeypatch.setattr(pipeline_state.os, "replace", bomb)
+        with pytest.raises(RuntimeError):
+            pipeline_state._write_ids(str(target), ["NEW-1"])
+        assert target.read_text().split() == ["OLD-1", "OLD-2"]

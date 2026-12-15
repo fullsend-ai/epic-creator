@@ -44,15 +44,34 @@ def _write_md(path, data):
     path.write_text("---\n" + yaml.dump(data) + "---\nbody\n")
 
 
-def _summary(workdir, epic_count):
-    _write_md(workdir / f"artifacts/epic-tasks/{SID}-decomposition.md",
-              {"parent_strat": SID, "epic_count": epic_count,
+OTHER = "RHAISTRAT-9003"
+
+
+def _summary(workdir, epic_count, sid=SID):
+    _write_md(workdir / f"artifacts/epic-tasks/{sid}-decomposition.md",
+              {"parent_strat": sid, "epic_count": epic_count,
                "critical_path_length": 3, "decompose_complete": True})
+    # The publish-path gate (#85) requires the tree to carry exactly the
+    # claimed epics, so fixtures that model a publish flow must write them.
+    for i in range(1, (epic_count if isinstance(epic_count, int) else 0) + 1):
+        _write_md(workdir / f"artifacts/epic-tasks/{sid}-E{i:03d}.md",
+                  {"epic_id": f"{sid}-E{i:03d}"})
 
 
-def _review(workdir, **data):
-    _write_md(workdir / f"artifacts/epic-reviews/{SID}-decomp-review.md",
-              {"strat_id": SID, **data})
+def _review(workdir, sid=SID, **data):
+    _write_md(workdir / f"artifacts/epic-reviews/{sid}-decomp-review.md",
+              {"strat_id": sid, **data})
+
+
+def _make_done_with_two_ids(workdir):
+    """Force the state file into DONE for the two-strategy fixture
+    (set-phase refuses DONE, issue #85)."""
+    path = workdir / "tmp/pipeline-state.yaml"
+    state = yaml.safe_load(path.read_text())
+    state["phase"] = "DONE"
+    path.write_text(yaml.dump(state))
+    (workdir / "tmp/pipeline-all-ids.txt").write_text(
+        f"{SID}\n{OTHER}\n")
 
 
 def _run(monkeypatch, *args):
@@ -68,6 +87,7 @@ def _row(workdir):
 
 
 class TestRowsMatchArtifacts:
+
     def test_failed_review(self, workdir, monkeypatch):
         _summary(workdir, 7)
         _review(workdir, score=12, **{"pass": False})
@@ -75,12 +95,14 @@ class TestRowsMatchArtifacts:
         row = _row(workdir)
         assert (row["epic_count"], row["status"], row["score"]) == (7, "failed", 12)
 
+
     def test_passing_review(self, workdir, monkeypatch):
         _summary(workdir, 7)
         _review(workdir, score=13, **{"pass": True})
         _run(monkeypatch)
         row = _row(workdir)
         assert (row["status"], row["score"]) == ("passed", 13)
+
 
     def test_review_error(self, workdir, monkeypatch):
         _summary(workdir, 7)
@@ -90,6 +112,7 @@ class TestRowsMatchArtifacts:
         assert (row["status"], row["error"]) == ("error", "timeout")
         assert "score" not in row
 
+
     def test_missing_review(self, workdir, monkeypatch):
         _summary(workdir, 7)
         _run(monkeypatch)
@@ -97,11 +120,13 @@ class TestRowsMatchArtifacts:
         assert (row["status"], row["epic_count"]) == ("decomposed", 7)
         assert "score" not in row
 
+
     def test_non_boolean_pass_is_failed(self, workdir, monkeypatch):
         _summary(workdir, 7)
         _review(workdir, score=12, **{"pass": "yes"})
         _run(monkeypatch)
         assert _row(workdir)["status"] == "failed"
+
 
     def test_summary_without_epic_count_is_not_invented(self, workdir,
                                                          monkeypatch):
@@ -112,11 +137,13 @@ class TestRowsMatchArtifacts:
 
 
 class TestConsistencyCheck:
+
     def test_check_passes_on_fresh_report(self, workdir, monkeypatch):
         _summary(workdir, 7)
         _review(workdir, score=12, **{"pass": False})
         _run(monkeypatch)
         _run(monkeypatch, "--check")
+
 
     def test_check_fails_after_artifacts_change(self, workdir, monkeypatch,
                                                 capsys):
@@ -141,6 +168,7 @@ class TestConsistencyCheck:
         path.write_text(yaml.dump({"started": START, "total": total,
                                    "results": rows}))
 
+
     def test_check_fails_on_duplicate_contradictory_rows(
             self, workdir, monkeypatch, capsys):
         _summary(workdir, 7)
@@ -155,6 +183,7 @@ class TestConsistencyCheck:
         assert exc.value.code == 1
         assert "2 results rows" in capsys.readouterr().err
 
+
     def test_check_fails_on_unexpected_row(self, workdir, monkeypatch,
                                            capsys):
         _summary(workdir, 7)
@@ -168,6 +197,7 @@ class TestConsistencyCheck:
         assert exc.value.code == 1
         assert "RHAISTRAT-9999" in capsys.readouterr().err
 
+
     def test_check_fails_on_non_mapping_row(self, workdir, monkeypatch,
                                             capsys):
         _summary(workdir, 7)
@@ -179,6 +209,7 @@ class TestConsistencyCheck:
             _run(monkeypatch, "--check")
         assert exc.value.code == 1
         assert "not a mapping" in capsys.readouterr().err
+
 
     def test_stale_duplicate_row_report_is_regenerated_before_done(
             self, workdir, monkeypatch):
@@ -196,11 +227,13 @@ class TestConsistencyCheck:
         assert nxt == "DONE"
         assert len(ran) == 1
 
+
     def test_check_fails_when_report_missing(self, workdir, monkeypatch):
         _summary(workdir, 7)
         with pytest.raises(SystemExit) as exc:
             _run(monkeypatch, "--check")
         assert exc.value.code == 1
+
 
     def test_regenerate_retries_when_artifacts_change_mid_write(
             self, workdir, monkeypatch):
@@ -223,6 +256,7 @@ class TestConsistencyCheck:
         row = _row(workdir)
         assert (row["epic_count"], row["status"], row["score"]) == (7, "failed", 12)
 
+
     def test_regenerate_fails_and_removes_report_if_never_stable(
             self, workdir, monkeypatch):
         _summary(workdir, 7)
@@ -239,6 +273,7 @@ class TestConsistencyCheck:
 class TestReportPhaseVerifies:
     STATE = {"phase": "REPORT", "start_time": START, "batch_size": 25}
 
+
     def test_consistent_report_advances_without_regenerating(
             self, workdir, monkeypatch):
         _summary(workdir, 7)
@@ -249,6 +284,7 @@ class TestReportPhaseVerifies:
         nxt, _ = pipeline_state.advance(dict(self.STATE))
         assert nxt == "DONE"
         assert ran == []
+
 
     def test_stale_report_is_regenerated_before_done(self, workdir,
                                                      monkeypatch):
@@ -264,6 +300,7 @@ class TestReportPhaseVerifies:
         assert len(ran) == 1
         assert ran[0].startswith("python3 scripts/generate_run_report.py")
         assert f"--start-time {START}" in ran[0]
+
 
     def test_dry_run_does_not_verify(self, workdir, monkeypatch):
         ran = []
@@ -281,6 +318,7 @@ class TestArtifactValidation:
         "---\n: [unclosed\n---\nbody\n",
         "---\n- just\n- a list\n---\nbody\n",
     ])
+
     def test_malformed_review_frontmatter_fails(self, workdir, monkeypatch,
                                                 capsys, content):
         _summary(workdir, 7)
@@ -292,6 +330,7 @@ class TestArtifactValidation:
         assert "Cannot build run report" in capsys.readouterr().err
         assert not (workdir / REPORT).exists()
 
+
     def test_malformed_summary_frontmatter_fails(self, workdir, monkeypatch):
         (workdir / f"artifacts/epic-tasks/{SID}-decomposition.md"
          ).write_text("not frontmatter\n")
@@ -300,6 +339,7 @@ class TestArtifactValidation:
         assert exc.value.code == 1
 
     @pytest.mark.parametrize("score", ["12", 12.5, None, True, [12]])
+
     def test_non_integer_score_fails(self, workdir, monkeypatch, score):
         _summary(workdir, 7)
         _review(workdir, score=score, **{"pass": False})
@@ -308,11 +348,13 @@ class TestArtifactValidation:
         assert exc.value.code == 1
         assert not (workdir / REPORT).exists()
 
+
     def test_non_integer_epic_count_fails(self, workdir, monkeypatch):
         _summary(workdir, "seven")
         with pytest.raises(SystemExit) as exc:
             _run(monkeypatch)
         assert exc.value.code == 1
+
 
     def test_failure_removes_previous_report(self, workdir, monkeypatch):
         _summary(workdir, 7)
@@ -323,6 +365,7 @@ class TestArtifactValidation:
         with pytest.raises(SystemExit):
             _run(monkeypatch)
         assert not (workdir / REPORT).exists()
+
 
     def test_check_reports_malformed_artifact_as_problem(self, workdir,
                                                          monkeypatch):
@@ -342,12 +385,14 @@ class TestIdsAndRows:
         path.write_text(yaml.dump({"started": START, "total": 1,
                                    "results": rows}))
 
+
     def test_unhashable_strat_id_is_a_problem_not_a_crash(self, workdir):
         _summary(workdir, 7)
         problems = grr.find_mismatches(
             [{"strat_id": [SID], "status": "failed"}], [SID])
         assert any("invalid strat_id" in p for p in problems)
         assert any("no results row" in p for p in problems)
+
 
     def test_check_with_unhashable_strat_id_exits_cleanly(
             self, workdir, monkeypatch):
@@ -357,6 +402,7 @@ class TestIdsAndRows:
             _run(monkeypatch, "--check")
         assert exc.value.code == 1
 
+
     def test_duplicate_rows_are_flagged_with_hidden_earlier_row(self, workdir):
         _summary(workdir, 7)
         _review(workdir, score=12, **{"pass": False})
@@ -365,6 +411,7 @@ class TestIdsAndRows:
         current = grr.build_row(SID)
         problems = grr.find_mismatches([stale, current], [SID])
         assert problems == [f"{SID}: 2 results rows in report, expected 1"]
+
 
     def test_duplicate_input_ids_are_rejected(self, workdir, monkeypatch,
                                               capsys):
@@ -376,6 +423,7 @@ class TestIdsAndRows:
         assert not (workdir / REPORT).exists()
 
     @pytest.mark.parametrize("bad", ["../etc/passwd", "RHAISTRAT-x", ""])
+
     def test_invalid_input_ids_are_rejected(self, workdir, monkeypatch, bad):
         with pytest.raises(SystemExit) as exc:
             _run(monkeypatch, SID, bad or "RHAISTRAT-")
@@ -383,6 +431,7 @@ class TestIdsAndRows:
 
 
 class TestWriteReport:
+
     def test_temp_file_is_unique_and_not_left_behind(self, workdir):
         path = str(workdir / REPORT)
         grr._write_report(path, {"a": 1})
@@ -390,6 +439,7 @@ class TestWriteReport:
         assert sorted(os.listdir(os.path.dirname(path))) == [
             os.path.basename(path)]
         assert yaml.safe_load(open(path)) == {"a": 2}
+
 
     def test_fixed_tmp_name_symlink_is_not_followed(self, workdir):
         path = workdir / REPORT
@@ -401,12 +451,14 @@ class TestWriteReport:
         assert victim.read_text() == "keep\n"
         assert yaml.safe_load(path.read_text()) == {"a": 1}
 
+
     def test_non_regular_destination_is_refused(self, workdir):
         path = workdir / REPORT
         path.mkdir(parents=True)
         with pytest.raises(grr.ArtifactError):
             grr._write_report(str(path), {"a": 1})
         assert sorted(os.listdir(path.parent)) == [path.name]
+
 
     def test_symlinked_report_is_not_trusted_by_check(self, workdir):
         _summary(workdir, 7)
@@ -493,8 +545,22 @@ class TestLateWriterAfterDone:
             12, "passed", 13)
 
     def _late_writes(self, workdir):
+        # A coherent rewrite downsizes: the summary claims 7 epics and the
+        # tree carries 7. A tree that claims a count it does not carry is
+        # the #85 deletion case, which the publish gate refuses outright.
+        for i in range(8, 13):
+            (workdir / f"artifacts/epic-tasks/{SID}-E{i:03d}.md").unlink()
         _summary(workdir, 7)
         _review(workdir, score=12, **{"pass": False})
+
+    def _force_done(self, workdir):
+        # set-phase refuses DONE (issue #85), so a state that skipped REPORT
+        # is simulated by editing the state file directly.
+        path = workdir / "tmp/pipeline-state.yaml"
+        state = yaml.safe_load(path.read_text())
+        state["phase"] = "DONE"
+        path.write_text(yaml.dump(state))
+
 
     def test_late_writes_do_not_leave_a_contradicting_published_report(
             self, pipeline_dir, tmp_path, monkeypatch):
@@ -512,16 +578,18 @@ class TestLateWriterAfterDone:
         monkeypatch.chdir(target)
         assert grr.check_report(REPORT, [SID]) == []
 
+
     def test_publisher_writes_report_when_none_exists(
             self, pipeline_dir, tmp_path):
         """The publisher alone does not need REPORT to have run.
 
-        A direct ``set-phase DONE`` skips REPORT, but that state never reaches
-        publication in Fullsend: see the validator-gate test below.
+        A state that skipped REPORT never reaches publication in Fullsend
+        (the validator gate fails it — see the validator-gate test below);
+        the publisher still regenerates the report the state promised.
         """
         _summary(pipeline_dir, 12)
         _review(pipeline_dir, score=13, **{"pass": True})
-        assert _pipeline(pipeline_dir, "set-phase", "DONE").returncode == 0
+        self._force_done(pipeline_dir)
         assert not (pipeline_dir / REPORT).exists()
         self._late_writes(pipeline_dir)
         target, result = _publish_with_post_script(tmp_path, pipeline_dir)
@@ -530,12 +598,12 @@ class TestLateWriterAfterDone:
         assert (row["epic_count"], row["status"], row["score"]) == (
             7, "failed", 12)
 
-    def test_validator_gate_blocks_direct_set_phase_done(
+    def test_validator_gate_blocks_done_without_report(
             self, pipeline_dir, tmp_path):
         """The real gate: a DONE state with no report fails validation."""
         _summary(pipeline_dir, 12)
         _review(pipeline_dir, score=13, **{"pass": True})
-        assert _pipeline(pipeline_dir, "set-phase", "DONE").returncode == 0
+        self._force_done(pipeline_dir)
         result = _validate(tmp_path, pipeline_dir)
         assert result.returncode != 0
         assert "run report is missing" in result.stdout
@@ -562,6 +630,7 @@ class TestLateWriterAfterDone:
         assert result.returncode != 0
         assert not (target / REPORT).exists()
 
+
     def test_publisher_failure_leaves_previous_target_untouched(
             self, pipeline_dir, tmp_path):
         """Verify-then-copy: a failed publisher must not replace the target."""
@@ -578,6 +647,145 @@ class TestLateWriterAfterDone:
         assert (target / REPORT).read_text() == "previous report\n"
         assert not (target / "tmp/pipeline-state.yaml").exists()
         assert not (target / "artifacts/epic-tasks").exists()
+
+
+    def test_publish_gate_refuses_a_deleted_epic_file(
+            self, pipeline_dir, tmp_path):
+        """#85: the tree must carry what its summary claims. A deletion after
+        the summary was written is the case-002 damage shape; the publisher
+        must refuse the whole snapshot, not regenerate a report around it."""
+        self._reach_done(pipeline_dir)
+        (pipeline_dir / f"artifacts/epic-tasks/{SID}-E012.md").unlink()
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode != 0
+        assert "epic_count is 12 but artifacts/epic-tasks holds 11" in (
+            result.stderr + result.stdout)
+        # No report was published for the contradictory tree.
+        assert not (target / REPORT).exists()
+
+
+    def test_publish_gate_refuses_a_summary_without_a_count(
+            self, pipeline_dir, tmp_path):
+        """#85: an existing summary reaching publication without its required
+        epic_count is an invalid snapshot, not an exempt strategy."""
+        self._reach_done(pipeline_dir)
+        _write_md(pipeline_dir / f"artifacts/epic-tasks/{SID}-decomposition.md",
+                  {"parent_strat": SID, "critical_path_length": 3,
+                   "decompose_complete": True})
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode != 0
+        assert "published without an integer epic_count" in (
+            result.stderr + result.stdout)
+
+
+    def test_publish_allows_a_capped_error_row_beside_a_healthy_row(
+            self, pipeline_dir, tmp_path):
+        """A decompose-capped strategy (partial tree, stale claim,
+        non-passing error review) must not strand the healthy strategy
+        in the same run (#85)."""
+        # Healthy strategy: 12 claimed / 12 on disk, passing review.
+        _summary(pipeline_dir, 12, sid=OTHER)
+        _review(pipeline_dir, sid=OTHER, score=13, **{"pass": True})
+        # Capped strategy: 6 claimed / 2 on disk, cap stub review.
+        _summary(pipeline_dir, 6, sid=SID)
+        for i in range(3, 7):
+            (pipeline_dir / f"artifacts/epic-tasks/{SID}-E{i:03d}.md"
+             ).unlink()
+        _review(pipeline_dir, sid=SID, error="launch cap: DECOMPOSE,"
+                " 3 attempts without completing", score=0,
+                **{"pass": False}, recommendation="revise")
+        _make_done_with_two_ids(pipeline_dir)
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode == 0, result.stderr + result.stdout
+        report = yaml.safe_load((target / REPORT).read_text())
+        rows = {r["strat_id"]: r for r in report["results"]}
+        assert rows[OTHER]["status"] == "passed"
+        assert rows[SID]["status"] == "error"
+        assert "launch cap" in rows[SID]["error"]
+
+
+    def test_publish_refuses_a_passing_capped_row_beside_a_healthy_row(
+            self, pipeline_dir, tmp_path):
+        """A capped row that claims pass: true is indistinguishable from a
+        tampered tree: the gate refuses the whole snapshot (#85)."""
+        _summary(pipeline_dir, 12, sid=OTHER)
+        _review(pipeline_dir, sid=OTHER, score=13, **{"pass": True})
+        _summary(pipeline_dir, 6, sid=SID)
+        for i in range(3, 7):
+            (pipeline_dir / f"artifacts/epic-tasks/{SID}-E{i:03d}.md"
+             ).unlink()
+        _review(pipeline_dir, sid=SID, error="launch cap: DECOMPOSE,"
+                " 3 attempts without completing", score=0,
+                **{"pass": True}, recommendation="revise")
+        _make_done_with_two_ids(pipeline_dir)
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode != 0
+        assert "epic_count is 6 but artifacts/epic-tasks holds 2" in (
+            result.stderr + result.stdout)
+        assert not (target / REPORT).exists()
+
+
+    def test_publish_fails_closed_when_the_epic_dir_is_gone(
+            self, pipeline_dir, tmp_path):
+        """#85: a tree that cannot be verified must never publish. The row
+        builder refuses the gutted tree outright; the enumeration path's
+        own fail-closed behavior is covered by
+        test_count_epic_files_fails_closed."""
+        self._reach_done(pipeline_dir)
+        shutil.rmtree(pipeline_dir / "artifacts" / "epic-tasks")
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode != 0
+        assert "FAIL: cannot publish a consistent run report" in (
+            result.stderr + result.stdout)
+
+
+    def test_publish_allows_an_error_review_without_a_summary(
+            self, pipeline_dir, tmp_path):
+        """An error review with no decomposition summary is a supported row
+        (status "error", no epic_count); it must not block publication."""
+        self._reach_done(pipeline_dir)
+        (pipeline_dir / f"artifacts/epic-tasks/{SID}-decomposition.md"
+         ).unlink()
+        for i in range(1, 13):
+            (pipeline_dir / f"artifacts/epic-tasks/{SID}-E{i:03d}.md"
+             ).unlink()
+        _review(pipeline_dir, error="decomposition summary missing",
+                score=0, **{"pass": False})
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode == 0, result.stderr + result.stdout
+        assert (target / REPORT).exists()
+
+
+    def test_publish_allows_a_nonpassing_error_review_without_a_count(
+            self, pipeline_dir, tmp_path):
+        """A non-passing error row is a recorded failure, not a completion
+        claim (#85): the count check does not apply to it, so it must not
+        strand the batch. The row still carries status "error"."""
+        self._reach_done(pipeline_dir)
+        _write_md(pipeline_dir / f"artifacts/epic-tasks/{SID}-decomposition.md",
+                  {"parent_strat": SID, "critical_path_length": 3,
+                   "decompose_complete": True})
+        _review(pipeline_dir, error="timeout", score=0, **{"pass": False})
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode == 0, result.stderr + result.stdout
+        assert (target / REPORT).exists()
+
+
+    def test_publish_refuses_a_passing_error_review_without_a_count(
+            self, pipeline_dir, tmp_path):
+        """An error row that claims pass: true is indistinguishable from a
+        tampered tree from outside the sandbox: the epic-count gate stays
+        fully strict on it (#85)."""
+        self._reach_done(pipeline_dir)
+        _write_md(pipeline_dir / f"artifacts/epic-tasks/{SID}-decomposition.md",
+                  {"parent_strat": SID, "critical_path_length": 3,
+                   "decompose_complete": True})
+        _review(pipeline_dir, error="timeout", score=0, **{"pass": True})
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode != 0
+        assert "published without an integer epic_count" in (
+            result.stderr + result.stdout)
+
 
     def test_publisher_crash_leaves_previous_target_untouched(
             self, pipeline_dir, tmp_path):
@@ -597,6 +805,7 @@ class TestLateWriterAfterDone:
         assert result.returncode != 0
         assert (target / "tmp/marker").read_text() == "previous tmp"
         assert (target / REPORT).read_text() == "previous report\n"
+
 
     def test_copy_failure_after_report_staged_leaves_target_untouched(
             self, pipeline_dir, tmp_path):
@@ -665,6 +874,7 @@ class TestLateWriterAfterDone:
         (target / REPORT).write_text("previous report\n")
         return target
 
+
     def test_signal_during_swap_rolls_back_and_cleans_stage(
             self, pipeline_dir, tmp_path):
         """TERM after the first tree moved aside restores the previous trees."""
@@ -681,6 +891,7 @@ class TestLateWriterAfterDone:
         assert not (target / "tmp/pipeline-state.yaml").exists()
         assert not list(target.glob(".epic-creator-stage.*"))
 
+
     def test_signal_with_failed_recovery_keeps_the_only_backup(
             self, pipeline_dir, tmp_path):
         """If rollback cannot restore the backup, the stage must survive."""
@@ -694,6 +905,7 @@ class TestLateWriterAfterDone:
         assert len(stages) == 1
         assert (stages[0] / "old/tmp/marker").read_text() == "previous tmp"
         assert "manual recovery" in result.stderr
+
 
     def test_failed_rollback_removal_keeps_backup_untouched(
             self, pipeline_dir, tmp_path):
@@ -731,6 +943,7 @@ class TestLateWriterAfterDone:
         assert not (target / "tmp/marker").exists()
         assert "manual recovery" in result.stderr
 
+
     def test_successful_publish_replaces_tree_and_cleans_stage(
             self, pipeline_dir, tmp_path):
         self._reach_done(pipeline_dir)
@@ -742,6 +955,7 @@ class TestLateWriterAfterDone:
         assert (target / REPORT).exists()
         assert not (target / "artifacts/stale.md").exists()
         assert not list(target.glob(".epic-creator-stage.*"))
+
 
     def test_symlinked_artifact_is_refused(self, pipeline_dir, tmp_path):
         self._reach_done(pipeline_dir)
@@ -755,12 +969,85 @@ class TestLateWriterAfterDone:
         assert "symlink" in result.stderr
         assert not (target / REPORT).exists()
 
+
     def test_completed_run_without_ids_fails_closed(self, pipeline_dir,
                                                     tmp_path):
         self._reach_done(pipeline_dir)
         (pipeline_dir / "tmp/pipeline-all-ids.txt").unlink()
         _, result = _publish_with_post_script(tmp_path, pipeline_dir)
         assert result.returncode != 0
+
+
+def test_epic_name_pattern_parity(tmp_path, monkeypatch):
+    """The host gate's epic-name rule and compute_dag_metrics.find_epics
+    decide the same count — the claim and the tree — on opposite sides of
+    the trust boundary, where importing one from the other is not allowed
+    (see publish-run-report.py's docstring). They are duplicated on
+    purpose; THIS test is the sync hook: if either rule changes, this goes
+    red before the two sides can disagree in production. Corpus from the
+    #110/#118 era: same-key-extension cousins, sidecars, the summary
+    itself, noncanonical digits and branch letters. check_epic_list
+    deliberately matches more loosely (it flags candidates) and
+    repository_resolution's cleanup globs deliberately include sidecar
+    cousins; both are out of parity scope by design."""
+    import compute_dag_metrics
+    monkeypatch.chdir(tmp_path)
+    sid = "RHAISTRAT-9002"
+    corpus = [
+        (f"{sid}-E001.md", True),
+        (f"{sid}-E100.md", True),
+        (f"{sid}-BRANCH-A-E001.md", True),
+        (f"{sid}-E001-ai-signals.md", False),      # sidecar
+        (f"{sid}-decomposition.md", False),          # the summary itself
+        (f"{sid}-E12.md", False),                    # not 3 digits
+        (f"{sid}-E1234.md", False),                  # more than 3 digits
+        (f"{sid}-BRANCH-AB-E001.md", False),         # one branch letter only
+        (f"{sid}-E001.ai-signals.md", False),        # suffix tricks
+        (f"RHAISTRAT-90021-E001.md", False),         # key extension cousin
+        ("RHAISTRAT-9002E001.md", False),            # missing separator
+        (f"{sid}-E001.md\n", False),                  # trailing-newline name
+        (f"{sid}-BRANCH-A-E001.md", None),          # symlinked entry (below)
+        (f"{sid}-E777.md", None),                    # directory (below)
+    ]
+    special = {f"{sid}-BRANCH-A-E001.md", f"{sid}-E777.md"}
+    for name, should_count in corpus:
+        epic_dir = tmp_path / "artifacts" / "epic-tasks"
+        epic_dir.mkdir(parents=True, exist_ok=True)
+        if name in special:
+            # Non-regular entries are not epic files on either side of the
+            # boundary: a symlinked epic and a directory named like one
+            # count nowhere (#85 parity).
+            if name.endswith("E777.md"):
+                (epic_dir / name).mkdir()
+                assert len(compute_dag_metrics.find_epics(sid)) == 0, name
+                assert publisher._count_epic_files(str(tmp_path), sid) == 0, name
+            else:
+                target = epic_dir / "target.md"
+                target.write_text("body\n")
+                (epic_dir / name).symlink_to(target)
+                with pytest.raises(compute_dag_metrics.MetricsError):
+                    compute_dag_metrics.find_epics(sid)
+                with pytest.raises(publisher.ReportError):
+                    publisher._count_epic_files(str(tmp_path), sid)
+            if name.endswith("E777.md"):
+                (epic_dir / name).rmdir()
+            else:
+                (epic_dir / name).unlink()
+                target.unlink()
+            continue
+        (epic_dir / name).write_text("body\n")
+        assert len(compute_dag_metrics.find_epics(sid)) == (
+            1 if should_count else 0), name
+        assert publisher._count_epic_files(str(tmp_path), sid) == (
+            1 if should_count else 0), name
+        (epic_dir / name).unlink()
+
+
+def test_count_epic_files_fails_closed(tmp_path):
+    """A directory that cannot be enumerated is a refusal, not a bypass."""
+    with pytest.raises(publisher.ReportError) as e:
+        publisher._count_epic_files(tmp_path, "RHAISTRAT-1")
+    assert "cannot enumerate artifacts/epic-tasks" in str(e.value)
 
 
 class TestPublisherMatchesGenerator:
@@ -778,6 +1065,7 @@ class TestPublisherMatchesGenerator:
     ]
 
     @pytest.mark.parametrize("summary,review", CASES)
+
     def test_same_rows(self, workdir, summary, review):
         if summary is not None:
             _write_md(workdir / f"artifacts/epic-tasks/{SID}-decomposition.md",
@@ -788,6 +1076,7 @@ class TestPublisherMatchesGenerator:
 
     @pytest.mark.parametrize("review", [{"score": "x", "pass": True},
                                         {"pass": True}])
+
     def test_same_rejections(self, workdir, review):
         _summary(workdir, 7)
         _review(workdir, **review)
@@ -798,6 +1087,7 @@ class TestPublisherMatchesGenerator:
 
     @pytest.mark.parametrize("review", [{"score": 12, "pass": False},
                                         {"score": 13, "pass": True}])
+
     def test_orphan_normal_review_is_rejected(self, workdir, review):
         """A passed/failed row with no summary is one the judge rejects."""
         _review(workdir, **review)
@@ -877,12 +1167,14 @@ class TestFrontmatterBacktracking:
 
     LIMIT = 5.0
 
+
     def test_unterminated_blank_line_payload_is_linear(self, workdir):
         out = _bounded_publisher_call(
             workdir,
             "pub.FRONTMATTER_RE.match('---\\n' + '\\n' * 200000) is None",
             limit=self.LIMIT)
         assert out == {"result": True, "stderr": out["stderr"]}
+
 
     def test_unterminated_payload_in_artifact_is_a_controlled_failure(
             self, workdir):
@@ -915,6 +1207,7 @@ class TestAliasBombs:
             workdir, call, prelude, self.LIMIT, self.MEMORY)
 
     @pytest.mark.parametrize("field", ["error", "score"])
+
     def test_review_values_are_reported_by_type_only(self, workdir, field):
         _summary(workdir, 7)
         self._bomb_md(workdir / f"artifacts/epic-reviews/{SID}-decomp-review.md",
@@ -928,6 +1221,7 @@ class TestAliasBombs:
         assert "list" in str(gen.value)
         assert len(str(gen.value)) < 300
 
+
     def test_epic_count_alias_is_rejected_at_parse_time(self, workdir):
         self._bomb_md(workdir / f"artifacts/epic-tasks/{SID}-decomposition.md",
                       "epic_count")
@@ -940,12 +1234,14 @@ class TestAliasBombs:
         assert "list" in str(gen.value)
         assert len(str(gen.value)) < 300
 
+
     def test_pipeline_state_alias_is_rejected_at_parse_time(self, workdir):
         body = "\n".join(_alias_bomb() + ["phase: *l39", "start_time: x"])
         (workdir / "tmp/pipeline-state.yaml").write_text(body + "\n")
         out = self._bounded(workdir, "pub.load_inputs(sys.argv[1])")
         assert out["error"] == "ReportError"
         assert "not parseable" in out["message"]
+
 
     def test_merge_bomb_in_frontmatter_is_rejected(self, workdir):
         _summary(workdir, 7)
@@ -955,6 +1251,7 @@ class TestAliasBombs:
         out = self._bounded(workdir, "pub.build_row(sys.argv[1], %r)" % SID)
         assert out["error"] == "ReportError"
         assert "unparseable" in out["message"]
+
 
     def test_merge_bomb_in_pipeline_state_is_rejected(self, workdir):
         body = "\n".join(_merge_bomb() + ["<<: *m39", "phase: DONE"])
@@ -967,13 +1264,16 @@ class TestAliasBombs:
         "a: &x [1]\nb: *x\n",
         "<<: {a: 1}\nb: 2\n",
     ])
+
     def test_aliases_and_merge_keys_are_refused_even_when_small(self, text):
         with pytest.raises(yaml.YAMLError):
             publisher.safe_load(text)
 
+
     def test_plain_yaml_still_loads(self):
         assert publisher.safe_load("a: 1\nb: [x, y]\n") == {
             "a": 1, "b": ["x", "y"]}
+
 
     def test_deeply_nested_yaml_is_a_yaml_error(self):
         with pytest.raises(yaml.YAMLError):
@@ -999,6 +1299,7 @@ class TestAliasBombs:
         (_alias_bomb, ["start_time: *l39", "phase: DONE"]),
         (_merge_bomb, ["<<: *m39", "start_time: x", "phase: DONE"]),
     ])
+
     def test_cleanup_path_does_not_expand_a_state_bomb(
             self, workdir, bomb, tail):
         """main()'s failure cleanup re-parses the state; it must stay bounded.
@@ -1016,6 +1317,7 @@ class TestAliasBombs:
         # once for the failed publish, once for the cleanup re-parse
         assert out["result"][1] == ["_NoAliasLoader"] * 2
 
+
     def test_check_report_diagnostics_do_not_repr_containers(self, workdir):
         """The standalone checker names container values by type only."""
         _summary(workdir, 7)
@@ -1031,6 +1333,7 @@ class TestAliasBombs:
         assert all(len(p) < 300 for p in problems)
         assert any("<list>" in p for p in problems)
 
+
     def test_long_string_error_is_still_copied(self, workdir):
         _summary(workdir, 7)
         _review(workdir, error="timeout " * 50, score=0, **{"pass": False})
@@ -1040,6 +1343,7 @@ class TestAliasBombs:
 
 
 class TestGeneratorHardening:
+
     def test_remove_report_refuses_symlinked_parent(self, workdir, capsys):
         outside = workdir / "outside"
         outside.mkdir()
@@ -1052,6 +1356,7 @@ class TestGeneratorHardening:
         assert victim.read_text() == "keep me\n"
         assert "symlink" in capsys.readouterr().err
 
+
     def test_remove_report_still_removes_regular_report(self, workdir):
         path = workdir / REPORT
         path.parent.mkdir(parents=True)
@@ -1060,6 +1365,7 @@ class TestGeneratorHardening:
         assert not path.exists()
 
     @pytest.mark.parametrize("content", [b"\xff\xfe\x00bad", b"{{: ["])
+
     def test_check_reports_undecodable_report_as_problem(self, workdir,
                                                          content):
         path = workdir / REPORT
@@ -1067,6 +1373,7 @@ class TestGeneratorHardening:
         path.write_bytes(content)
         problems = grr.check_report(REPORT, [SID])
         assert len(problems) == 1
+
 
     def test_check_reports_unreadable_report_as_problem(self, workdir,
                                                         monkeypatch):
@@ -1096,6 +1403,7 @@ class TestCheckReportBombs:
         _alias_bomb() + ["total: *l39"],
         _merge_bomb() + ["total: 1"],
     ], ids=["alias-bomb", "merge-bomb"])
+
     def test_bombed_report_is_refused_in_bounded_time(self, workdir, lines):
         _summary(workdir, 7)
         path = workdir / REPORT
@@ -1116,6 +1424,7 @@ class TestZeroStrategyRun:
         (workdir / "tmp/pipeline-state.yaml").write_text(yaml.dump({
             "phase": "DONE", "batch_size": 25, "start_time": START}))
 
+
     def test_generator_empty_ids_file_writes_empty_report(
             self, workdir, monkeypatch):
         (workdir / "tmp/pipeline-all-ids.txt").write_text("")
@@ -1125,6 +1434,7 @@ class TestZeroStrategyRun:
         assert report["total"] == 0
         assert report["results"] == []
 
+
     def test_generator_missing_ids_file_still_fails(
             self, workdir, monkeypatch, capsys):
         (workdir / "tmp/pipeline-all-ids.txt").unlink()
@@ -1133,6 +1443,7 @@ class TestZeroStrategyRun:
         assert exc.value.code == 1
         assert "No IDs to report on" in capsys.readouterr().err
         assert not (workdir / REPORT).exists()
+
 
     def test_publisher_empty_ids_file_writes_empty_report(self, workdir):
         self._state(workdir)
@@ -1144,6 +1455,7 @@ class TestZeroStrategyRun:
         report = yaml.safe_load((workdir / REPORT).read_text())
         assert report["total"] == 0
         assert report["results"] == []
+
 
     def test_publisher_missing_ids_file_still_fails(self, workdir):
         self._state(workdir)
@@ -1162,6 +1474,21 @@ class TestZeroStrategyRun:
                         ignore=shutil.ignore_patterns("__pycache__"))
         return _pipeline(workdir, "init")
 
+
+    def test_init_discards_stale_retry_list(self, pipeline_dir):
+        """A retry list from a previous run must not survive init: a fresh
+        collection treats an existing one as an interrupted collection and
+        would trust a stale set (#85)."""
+        ids = pipeline_dir / "tmp/pipeline-retry-ids.txt"
+        ids.write_text("RHAISTRAT-9002\n")
+        tmp_file = pipeline_dir / "tmp/pipeline-retry-ids.txt.tmp"
+        tmp_file.write_text("RHAISTRAT-9003\n")
+        result = self._init(pipeline_dir)
+        assert result.returncode == 0, result.stderr
+        assert not ids.exists()
+        assert not tmp_file.exists()
+
+
     def test_init_discards_stale_empty_ids_file(self, pipeline_dir):
         """A stale empty ids file must not satisfy REPORT before discovery."""
         ids = pipeline_dir / "tmp/pipeline-all-ids.txt"
@@ -1169,10 +1496,10 @@ class TestZeroStrategyRun:
         result = self._init(pipeline_dir)
         assert result.returncode == 0, result.stderr
         assert not ids.exists()
-        assert _pipeline(pipeline_dir, "set-phase", "REPORT").returncode == 0
-        result = _pipeline(pipeline_dir, "run-phase")
-        assert result.returncode != 0
-        assert "No IDs to report on" in result.stderr
+        result = _pipeline(pipeline_dir, "set-phase", "REPORT")
+        assert result.returncode == 1
+        assert "zero-strategy" in result.stderr
+        assert _pipeline(pipeline_dir, "get-phase").stdout.strip() == "INIT"
         assert not (pipeline_dir / "artifacts/decompose-runs").exists() or \
             not list((pipeline_dir / "artifacts/decompose-runs").glob("*"))
 
@@ -1189,6 +1516,7 @@ class TestZeroStrategyRun:
         assert len(report) == 1
         assert yaml.safe_load(report[0].read_text())["total"] == 0
 
+
     def test_post_script_publishes_empty_report(self, pipeline_dir, tmp_path):
         (pipeline_dir / "tmp/pipeline-all-ids.txt").write_text("")
         assert _pipeline(pipeline_dir, "run-phase").returncode == 0
@@ -1199,3 +1527,36 @@ class TestZeroStrategyRun:
         report = yaml.safe_load((target / REPORT).read_text())
         assert report["total"] == 0
         assert report["results"] == []
+
+
+def test_publish_gate_refuses_pass_true_without_count(tmp_path):
+    """A pass:true review with epic files on disk and no verifiable
+    epic_count must not reach Jira uncounted (#85)."""
+    epic_dir = tmp_path / "artifacts" / "epic-tasks"
+    rev_dir = tmp_path / "artifacts" / "epic-reviews"
+    epic_dir.mkdir(parents=True)
+    rev_dir.mkdir(parents=True)
+    (epic_dir / "RHAISTRAT-1-E001.md").write_text("body\n")
+    _write_md(rev_dir / "RHAISTRAT-1-decomp-review.md",
+              {"strat_id": "RHAISTRAT-1", "score": 14, "pass": True,
+               "error": "launch cap: REVISE_DECOMP"})
+
+    row = {"strat_id": "RHAISTRAT-1", "status": "error"}
+    with pytest.raises(publisher.ReportError):
+        publisher.check_published_epic_files(str(tmp_path), [row])
+
+
+def test_publish_gate_exempts_non_passing_error_row(tmp_path):
+    """A recorded failure that submit.py will never act on stays exempt
+    even with an unverifiable count (#85)."""
+    epic_dir = tmp_path / "artifacts" / "epic-tasks"
+    rev_dir = tmp_path / "artifacts" / "epic-reviews"
+    epic_dir.mkdir(parents=True)
+    rev_dir.mkdir(parents=True)
+    (epic_dir / "RHAISTRAT-1-E001.md").write_text("body\n")
+    _write_md(rev_dir / "RHAISTRAT-1-decomp-review.md",
+              {"strat_id": "RHAISTRAT-1", "score": 0, "pass": False,
+               "error": "launch cap: REVISE_DECOMP"})
+
+    row = {"strat_id": "RHAISTRAT-1", "status": "error"}
+    publisher.check_published_epic_files(str(tmp_path), [row])  # no raise

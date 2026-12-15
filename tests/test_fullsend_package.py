@@ -71,6 +71,13 @@ def _fixture(iteration, *, phase="DONE", report=True):
         (repo / "artifacts" / directory).mkdir()
         (repo / "artifacts" / directory / name).write_text(
             "---\n" + yaml.safe_dump(data) + "---\nbody\n", encoding="utf-8")
+    # The publish-side count gate (#85) requires the tree to carry the
+    # claimed epics, so the fixture must write them.
+    for i in range(1, 8):
+        (repo / "artifacts" / "epic-tasks"
+         / f"{STRAT_ID}-E{i:03d}.md").write_text(
+            "---\n" + yaml.safe_dump({"epic_id": f"{STRAT_ID}-E{i:03d}"})
+            + "---\nbody\n", encoding="utf-8")
     if report:
         (repo / RUN_REPORT).write_text(
             "review:\n  pass: false\n", encoding="utf-8"
@@ -564,6 +571,59 @@ def test_repository_skill_layout():
         assets = [(skill / relative).resolve() for skill in skills]
         assert all(repo in asset.parents for asset in assets)
         assert len({asset.read_bytes() for asset in assets}) == 1
+
+
+def test_production_harness_pins_blocking_enforcement():
+    """#85: the production sandbox env must carry the blocking knob and the
+    cap. Only the eval child was pinned before; deleting these keys from
+    the composed base would have stayed green (council review on a69b168)."""
+    sandbox = HARNESS["env"]["sandbox"]
+    assert sandbox["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
+    assert sandbox["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"] == "20"
+
+
+def test_settings_env_pins_blocking_enforcement():
+    """#85: the legacy claude-direct runner's enforcement point is
+    .claude/settings.json inside the clone; pin that it parses and
+    carries the knob and cap."""
+    config = json.loads((ROOT / ".claude" / "settings.json").read_text())
+    env = config["env"]
+    assert env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
+    assert env["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"] == "20"
+
+
+def test_native_eval_yaml_pins_blocking_enforcement():
+    """#85 (qodo): the native claude-code eval leg generates per-case
+    settings.json files that do not inherit this repo's .claude/settings.json
+    env block, so blocking dispatch must be injected via execution.env —
+    otherwise the native leg runs an unenforced dispatcher. Keep both the
+    background knob and the concurrency cap pinned here."""
+    config = yaml.safe_load((ROOT / "eval" / "epic-decompose.yaml").read_text())
+    env = config["execution"]["env"]
+    assert env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
+    assert env["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"] == "20"
+
+
+def test_blocking_protocol_prose_pins():
+    """#85: the load-bearing prose must never quietly regress. The judge
+    suite catches this only on-demand; these pins make CI fail first.
+    Minimal string pins only — wider phrase-matching would be brittle."""
+    for path in [ROOT / "CLAUDE.md", *(ROOT / "skills").rglob("*")]:
+        if path.is_file() and path.suffix in (".md", ".txt", ".yaml", ".yml"):
+            assert "wait-for-wave" not in path.read_text(encoding="utf-8"), path
+    prompts_dir = ROOT / "skills" / "epic-decompose" / "prompts"
+    assert sorted(p.name for p in prompts_dir.glob("*.md")) == [
+        "decompose-agent.md", "fetch-agent.md", "resolve-agent.md",
+        "review-agent.md", "revise-agent.md"]
+    for prompt in prompts_dir.glob("*.md"):
+        assert "DONE" not in prompt.read_text(encoding="utf-8"), prompt
+    # #104 (case-009): the dispatcher must never rationalize a below-
+    # threshold strategy into inline work. The unconditional rule is
+    # pinned so it cannot quietly regress.
+    skill = (ROOT / "skills" / "epic-decompose" / "SKILL.md").read_text(
+        encoding="utf-8")
+    assert "a one-agent wave is still a wave" in skill
+    assert "only agents author artifacts" in skill
 
 
 def _compact_hook_commands(path):

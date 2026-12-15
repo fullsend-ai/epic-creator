@@ -266,6 +266,21 @@ class TestCli:
         assert self._run(monkeypatch) == 2
 
 
+    def test_symlinked_epic_does_not_stop_the_others(self, tmp_dir,
+                                                      monkeypatch):
+        bad, good = "RHAISTRAT-9101", "RHAISTRAT-9102"
+        target = os.path.join(tmp_dir, "target.md")
+        with open(target, "w") as f:
+            f.write("---\nepic_id: RHAISTRAT-9101-E001\ndependencies: []\n---\n")
+        os.symlink(target, os.path.join(DIR, f"{bad}-E001.md"))
+        _summary(epic_count=9, cpl=9, sid=bad)
+        _epic("E001", sid=good)
+        _epic("E002", ["E001"], sid=good)
+        path = _summary(epic_count=2, cpl=1, sid=good)
+        assert self._run(monkeypatch, bad, good) == 1
+        data, _ = read_frontmatter(path)
+        assert data["critical_path_length"] == 2
+
 class TestPipelineHook:
     @pytest.mark.parametrize("phase,ids_file", [
         ("DECOMPOSE", "tmp/pipeline-active-ids.txt"),
