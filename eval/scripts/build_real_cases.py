@@ -61,7 +61,7 @@ COMPONENTS_COMMENT = (
     "# .context/rhai-components.txt. Mirrored here because check judges only\n"
     "# receive outputs + annotations, and .context is provisioned input rather\n"
     "# than a collected output. Epic frontmatter 'component' must be one of these\n"
-    "# (decompose-agent.md:61; submit.py validate_component strips anything else).\n"
+    "# (workloads/policies/rhai/v1/decompose.md — Component name constraint; submit.py validate_component strips anything else).\n"
 )
 
 PUBLIC_HOSTS = {"github.com", "docs.redhat.com", "www.redhat.com", "access.redhat.com"}

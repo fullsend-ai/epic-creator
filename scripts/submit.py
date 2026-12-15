@@ -380,8 +380,6 @@ def _get_strat_assignee(server, user, token, strat_id):
 # of failure — a found issue is adopted, a provably-obsent one is
 # superseded and the create proceeds with retry_ambiguous=False.
 
-JOURNAL_DIR = os.path.join("artifacts", "submission-journal")
-
 
 def _journal_path(strat_id, artifacts_dir="artifacts"):
     if not re.fullmatch(r"[A-Z][A-Z0-9]*-\d+", strat_id):
@@ -476,6 +474,7 @@ def _reconcile_ambiguous_intent(server, user, token, strat_id, epic_id,
         adopted = issues[0]["key"]
         _journal_append(strat_id, {"stage": "adopt", "epic_id": epic_id,
                                    "jira_key": adopted,
+                                   "title": intent.get("title"),
                                    "ts": _now_iso()}, artifacts_dir)
         return adopted
     _journal_append(strat_id, {"stage": "supersede", "epic_id": epic_id,
@@ -533,15 +532,26 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None, artifac
         # Recover from a confirmed receipt/adopt that never made it to
         # frontmatter (crash between receipt and frontmatter update).
         # The journal is authoritative; restore the key before deciding
-        # to create. Check plan identity (title) and artifacts_dir to avoid
-        # adopting an old plan's receipt onto a new plan with same E00N ids.
-        # (finding f_0a2ccbfd07ce51bf, E2)
+        # to create. Plan identity (E2): the NEWEST receipt/adopt for
+        # this epic must carry this plan's title, and a later
+        # unconfirmed intent defers to the reconcile step below — an old
+        # plan's receipt (regenerated E00N ids after a re-decomposition)
+        # is never adopted onto a new plan. Records without a title
+        # (journals predating E2) keep the unconditional recovery.
+        # (finding f_0a2ccbfd07ce51bf)
         if not entry["jira_key"]:
             for rec in reversed(_journal_read(strat_id, artifacts_dir)):
-                if rec.get("epic_id") == epic_id and rec.get("stage") in ("receipt", "adopt"):
-                    # Plan identity: title must match, or no later unconfirmed intent
+                if rec.get("epic_id") != epic_id:
+                    continue
+                stage = rec.get("stage")
+                if stage == "intent":
+                    # A later unconfirmed intent exists: recovery must
+                    # not adopt an older receipt — reconcile decides.
+                    break
+                if stage in ("receipt", "adopt"):
                     if rec.get("title") and rec.get("title") != entry["title"]:
-                        continue
+                        # Another plan's confirmed create: not ours.
+                        break
                     last_key = rec.get("jira_key")
                     if last_key:
                         print(f"  Recovered {last_key} <- {epic_id} "
@@ -554,7 +564,7 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None, artifac
                                   f"for {epic_id}: {e}", file=sys.stderr)
                         entry["jira_key"] = last_key
                         id_to_jira_key[epic_id] = last_key
-                        break
+                    break
             if entry["jira_key"]:
                 print(f"  SKIP {entry['jira_key']} <- {epic_id} "
                       f"(recovered from journal)")
@@ -635,10 +645,14 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None, artifac
             errors += 1
             break  # Stop on first failure — don't create orphans
 
-        # Receipt (ADR 0165): confirmed acceptance of the create.
+        # Receipt (ADR 0165): confirmed acceptance of the create. The
+        # title records which plan's create was confirmed (E2): after a
+        # re-decomposition regenerates the same E00N ids, an old plan's
+        # receipt must not be recovered onto the new plan.
         _journal_append(strat_id, {"stage": "receipt",
                                    "epic_id": epic_id,
                                    "jira_key": jira_key,
+                                   "title": entry["title"],
                                    "ts": _now_iso()})
 
         # Persist jira_key to frontmatter immediately — this is the
@@ -1105,6 +1119,18 @@ def _recheck_live_source(server, user, token, strat_id, workload,
     if not recorded:
         return (f"{strat_id}: no source_fingerprint under a bound "
                 f"workload ({workload.get('id')}); re-fetch and re-plan")
+    # The fingerprint's components payload exists only in repository
+    # mode, so a fetch/submit flag mismatch would read as a content
+    # change. Say what actually happened (jctanner E8) — the artifacts
+    # record the flag the fetch ran with.
+    recorded_repo_mode = (source_fm or {}).get("source_repository_mode")
+    if recorded_repo_mode is not None and \
+            bool(recorded_repo_mode) != repository_mode():
+        return (f"{strat_id}: repository mode differs between fetch "
+                f"({bool(recorded_repo_mode)}) and submit "
+                f"({repository_mode()}) — the components payload is "
+                f"part of the fingerprint; re-run submit with "
+                f"EPIC_CREATOR_REPOSITORY_MODE matching fetch")
     body, _ = resolve_source_body(live, workload,
                                   server=server, user=user, token=token)
     components = None
@@ -1273,7 +1299,8 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
     # Phase 1: Create epic issues as children of strategy (idempotent)
     print("  Phase 1: Creating epics...")
     id_to_jira_key, errors = _create_epics(server, user, token, plan,
-                                           strat_id, assignee_id)
+                                           strat_id, assignee_id,
+                                           artifacts_dir=artifacts_dir)
     created = len(id_to_jira_key) - sum(
         1 for e in plan if e["jira_key"])
 
@@ -1407,6 +1434,18 @@ def main():
         # ours to publish. E4: refuse stateless submission of workload-tagged
         # plans when state file is missing (legacy fallback would bypass all gates).
         workload = _current_workload()
+        # strat_id reaches a JQL clause on the reconcile path; validate
+        # it against the bound workload's id_pattern (jctanner E8). A
+        # legacy run keeps main's RHAISTRAT-only scope, mirroring
+        # _find_submittable_strats.
+        id_pattern = (((workload or {}).get("source") or {})
+                      .get("id_pattern") or r"RHAISTRAT-\d+")
+        if not re.fullmatch(id_pattern, strat_id):
+            print(f"  ERROR: {strat_id!r} does not match the "
+                  f"id_pattern {id_pattern}; refusing to submit",
+                  file=sys.stderr)
+            total_errors += 1
+            continue
         # Check stateless workload-tagged plan before workload branch
         strat_path = os.path.join(args.artifacts_dir, "strat-tasks",
                                   f"{strat_id}.md")

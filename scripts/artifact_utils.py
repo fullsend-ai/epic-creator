@@ -83,6 +83,13 @@ SCHEMAS = {
             "required": False,
             "pattern": "^[0-9a-f]{64}$",
         },
+        # Repository mode the fetch ran under: the fingerprint's
+        # components payload exists only in repository mode, so submit
+        # compares the flag to explain (not misread) a mismatch.
+        "source_repository_mode": {
+            "type": "bool",
+            "required": False,
+        },
     },
     "epic-task": {
         "epic_id": {

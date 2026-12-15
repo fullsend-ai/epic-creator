@@ -253,3 +253,51 @@ class TestBoundSourceDigestIsWholeFile:
         assert ps.check_binding({
             **_bound_state("FETCH"),
             "source_digests": {"RHAISTRAT-1": bound}})
+
+
+class TestNextActionAroundFetch:
+    """E6: pin the FETCH boundary through next-action — the wave-stall
+    (fixed in ae21ab2) was next-action refusing freshly fetched sources
+    that advance() had not bound yet. These are the unit contracts the
+    e2es proved but no test pinned."""
+
+    def _run_next_action(self):
+        import contextlib
+        import io
+        import pipeline_state as ps
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            ps.cmd_next_action([])
+        return yaml.safe_load(buf.getvalue())
+
+    def test_next_action_during_fetch_dispatches_fetch(self, workdir):
+        """Sources not yet fetched are unbound by construction; the
+        dispatch must launch the fetch wave, not refuse on binding."""
+        (workdir / "tmp/pipeline-active-ids.txt").write_text(
+            "RHAISTRAT-1234\n")
+        import pipeline_state as ps
+        ps._save_state(_bound_state(phase="FETCH"))
+        out = self._run_next_action()
+        assert out["action"] == "launch_wave"
+        assert out["agents"][0]["prompt_file"].endswith("fetch-agent.md")
+
+    def test_next_action_after_fresh_fetch_dispatches_decompose(self, workdir):
+        """A freshly fetched source exists but is not bound until FETCH
+        completes: next-action must advance (binding the digests) and
+        dispatch the decompose wave under the workload's policies."""
+        (workdir / "tmp/pipeline-active-ids.txt").write_text(
+            "RHAISTRAT-1234\n")
+        (workdir / "artifacts/strat-tasks/RHAISTRAT-1234.md").write_text(
+            "fetched strategy\n")
+        import pipeline_state as ps
+        ps._save_state(_bound_state(phase="FETCH"))
+        out = self._run_next_action()
+        assert out["action"] == "launch_wave"
+        agent = out["agents"][0]
+        assert agent["prompt_file"].endswith("decompose-agent.md")
+        # The workload's policy is bound into the agent vars (ADR 0166).
+        assert ("POLICY_FILE=workloads/policies/rhai/v1/decompose.md"
+                in agent["vars"])
+        # The advance bound the freshly fetched source.
+        state = ps._load_state()
+        assert "RHAISTRAT-1234" in state["source_digests"]

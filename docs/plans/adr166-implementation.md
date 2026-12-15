@@ -2,8 +2,8 @@
 
 - **ADR:** fullsend#9965 — `docs/ADRs/0166-descriptor-driven-planning-workloads.md` (`0bf7497bf`)
 - **Issue:** AISDLC-61 — Epic Creator
-- **Status:** Draft 2026-12-03
-- **PR:** fullsend-ai/epic-creator#84 — `jira/AISDLC-61-pluggable-workloads` from `main@1ae6c8b`
+- **Status:** Implemented — in review (drafted 2026-12-03, updated 2026-12-15)
+- **PR:** fullsend-ai/epic-creator#84 — `jira/AISDLC-61-pluggable-workloads`, rebased onto `main@ea3b9a6`
 - **Handoff:** `HANDOFF.md` in this ticket folder
 
 ## Goal
@@ -64,7 +64,12 @@ Genuinely Epic-Creator-specific: the canonical-components vocabulary and the per
 - Wire `scoring.yaml` thresholds into code that previously held literals.
 
 ### 5. Stage integration
-- Entry: `--workload ID` (omission = legacy single-workload — same flow, `rhaistrat-strategy` values).
+- Entry: `--workload ID`, or selection path 3 — with no flag, the first
+  fetched ticket's `(project, issue_type)` selects the descriptor that
+  declares the pair (a Feature selects `rhaistrat-strategy` through its
+  descriptor; an unclaimed pair refuses loudly). Omission no longer
+  means the unbound legacy flow; only a run with no workload evidence
+  in state runs legacy.
 - State: workload id/version/descriptor digest + policy digests + source revision; boundary re-checks.
 - Cross-stage handoff + selection/binding wired as above.
 
@@ -74,13 +79,22 @@ Genuinely Epic-Creator-specific: the canonical-components vocabulary and the per
 
 ### Freshness check granularity (deliberate)
 
-The submission-time live recheck compares Jira's issue-level `updated`
-timestamp against the one recorded at fetch. Any touch — including a
-comment — refuses submission with a re-fetch instruction. That is the
-chosen fail-closed direction: a content-hash comparison would need the
-live ADF to convert to markdown byte-identically to the fetched file,
-which is fragile; a false refusal costs one re-fetch, a missed drift
-costs a wrong submission.
+**Superseded draft model (2026-12-03):** the original design compared
+Jira's issue-level `updated` timestamp against the one recorded at
+fetch, refusing submission on any touch — including a comment. It was
+replaced during implementation: it depended on a field nothing else
+consumed and refused runs the content did not justify.
+
+**Implemented model — content fingerprint:** fetch records a
+`source_fingerprint`: a digest of exactly what the run consumed
+(title, status, priority, components, links, the mode-resolved body,
+and human-controlled labels — station-written labels excluded). The
+submission-time live recheck recomputes the digest from the live issue
+with the same body resolver and compares. A human edit refuses
+submission with a re-fetch instruction; our own label writes do not
+trip it; no timestamps. The fetch's repository-mode flag is recorded
+alongside (`source_repository_mode`) so a fetch/submit flag mismatch
+is named as such instead of misread as a content change.
 
 ## Known residual
 
@@ -98,10 +112,29 @@ ARTIFACT_TEMPLATE dispatch injection, and the submission-time live
 recheck are implemented.
 
 ## Open after this PR
-- Nothing owed to the ADR beyond what the plan's milestones build.
-  The derivable-defaults principle ("optional with defaults — for
+
+- **Plan provenance (still owed to the ADR's live-recheck companion
+  guarantee):** a re-fetch rebinds the source, but same-workload
+  leftovers downstream (decompose/review) can complete from an
+  earlier plan; the live recheck refuses to publish it at submit, so
+  the damage is bounded to wasted work, but the plan-vs-source
+  identity is not stamped into downstream artifacts. Tracked
+  follow-up (jctanner round-2 #1): stamp the source digest into
+  decompose/review outputs or purge them on re-fetch.
+- The derivable-defaults principle ("optional with defaults — for
   example, `id_pattern` derives from `project`") is satisfied on day
   one: the loader fills absent keys from `workloads/_defaults.yaml`
   before validation. Per-workload discovery is decided but deferred
   (per the ADR: "today the caller still supplies the query, and
   moving it into the descriptor is follow-up work").
+
+## Deviations from the ADR
+
+- **Selection by omission.** ADR 0166 ("By omission: the run binds
+  `rhaistrat-strategy`") says an unflagged run binds the Feature
+  workload. Implemented behavior (selection path 3): with no flag, the
+  first fetched ticket's `(project, issue_type)` selects the descriptor
+  declaring that pair — a Feature selects `rhaistrat-strategy`, an
+  Initiative selects `rhai-initiative`, an unclaimed pair refuses
+  loudly. The implemented behavior is the sensible one (the review
+  endorsed it); an ADR annotation is proposed to record it.

@@ -6,6 +6,10 @@ Usage:
     python3 scripts/fetch_strategy.py fetch-one <source-id> [--reprocess]
 """
 
+# PEP 604 unions appear in annotations only (workload.py's included): the
+# future import keeps a Python 3.9 host on the legacy fetch path alive.
+from __future__ import annotations
+
 import hashlib
 import json
 import http.client
@@ -39,15 +43,12 @@ def _jira_fields():
     only in repository mode. project and issuetype are always present:
     selection path 3 (ADR 0166) names the workload from the ticket's
     (project, issue_type), so the pair must arrive with every ticket;
-    the door re-checks it against the bound descriptor. ``updated``
-    remains read only under a bound workload.
+    the door re-checks it against the bound descriptor.
     """
     fields = ["summary", "description", "labels", "issuelinks",
               "status", "priority", "attachment", "project", "issuetype"]
     if _repository_mode():
         fields.insert(3, "components")
-    if _current_workload():
-        fields.append("updated")
     return fields
 
 
@@ -80,13 +81,16 @@ def _find_strategy_attachment(attachments, key, workload=None):
     RHAISTRAT-NNNN-strategy.md).
     When multiple exist (e.g. re-uploaded revisions), returns the most
     recently created one.
+    An attachment that Jira reports as empty (size 0) is not a strategy
+    body: treating it as missing skips the ticket instead of planning on
+    an empty document (jctanner E8).
     Returns (filename, content_url, size) or None.
     """
     candidates = []
     pattern = re.compile(_attachment_name_pattern(key, workload))
     for a in (attachments or []):
         fn = a.get("filename", "")
-        if pattern.match(fn):
+        if pattern.match(fn) and a.get("size", 0):
             candidates.append(a)
     if not candidates:
         return None
@@ -219,28 +223,9 @@ def resolve_source_body(issue_data, workload, server=None, user=None,
     key = issue_data["key"]
     fields = issue_data["fields"]
     description = _plain_description(fields)
-    mode = (workload.get("source", {}).get("content", "combined")
-            if workload else
-            # Legacy flow guarantee: no bound workload keeps today's
-            # exact behavior — named attachment when present, else
-            # description.
-            "attachment-else-description")
-    wid = (workload or {}).get("id")
-    attachments = fields.get("attachment", [])
-    attach_info = _find_strategy_attachment(attachments, key, workload)
-    attachment_source = None
-
-    def _download(ainfo):
-        fn, url, size = ainfo
-        content = download_attachment(url, user, token, server=server)
-        return fn, content.decode("utf-8", errors="replace").strip()
-
     # Planning content comes from the workload's `content` mode
     # (ADR 0166): combined, description, attachment, or
     # attachment-else-description.
-    attachment_source = None
-    attachments = fields.get("attachment", [])
-    attach_info = _find_strategy_attachment(attachments, key, workload)
     if workload:
         mode = workload.get("source", {}).get("content", "combined")
     else:
@@ -248,6 +233,9 @@ def resolve_source_body(issue_data, workload, server=None, user=None,
         # behavior — named attachment when present, else description.
         mode = "attachment-else-description"
     wid = (workload or {}).get("id")
+    attachments = fields.get("attachment", [])
+    attach_info = _find_strategy_attachment(attachments, key, workload)
+    attachment_source = None
 
     def _download(ainfo):
         fn, url, size = ainfo
@@ -274,16 +262,29 @@ def resolve_source_body(issue_data, workload, server=None, user=None,
                 f"{key}: failed to download strategy attachment "
                 f"{attach_info[0]} (content mode is attachment for "
                 f"workload {wid}): {e}")
+        if not attach_body.strip():
+            # An empty or whitespace-only attachment is missing content
+            # (jctanner E8): planning on an empty document is worse than
+            # refusing — same terminal outcome as no attachment at all.
+            raise SystemExit(
+                f"{key}: strategy attachment {attach_fn} is empty and "
+                f"content mode is attachment for workload {wid}")
         description = attach_body
         attachment_source = attach_fn
     elif mode == "attachment-else-description":
         if attach_info and server and user and token:
             try:
                 attach_fn, attach_body = _download(attach_info)
-                description = attach_body
-                attachment_source = attach_fn
-                print(f"  {key}: using attachment {attach_fn} "
-                      f"as strategy body", file=sys.stderr)
+                if attach_body.strip():
+                    description = attach_body
+                    attachment_source = attach_fn
+                    print(f"  {key}: using attachment {attach_fn} "
+                          f"as strategy body", file=sys.stderr)
+                else:
+                    # Empty attachment: fall back to the description
+                    # rather than planning on an empty document.
+                    print(f"  {key}: WARNING: attachment {attach_fn} is "
+                          f"empty, using description", file=sys.stderr)
             except (urllib.error.HTTPError, urllib.error.URLError,
                     ValueError, UnicodeDecodeError) as e:
                 print(f"  {key}: WARNING: failed to download attachment "
@@ -393,6 +394,11 @@ def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
         # no timestamps, no self-tripping on our own label writes.
         frontmatter["source_fingerprint"] = content_fingerprint(
             fields, description, components, workload)
+        # The fingerprint's components payload exists only in repository
+        # mode, so a fetch/submit flag mismatch would read as a content
+        # change. Record the flag so the refusal can say what actually
+        # happened (jctanner E8).
+        frontmatter["source_repository_mode"] = _repository_mode()
     if attachment_source:
         frontmatter["attachment_source"] = attachment_source
 
@@ -620,6 +626,23 @@ def cmd_fetch(args):
         print(f"Skipped {attachment_skipped} strategies with missing "
               "attachments", file=sys.stderr)
 
+    # Skip accounting is data, not stderr chatter (jctanner E8): a batch
+    # where every strategy skipped would otherwise look like a green
+    # `total: 0` report forever. The run report picks this up; writing
+    # only on skips (and clearing otherwise) keeps a stale file from an
+    # earlier run leaking into the next report.
+    skips = {"processed_label": processed_skipped,
+             "existing_epics": skipped,
+             "uncheckable_epics": failed_checks,
+             "missing_attachment": attachment_skipped}
+    os.makedirs("tmp", exist_ok=True)
+    skips_path = "tmp/fetch-skips.yaml"
+    if any(skips.values()):
+        with open(skips_path, "w") as f:
+            yaml.dump(skips, f, default_flow_style=False, sort_keys=True)
+    elif os.path.exists(skips_path):
+        os.remove(skips_path)
+
     # Complete all skip checks before writing any new strategy inputs or IDs.
     for issue in selected:
         key = issue["key"]
@@ -671,50 +694,71 @@ def cmd_fetch_one(args):
     issue = _fetch_issue(server, user, token, opts.key)
     if not issue:
         raise JiraReadError(f"Jira did not return strategy {opts.key}.")
-    # skip_policy (ADR 0166) applies to explicit IDs too: an already
-    # processed issue is not re-fetched unless the caller insists.
-    workload = _current_workload()
-    if workload is None:
-        workload = _auto_select_workload(issue)
-    # Content-mode attachment with a missing attachment is a terminal
-    # skip (ADR 0166) — the refusal marker stops the wave instead of
-    # leaving the dispatcher polling a file that will never exist.
-    if workload and workload.get("source", {}).get("content",
-                                                   "combined") == "attachment" \
-            and not _find_strategy_attachment(
-                issue["fields"].get("attachment"), opts.key, workload):
-        _write_fetch_refusal(
-            opts.key,
-            f"{opts.key}: strategy attachment missing (content mode is "
-            f"attachment for workload {workload.get('id')}) — skip")
-        raise SystemExit(
-            f"{opts.key}: strategy attachment missing (content mode is "
-            f"attachment for workload {workload.get('id')})")
-    _guard_reprocess(opts.reprocess, key=opts.key)
+    # Every terminal fetch-one failure leaves a refusal marker
+    # (jctanner E8): door checks, an unclaimed (project, issue_type)
+    # pair, and download failures are as terminal as the skip-policy
+    # refusals — without a marker the FETCH wave polls a strategy file
+    # that will never appear. Transport failures fetching the issue
+    # itself keep their retry semantics and are not marked.
+    try:
+        # skip_policy (ADR 0166) applies to explicit IDs too: an already
+        # processed issue is not re-fetched unless the caller insists.
+        workload = _current_workload()
+        if workload is None:
+            workload = _auto_select_workload(issue)
+        # Content-mode attachment with a missing attachment is a terminal
+        # skip (ADR 0166) — the refusal marker stops the wave instead of
+        # leaving the dispatcher polling a file that will never exist.
+        if workload and workload.get("source", {}).get("content",
+                                                       "combined") == "attachment" \
+                and not _find_strategy_attachment(
+                    issue["fields"].get("attachment"), opts.key, workload):
+            _write_fetch_refusal(
+                opts.key,
+                f"{opts.key}: strategy attachment missing (content mode is "
+                f"attachment for workload {workload.get('id')}) — skip")
+            raise SystemExit(
+                f"{opts.key}: strategy attachment missing (content mode is "
+                f"attachment for workload {workload.get('id')})")
+        _guard_reprocess(opts.reprocess, key=opts.key)
 
-    def _refuse(message):
-        # A refusal is a TERMINAL outcome for the wave (qodo #3): the
-        # dispatcher's file-based check reads the marker instead of
-        # polling for a strategy file that will never appear.
-        _write_fetch_refusal(opts.key, message)
-        raise SystemExit(message)
+        def _refuse(message):
+            # A refusal is a TERMINAL outcome for the wave (qodo #3): the
+            # dispatcher's file-based check reads the marker instead of
+            # polling for a strategy file that will never appear.
+            _write_fetch_refusal(opts.key, message)
+            raise SystemExit(message)
 
-    if workload and not opts.reprocess:
-        src = workload.get("source", {})
-        plabel = src.get("processed_label")
-        if (src.get("skip_policy") == "processed-label" and plabel
-                and plabel in (issue["fields"].get("labels") or [])):
-            _refuse(f"{opts.key}: already processed ({plabel}); pass "
-                    "--reprocess to fetch it again")
-        if src.get("skip_policy") == "child-epics":
-            if _has_existing_epics(issue, server, user, token):
-                _refuse(f"{opts.key}: already has linked epics "
-                        "(skip_policy: child-epics); pass --reprocess to "
-                        "fetch it anyway")
-    if workload is not None:
-        path = _write_strategy(issue, server=server, user=user, token=token, workload=workload)
-    else:
-        path = _write_strategy(issue, server=server, user=user, token=token)
+        if workload and not opts.reprocess:
+            src = workload.get("source", {})
+            plabel = src.get("processed_label")
+            if (src.get("skip_policy") == "processed-label" and plabel
+                    and plabel in (issue["fields"].get("labels") or [])):
+                _refuse(f"{opts.key}: already processed ({plabel}); pass "
+                        "--reprocess to fetch it again")
+            if src.get("skip_policy") == "child-epics":
+                if _has_existing_epics(issue, server, user, token):
+                    _refuse(f"{opts.key}: already has linked epics "
+                            "(skip_policy: child-epics); pass --reprocess to "
+                            "fetch it anyway")
+        if workload is not None:
+            path = _write_strategy(issue, server=server, user=user,
+                                   token=token, workload=workload)
+        else:
+            path = _write_strategy(issue, server=server, user=user,
+                                   token=token)
+    except SystemExit as e:
+        # Message-shaped exits (door checks, refusals, download
+        # failures) get the marker; integer-code exits are not ticket
+        # outcomes. Explicit refusal writes above are idempotent.
+        if isinstance(e.code, str) and e.code:
+            _write_fetch_refusal(opts.key, e.code)
+        raise
+    except ValueError as e:
+        # An unclaimed (project, issue_type) pair or a registry that
+        # cannot load — fail-closed and terminal for this ticket.
+        _write_fetch_refusal(opts.key, str(e))
+        raise
     _clear_fetch_refusal(opts.key)
     print(path)
 

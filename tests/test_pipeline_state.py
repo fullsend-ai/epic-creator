@@ -627,7 +627,9 @@ class TestBindingStrictness:
 
     def test_unbound_present_source_rejects(self, workdir):
         """A file that appeared past the FETCH boundary cannot ride
-        along unbound."""
+        along unbound. Phase pinned explicitly (jctanner E6): the
+        exemption tuple flipped three times in 36 hours — this test is
+        the contract that DECOMPOSE refuses."""
         import shutil
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
@@ -638,13 +640,39 @@ class TestBindingStrictness:
         src = workdir / "artifacts/strat-tasks/RHAISTRAT-1.md"
         src.parent.mkdir(parents=True, exist_ok=True)
         src.write_text("appeared mid-run\n")
-        state = {"workload_id": "rhai-initiative",
+        state = {"phase": "DECOMPOSE",
+                 "workload_id": "rhai-initiative",
                  "workload_digest": wl["_digest"],
                  "workload_policies": policy_digests(wl),
                  "source_digests": {}}
         from pipeline_state import check_binding
         assert check_binding(state) is False
         assert check_binding(state, dry_run=True) is True
+
+    @pytest.mark.parametrize("phase", ["BATCH_START", "FETCH"])
+    def test_source_producing_phases_allow_unbound_sources(self, workdir,
+                                                           phase):
+        """E6: BATCH_START and FETCH are source-producing — sources are
+        not bound until FETCH completes (advance() records them), so an
+        unbound source there is normal, not a refusal. This pins the
+        ae21ab2 FETCH-stall fix as a unit contract."""
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        from workload import load_registry, policy_digests
+        wl = load_registry()["rhai-initiative"]
+        (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
+        src = workdir / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_text("just fetched, not yet bound\n")
+        state = {"phase": phase,
+                 "workload_id": "rhai-initiative",
+                 "workload_digest": wl["_digest"],
+                 "workload_policies": policy_digests(wl),
+                 "source_digests": {}}
+        from pipeline_state import check_binding
+        assert check_binding(state) is True
 
 
 class TestArtifactTemplateVar:

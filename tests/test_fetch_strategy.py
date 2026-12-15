@@ -1485,3 +1485,211 @@ class TestAutoSelection:
         body = (tmp_path / "artifacts/strat-tasks/RHAISTRAT-4.md"
                 ).read_text()
         assert "workload_id" not in body
+
+
+class TestEmptyAttachmentIsMissing:
+    """E8 (jctanner): an empty or whitespace-only attachment is missing
+    content — skip the ticket, never plan on an empty document."""
+
+    def _issue(self, key="RHAISTRAT-1", body=b"attachment body"):
+        return {"key": key,
+                "fields": {"summary": "s", "description": "The description text",
+                           "labels": ["strat-creator-human-sign-off",
+                                      "strat-creator-rubric-pass"],
+                           "issuelinks": [], "status": {}, "priority": {},
+                           "attachment": [{
+                               "filename": f"{key}-strategy.md",
+                               "content": "https://j.example/1",
+                               "size": len(body),
+                               "created": "2026-01-01T00:00:00Z"}],
+                           "project": {"key": "RHAISTRAT"},
+                           "issuetype": {"name": "Initiative"}}}
+
+    def _bind_mode(self, tmp_path, monkeypatch, mode):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        tmp_path / "workloads")
+        d = tmp_path / "workloads/rhaistrat-strategy.yaml"
+        d.write_text(d.read_text().replace(
+            "content: attachment-else-description", f"content: {mode}"))
+        _bind_workload(tmp_path, "rhaistrat-strategy")
+
+    def test_size_zero_attachment_is_not_a_candidate(self):
+        from fetch_strategy import _find_strategy_attachment
+        assert _find_strategy_attachment(
+            [self._issue()["fields"]["attachment"][0]], "RHAISTRAT-1") \
+            is not None
+        empty = self._issue(body=b"")["fields"]["attachment"][0]
+        assert _find_strategy_attachment([empty], "RHAISTRAT-1") is None
+
+    def test_attachment_mode_empty_body_refuses(self, tmp_path, monkeypatch):
+        """Whitespace-only bytes behind a non-zero size: the download
+        reveals the emptiness — treat as missing, refuse."""
+        self._bind_mode(tmp_path, monkeypatch, "attachment")
+        issue = self._issue(body=b"   \n")
+        issue["fields"]["issuetype"]["name"] = "Feature"
+        with patch("fetch_strategy.download_attachment",
+                   return_value=b"   \n"):
+            with pytest.raises(SystemExit, match="is empty"):
+                _write_strategy(issue, server="s", user="u", token="t")
+
+    def test_attachment_else_description_empty_falls_back(self, tmp_path,
+                                                          monkeypatch):
+        """The fallback mode keeps its contract: an empty attachment
+        means the description is the body."""
+        self._bind_mode(tmp_path, monkeypatch, "attachment-else-description")
+        issue = self._issue(body=b"")
+        issue["fields"]["issuetype"]["name"] = "Feature"
+        with patch("fetch_strategy.download_attachment", return_value=b""):
+            path = _write_strategy(issue, server="s", user="u", token="t")
+        assert "The description text" in open(path).read()
+
+    def test_batch_skips_empty_attachment_and_accounts(self, tmp_path,
+                                                      monkeypatch):
+        """A size-0 attachment skips the Initiative ticket like a
+        missing one — and lands in the skip accounting file the run
+        report reads."""
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        tmp_path / "workloads")
+        good = self._issue(key="RHAISTRAT-1", body=b"real body")
+        empty = self._issue(key="RHAISTRAT-2", body=b"")
+        ids_file = str(tmp_path / "ids.txt")
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy.verify_jira_auth"), \
+             patch("fetch_strategy._search_issues",
+                   return_value=[good, empty]), \
+             patch("fetch_strategy.download_attachment",
+                   return_value=b"real body"):
+            from fetch_strategy import cmd_fetch
+            cmd_fetch(["jql", "--ids-file", ids_file])
+        with open(ids_file) as f:
+            assert f.read().split() == ["RHAISTRAT-1"]
+        skips = yaml.safe_load(open("tmp/fetch-skips.yaml"))
+        assert skips["missing_attachment"] == 1
+
+    def test_batch_without_skips_leaves_no_stale_accounting(self, tmp_path,
+                                                            monkeypatch):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        tmp_path / "workloads")
+        (tmp_path / "tmp").mkdir(exist_ok=True)
+        (tmp_path / "tmp/fetch-skips.yaml").write_text(
+            "missing_attachment: 5\n")
+        good = self._issue(key="RHAISTRAT-1", body=b"real body")
+        ids_file = str(tmp_path / "ids.txt")
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy.verify_jira_auth"), \
+             patch("fetch_strategy._search_issues",
+                   return_value=[good]), \
+             patch("fetch_strategy.download_attachment",
+                   return_value=b"real body"):
+            from fetch_strategy import cmd_fetch
+            cmd_fetch(["jql", "--ids-file", ids_file])
+        assert not (tmp_path / "tmp/fetch-skips.yaml").exists()
+
+
+class TestFetchOneRefusalMarkers:
+    """E8 (jctanner): every terminal fetch-one failure writes
+    .fetch-refused — door checks, unclaimed pairs, and download
+    failures included. The dispatcher reads the marker instead of
+    polling a strategy file that will never appear."""
+
+    def _issue(self, issuetype="Initiative", attachment_body=b"body"):
+        attachment = [{
+            "filename": "RHAISTRAT-1-strategy.md",
+            "content": "https://j.example/1", "size": len(attachment_body),
+            "created": "2026-01-01T00:00:00Z"}] if attachment_body else []
+        return {"key": "RHAISTRAT-1",
+                "fields": {"summary": "s", "description": "d",
+                           "labels": ["strat-creator-human-sign-off",
+                                      "strat-creator-rubric-pass"],
+                           "issuelinks": [], "status": {}, "priority": {},
+                           "attachment": attachment,
+                           "project": {"key": "RHAISTRAT"},
+                           "issuetype": {"name": issuetype}}}
+
+    def _workloads(self, tmp_path, monkeypatch, bind=None):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        tmp_path / "workloads")
+        if bind:
+            _bind_workload(tmp_path, bind)
+
+    def _marker(self, tmp_path):
+        p = tmp_path / "artifacts/strat-tasks/RHAISTRAT-1.fetch-refused"
+        assert p.exists(), "no refusal marker written"
+        return p.read_text()
+
+    def test_door_check_failure_writes_marker(self, tmp_path, monkeypatch):
+        self._workloads(tmp_path, monkeypatch, bind="rhai-initiative")
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue",
+                   return_value=self._issue(issuetype="Feature")):
+            from fetch_strategy import cmd_fetch_one
+            with pytest.raises(SystemExit, match="does not match"):
+                cmd_fetch_one(["RHAISTRAT-1"])
+        assert "issue type" in self._marker(tmp_path)
+
+    def test_unclaimed_pair_writes_marker(self, tmp_path, monkeypatch):
+        """Path 3 makes this reachable on the default no-flag path: a
+        ticket whose (project, issue_type) no descriptor claims is
+        terminal for the wave."""
+        self._workloads(tmp_path, monkeypatch)  # stateless: auto-select
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue",
+                   return_value=self._issue(issuetype="Bug")):
+            from fetch_strategy import cmd_fetch_one
+            with pytest.raises(ValueError, match="no workload claims"):
+                cmd_fetch_one(["RHAISTRAT-1"])
+        assert "no workload claims" in self._marker(tmp_path)
+
+    def test_download_failure_writes_marker(self, tmp_path, monkeypatch):
+        self._workloads(tmp_path, monkeypatch, bind="rhai-initiative")
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue",
+                   return_value=self._issue()), \
+             patch("fetch_strategy.download_attachment",
+                   side_effect=urllib.error.URLError("net down")):
+            from fetch_strategy import cmd_fetch_one
+            with pytest.raises(SystemExit, match="failed to download"):
+                cmd_fetch_one(["RHAISTRAT-1"])
+        assert "failed to download" in self._marker(tmp_path)
+
+    def test_empty_attachment_writes_marker(self, tmp_path, monkeypatch):
+        self._workloads(tmp_path, monkeypatch, bind="rhai-initiative")
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue",
+                   return_value=self._issue(attachment_body=b"")):
+            from fetch_strategy import cmd_fetch_one
+            with pytest.raises(SystemExit, match="attachment missing"):
+                cmd_fetch_one(["RHAISTRAT-1"])
+        assert "attachment missing" in self._marker(tmp_path)
+
+    def test_success_clears_marker(self, tmp_path, monkeypatch):
+        self._workloads(tmp_path, monkeypatch, bind="rhai-initiative")
+        stale = tmp_path / "artifacts/strat-tasks"
+        stale.mkdir(parents=True)
+        (stale / "RHAISTRAT-1.fetch-refused").write_text("old refusal\n")
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue",
+                   return_value=self._issue()), \
+             patch("fetch_strategy.download_attachment", return_value=b"b"):
+            from fetch_strategy import cmd_fetch_one
+            assert cmd_fetch_one(["RHAISTRAT-1"]) is None
+        assert not (stale / "RHAISTRAT-1.fetch-refused").exists()

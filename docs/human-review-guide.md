@@ -70,12 +70,16 @@ know when reviewing one:
 
 A strategy enters the pipeline when it is a **RHAISTRAT Feature** — or, via the `rhai-initiative` workload (ADR 0166), a **RHAISTRAT Initiative** carrying a `RHAISTRAT-NNNN-strategy.md` attachment — that is:
 
-> labeled **`strat-creator-rubric-pass`** **and** **`strat-creator-human-sign-off`**,
-> with a **Target Version of 3.6** (any of the 3.6 EA/GA values).
+> labeled **`strat-creator-rubric-pass`** **and** **`strat-creator-human-sign-off`**.
 
-In plain terms: it passed the strategy rubric, a human signed off on it, and it's
-targeted at 3.6. That target-version filter is the one thing we bump each release —
-right now it's 3.6 only.
+For **Features**, the scheduled run's JQL additionally filters on a
+**Target Version of 3.6** (any of the 3.6 EA/GA values) — that filter is the
+one thing we bump each release, and right now it's 3.6 only. Whether Initiatives
+carry a Target Version at all (and which values) is still an open decision; the
+Initiative workload does not filter on it today.
+
+In plain terms: it passed the strategy rubric and a human signed off on it;
+Features are additionally targeted at 3.6.
 
 The scheduled run selects these strategies with a JQL query in the runner;
 `epic-creator` itself doesn't check the labels or the Target Version. Strategies

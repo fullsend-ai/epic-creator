@@ -1489,3 +1489,234 @@ class TestIntentJournal:
                                            "RHAISTRAT-9999")
         create.assert_not_called()
         assert errors == 1
+
+
+class TestJournalRecovery:
+    """E2/E6: receipt-to-frontmatter recovery. A confirmed create whose
+    frontmatter write was lost is restored from the journal; a receipt
+    from an earlier plan (regenerated E00N ids) is not — the receipt
+    carries the plan title, and a later unconfirmed intent defers to
+    the reconcile step."""
+
+    def _plan(self, epic_count=1):
+        _setup_strategy(epic_count=epic_count)
+        epics = _scan_epics("artifacts", "RHAISTRAT-9999")
+        return _build_plan(epics, set())
+
+    def test_receipt_recovered_before_create(self, tmp_dir):
+        """Crash between receipt and frontmatter write: the rerun
+        restores the key from the journal, never creating a duplicate."""
+        plan = self._plan()
+        import submit as S
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "receipt", "epic_id": "RHAISTRAT-9999-E001",
+            "jira_key": "RHAI-501", "title": plan[0]["title"], "ts": "t"})
+        with patch("submit.create_issue") as create, \
+             patch("submit.markdown_to_adf", return_value={}):
+            id_map, errors = _create_epics("s", "u", "t", plan,
+                                           "RHAISTRAT-9999")
+        create.assert_not_called()
+        assert errors == 0
+        assert id_map["RHAISTRAT-9999-E001"] == "RHAI-501"
+        data, _ = read_frontmatter(
+            "artifacts/epic-tasks/RHAISTRAT-9999-E001.md")
+        assert data["jira_key"] == "RHAI-501"
+
+    def test_stale_receipt_from_old_plan_not_adopted(self, tmp_dir):
+        """After cleanup + re-decomposition regenerates the same E00N
+        ids, the old plan's receipt is not ours to adopt: the create
+        runs fresh."""
+        plan = self._plan()
+        import submit as S
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "receipt", "epic_id": "RHAISTRAT-9999-E001",
+            "jira_key": "RHAI-501", "title": "Old plan title", "ts": "t"})
+        with patch("submit.create_issue", return_value="RHAI-777") as c, \
+             patch("submit.markdown_to_adf", return_value={}):
+            id_map, errors = _create_epics("s", "u", "t", plan,
+                                           "RHAISTRAT-9999")
+        c.assert_called_once()
+        assert id_map["RHAISTRAT-9999-E001"] == "RHAI-777"
+
+    def test_titleless_legacy_receipt_still_recovers(self, tmp_dir):
+        """Journals predating the title record keep the unconditional
+        recovery: an old run is not bricked by the identity check."""
+        plan = self._plan()
+        import submit as S
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "receipt", "epic_id": "RHAISTRAT-9999-E001",
+            "jira_key": "RHAI-501", "ts": "t"})
+        with patch("submit.create_issue") as create, \
+             patch("submit.markdown_to_adf", return_value={}):
+            id_map, errors = _create_epics("s", "u", "t", plan,
+                                           "RHAISTRAT-9999")
+        create.assert_not_called()
+        assert id_map["RHAISTRAT-9999-E001"] == "RHAI-501"
+
+    def test_later_unconfirmed_intent_blocks_recovery(self, tmp_dir):
+        """A receipt followed by a newer unconfirmed intent: recovery
+        must not adopt the old receipt — reconcile decides."""
+        plan = self._plan()
+        import submit as S
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "receipt", "epic_id": "RHAISTRAT-9999-E001",
+            "jira_key": "RHAI-501", "title": plan[0]["title"], "ts": "t"})
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "intent", "strat_id": "RHAISTRAT-9999",
+            "epic_id": "RHAISTRAT-9999-E001", "title": plan[0]["title"],
+            "project": S.TARGET_PROJECT, "issue_type": S.TARGET_ISSUE_TYPE,
+            "parent": "RHAISTRAT-9999", "ts": "t2"})
+        with patch("jira_utils.search_issues_page", return_value=([], None)), \
+             patch("submit.create_issue", return_value="RHAI-888") as c, \
+             patch("submit.markdown_to_adf", return_value={}):
+            id_map, errors = _create_epics("s", "u", "t", plan,
+                                           "RHAISTRAT-9999")
+        # The reconcile superseded the intent, then created fresh —
+        # never silently reusing the older receipt's key.
+        c.assert_called_once()
+        assert id_map["RHAISTRAT-9999-E001"] == "RHAI-888"
+
+    def test_receipt_recovery_scoped_to_artifacts_dir(self, tmp_dir):
+        """Two artifact trees must not adopt each other's receipts
+        (E2): the journal lives under the artifacts dir in play."""
+        plan = self._plan()
+        import submit as S
+        # Receipt recorded under a DIFFERENT artifacts root.
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "receipt", "epic_id": "RHAISTRAT-9999-E001",
+            "jira_key": "RHAI-501", "title": plan[0]["title"],
+            "ts": "t"}, artifacts_dir="artifacts-other")
+        with patch("submit.create_issue", return_value="RHAI-999") as c, \
+             patch("submit.markdown_to_adf", return_value={}):
+            id_map, errors = _create_epics("s", "u", "t", plan,
+                                           "RHAISTRAT-9999",
+                                           artifacts_dir="artifacts")
+        c.assert_called_once()  # the other tree's receipt is invisible
+        assert id_map["RHAISTRAT-9999-E001"] == "RHAI-999"
+
+    def test_receipt_records_plan_title(self, tmp_dir):
+        """E2: the receipt carries the plan's title — the identity the
+        recovery matches on."""
+        plan = self._plan()
+        import submit as S
+        with patch("submit.create_issue", return_value="RHAI-501"), \
+             patch("submit.markdown_to_adf", return_value={}):
+            _create_epics("s", "u", "t", plan, "RHAISTRAT-9999")
+        recs = S._journal_read("RHAISTRAT-9999")
+        receipt = [r for r in recs if r["stage"] == "receipt"][0]
+        assert receipt["title"] == plan[0]["title"]
+
+
+class TestLiveSourceRecheckEdgeCases:
+    """E6/E8 pins the recheck's refusal surface beyond description
+    mode."""
+
+    WL = {"id": "rhai-initiative",
+          "source": {"ready_labels": ["strat-creator-human-sign-off"],
+                     "content": "attachment",
+                     "processed_label": "epic-creator-auto-decomposed",
+                     "attachment_template": "{key}-strategy.md"}}
+
+    def _issue(self, content=b"# Strategy\n\nBody.\n", components=None):
+        fields = {"summary": "S", "description": "ignored",
+                  "priority": {"name": "Major"}, "status": {"name": "Open"},
+                  "labels": ["strat-creator-human-sign-off"],
+                  "issuelinks": [], "attachment": [
+                      {"filename": "RHAISTRAT-9999-strategy.md",
+                       "content": "https://x/att", "size": len(content),
+                       "id": 1, "created": "2026-01-01"}]}
+        if components is not None:
+            fields["components"] = [{"name": c} for c in components]
+        return {"key": "RHAISTRAT-9999", "fields": fields}
+
+    def _fetch(self, content, repo_mode=False, components=None):
+        from fetch_strategy import _write_strategy
+        with patch("fetch_strategy.download_attachment",
+                   return_value=content), \
+             patch("fetch_strategy._repository_mode",
+                   return_value=repo_mode):
+            _write_strategy(self._issue(content, components),
+                            workload=self.WL,
+                            server="s", user="u", token="t")
+
+    def test_missing_fingerprint_refuses(self, tmp_dir, capsys):
+        """A bound-workload plan without a recorded fingerprint cannot
+        be freshness-checked — refuse rather than compare nothing."""
+        os.makedirs("artifacts/strat-tasks", exist_ok=True)
+        fm = {"strat_id": "RHAISTRAT-9999", "title": "T",
+              "workload_id": "rhai-initiative"}
+        with open("artifacts/strat-tasks/RHAISTRAT-9999.md", "w") as f:
+            f.write("---\n" + yaml.dump(fm) + "---\nbody\n")
+        from submit import _recheck_live_source
+        with patch("submit.get_issue", return_value=self._issue()), \
+             patch("fetch_strategy.download_attachment",
+                   return_value=b"# Strategy\n\nBody.\n"), \
+             patch("repository_resolution.repository_mode",
+                   return_value=False):
+            problem = _recheck_live_source("s", "u", "t", "RHAISTRAT-9999",
+                                           self.WL)
+        assert "no source_fingerprint" in problem
+        assert "re-fetch and re-plan" in problem
+
+    def test_attachment_identical_reupload_stays_fresh(self, tmp_dir):
+        """E6: attachment-mode round-trip — fetch digests the attachment
+        body; submit recomputes from the live issue with the same
+        resolver. Identical bytes are fresh."""
+        self._fetch(b"# Strategy\n\nBody.\n")
+        from submit import _recheck_live_source
+        with patch("submit.get_issue", return_value=self._issue()), \
+             patch("fetch_strategy.download_attachment",
+                   return_value=b"# Strategy\n\nBody.\n"), \
+             patch("repository_resolution.repository_mode",
+                   return_value=False):
+            assert _recheck_live_source("s", "u", "t", "RHAISTRAT-9999",
+                                        self.WL) is None
+
+    def test_attachment_changed_bytes_go_stale(self, tmp_dir):
+        """E6: changed attachment bytes between fetch and submit refuse
+        the submission as a content change."""
+        self._fetch(b"# Strategy\n\nBody.\n")
+        from submit import _recheck_live_source
+        with patch("submit.get_issue", return_value=self._issue()), \
+             patch("fetch_strategy.download_attachment",
+                   return_value=b"# Strategy\n\nEDITED\n"), \
+             patch("repository_resolution.repository_mode",
+                   return_value=False):
+            problem = _recheck_live_source("s", "u", "t", "RHAISTRAT-9999",
+                                           self.WL)
+        assert "changed since fetch" in problem
+
+    def test_repository_mode_mismatch_names_the_flag(self, tmp_dir):
+        """E8: the components payload exists only in repository mode, so
+        a fetch/submit flag mismatch reads as a fingerprint change. The
+        refusal must say what actually happened, not 'content changed'."""
+        self._fetch(b"# Strategy\n\nBody.\n", repo_mode=True,
+                    components=["Model Runtimes"])
+        from submit import _recheck_live_source
+        with patch("submit.get_issue",
+                   return_value=self._issue(
+                       components=["Model Runtimes"])), \
+             patch("fetch_strategy.download_attachment",
+                   return_value=b"# Strategy\n\nBody.\n"), \
+             patch("repository_resolution.repository_mode",
+                   return_value=False):
+            problem = _recheck_live_source("s", "u", "t", "RHAISTRAT-9999",
+                                           self.WL)
+        assert "repository mode differs" in problem
+        assert "EPIC_CREATOR_REPOSITORY_MODE" in problem
+
+    def test_matching_repository_mode_stays_fresh(self, tmp_dir):
+        """The flag message fires only on a mismatch: same flag on both
+        sides with identical content stays fresh."""
+        self._fetch(b"# Strategy\n\nBody.\n", repo_mode=True,
+                    components=["Model Runtimes"])
+        from submit import _recheck_live_source
+        with patch("submit.get_issue",
+                   return_value=self._issue(
+                       components=["Model Runtimes"])), \
+             patch("fetch_strategy.download_attachment",
+                   return_value=b"# Strategy\n\nBody.\n"), \
+             patch("repository_resolution.repository_mode",
+                   return_value=True):
+            assert _recheck_live_source("s", "u", "t", "RHAISTRAT-9999",
+                                        self.WL) is None

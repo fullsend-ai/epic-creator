@@ -4,6 +4,11 @@ Loads workloads/*.yaml, validates against workloads/_schema/workload.schema.json
 rejects duplicate (project, issue_type) bindings (so automatic selection is never
 ambiguous), and computes workload + policy content digests for state binding.
 """
+# PEP 604 unions (str | pathlib.Path, dict | None) appear in annotations
+# only: the future import keeps a Python 3.9 host importing this module
+# (and thus the legacy fetch path) alive (jctanner E8).
+from __future__ import annotations
+
 import hashlib
 import json
 import os
@@ -112,6 +117,12 @@ def load_registry(workloads_dir: pathlib.Path = WORKLOADS_DIR) -> dict:
     for yf in sorted(p for p in workloads_dir.glob("*.yaml")
                      if not p.name.startswith("_")):
         raw = yaml.safe_load(yf.read_text()) or {}
+        if not isinstance(raw, dict):
+            # A malformed or non-mapping descriptor file must fail
+            # registry loading with the file named — not surface as an
+            # AttributeError from defaults merging (jctanner E5).
+            raise ValueError(
+                f"workload descriptor {yf} is not a mapping")
         _apply_defaults(raw, defaults)
         data = raw
         jsonschema.validate(data, schema)

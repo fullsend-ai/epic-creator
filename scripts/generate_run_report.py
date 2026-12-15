@@ -313,6 +313,34 @@ def check_report(path, ids):
     return problems
 
 
+def _run_context():
+    """Workload and skip context for the report header (jctanner E8).
+
+    Both fields derive from disk state the pipeline wrote (pipeline
+    state, fetch skip accounting), so a rebuilt report reproduces them:
+    ``workload_id`` from tmp/pipeline-state.yaml when it exists, and
+    ``skipped`` from tmp/fetch-skips.yaml when the fetch recorded skips.
+    Anything absent is simply omitted — a legacy run's report keeps its
+    exact former shape.
+    """
+    context = {}
+    try:
+        with open("tmp/pipeline-state.yaml") as f:
+            state = yaml.safe_load(f) or {}
+        if isinstance(state, dict) and state.get("workload_id"):
+            context["workload_id"] = state["workload_id"]
+    except (OSError, yaml.YAMLError):
+        pass
+    try:
+        with open("tmp/fetch-skips.yaml") as f:
+            skips = yaml.safe_load(f) or {}
+        if isinstance(skips, dict) and any(skips.values()):
+            context["skipped"] = skips
+    except (OSError, yaml.YAMLError):
+        pass
+    return context
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--start-time", required=True)
@@ -364,6 +392,7 @@ def main():
             "total": len(ids),
             "results": results,
         }
+        report.update(_run_context())
         try:
             _write_report(report_path, report)
         except ArtifactError as exc:
