@@ -88,8 +88,13 @@ def main():
             state["retry_cycle"] = max(state.get("retry_cycle", 0), 1)
             state["batch"] = 0
             state["total_batches"] = 1
-            with open(state_file, "w") as f:
+            # Write the state atomically (temp + rename), matching the
+            # retry-list write: a crash mid-write cannot leave an empty or
+            # partial state file that the rerun would load as {}.
+            state_tmp = state_file + ".tmp"
+            with open(state_tmp, "w") as f:
                 yaml.dump(state, f, default_flow_style=False, sort_keys=False)
+            os.replace(state_tmp, state_file)
 
         for review in stale_reviews:
             try:
