@@ -256,6 +256,144 @@ class TestVerifyCLI:
         assert code == 2
 
 
+class TestReleaseLoadEndToEnd:
+    """Release selection and the hint drop through
+    scripts/repository_resolution.py: `load` against a local upstream, then
+    `verify` on a result built from the surviving hint."""
+
+    ARCH_URL = "https://github.com/opendatahub-io/architecture-context"
+    DOC = "architecture/rhoai-3.7/dashboard.md"
+    QUOTE = "The ODH Dashboard is the web UI for OpenShift AI"
+    DASHBOARD = {"repo_org": "red-hat-data-services", "repo_name": "odh-dashboard",
+                 "lineage": ["opendatahub-io/odh-dashboard",
+                             "red-hat-data-services/odh-dashboard"]}
+
+    @staticmethod
+    def _repo(path, files):
+        import subprocess
+        git_env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@e",
+                       GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@e")
+        for rel, text in files.items():
+            (path / rel).parent.mkdir(parents=True, exist_ok=True)
+            (path / rel).write_text(text)
+        for args in (["init", "--quiet"], ["add", "-A"],
+                     ["commit", "--quiet", "-m", "init"],
+                     ["branch", "-M", "main"]):
+            subprocess.run(["git", *args], cwd=path, env=git_env, check=True,
+                           capture_output=True)
+        return path
+
+    @pytest.fixture
+    def env(self, workdir, tmp_path, monkeypatch):
+        """Write config/resolver.yaml in the run directory; serve the
+        architecture URL from a local repository and the `self` mapping
+        from a local consumer checkout. Returns a function that builds the
+        upstream with the given component-map releases."""
+        from resolution_fixtures import DASHBOARD_TEXT
+        sources = repository_resolution.sources
+        consumer = self._repo(tmp_path / "consumer", {
+            "config/mapping.yaml": yaml.safe_dump({"components": {
+                "AI Core Dashboard": ["odh-dashboard", "gone-repo"]}})})
+        monkeypatch.setattr(repository_resolution, "ROOT", consumer)
+
+        def configure(maps, version=None):
+            files = {self.DOC: DASHBOARD_TEXT}
+            for release, keys in maps.items():
+                files[f"architecture/{release}/PLATFORM.md"] = release
+                if keys is not None:
+                    files[f"architecture/{release}/component-map.json"] = \
+                        json.dumps({"components": {k: self.DASHBOARD for k in keys}})
+            upstream = self._repo(tmp_path / "upstream", files)
+            real_git = sources._git
+
+            def local_git(args, cwd=None, input_bytes=None):
+                return real_git(["-c", "protocol.file.allow=always", "-c",
+                                 f"url.{upstream.as_uri()}.insteadOf={self.ARCH_URL}",
+                                 *args], cwd=cwd, input_bytes=input_bytes)
+
+            monkeypatch.setattr(sources, "_git", local_git)
+            release = {"directory": "architecture", "prefix": "rhoai-"}
+            if version:
+                release["version"] = version
+            (workdir / "config").mkdir(exist_ok=True)
+            (workdir / "config/resolver.yaml").write_text(yaml.safe_dump({
+                "version": 1, "group": "rhai",
+                "sources": [
+                    {"id": "architecture", "url": self.ARCH_URL, "ref": "main",
+                     "release": release, "paths": ["architecture/{release}/"],
+                     "role": "architecture"},
+                    {"id": "mapping", "url": "self", "ref": "HEAD",
+                     "paths": ["config/mapping.yaml"], "role": "mapping"}],
+                "repository_data": {
+                    "source": "architecture",
+                    "path": "architecture/{release}/component-map.json",
+                    "host": "github.com", "preferred_org": "opendatahub-io"}}))
+        return configure
+
+    def _manifest(self, workdir):
+        return json.loads(
+            (workdir / "tmp/repo-resolution/sources/manifest.json").read_text())
+
+    def test_stale_hint_is_dropped_at_load_and_the_run_continues(
+            self, workdir, env, capsys):
+        env({"rhoai-3.7-ea.1": ["odh-dashboard", "gone-repo"],
+             "rhoai-3.7": ["odh-dashboard"]})
+        assert repository_resolution.main(["load"]) == 0
+        err = capsys.readouterr().err
+        assert "architecture: release architecture/rhoai-3.7 (newest release)" in err
+        assert ("warning: mapping keys missing from the repository data "
+                "architecture/rhoai-3.7/component-map.json are dropped from "
+                "Phase 1 hints: gone-repo") in err
+        manifest = self._manifest(workdir)
+        assert manifest["dropped_hint_keys"] == ["gone-repo"]
+        assert manifest["sources"][0]["release"] == {
+            "directory": "architecture", "selected": "rhoai-3.7",
+            "selected_by": "newest"}
+
+        res = workdir / "artifacts/repo-resolution"
+        res.mkdir(parents=True)
+        (res / "RHAISTRAT-9001-request.json").write_text(json.dumps(
+            {"description": "work", "components": ["AI Core Dashboard"]}))
+        (res / "RHAISTRAT-9001-result.json").write_text(json.dumps({
+            "status": "resolved", "phase1": {"hints": ["odh-dashboard"]},
+            "repositories": [{
+                "key": "odh-dashboard", "namespace": "opendatahub-io",
+                "name": "odh-dashboard",
+                "url": "https://github.com/opendatahub-io/odh-dashboard",
+                "hint": "confirmed",
+                "evidence": [{"source": "architecture", "path": self.DOC,
+                              "quote": self.QUOTE}]}],
+            "overridden_hints": []}))
+        assert repository_resolution.main(["verify", "RHAISTRAT-9001"]) == 0
+        assert "RHAISTRAT-9001: verified (resolved)" in capsys.readouterr().out
+
+    def test_version_pin_wins_and_is_recorded(self, workdir, env, capsys):
+        env({"rhoai-3.7-ea.1": ["odh-dashboard", "gone-repo"],
+             "rhoai-3.7": ["odh-dashboard"]}, version="rhoai-3.7-ea.1")
+        assert repository_resolution.main(["load"]) == 0
+        assert ("architecture: release architecture/rhoai-3.7-ea.1 "
+                "(explicit version)") in capsys.readouterr().err
+        manifest = self._manifest(workdir)
+        assert manifest["sources"][0]["release"]["selected_by"] == "version"
+        assert manifest["dropped_hint_keys"] == []
+
+    def test_unknown_version_fails_before_any_snapshot(self, workdir, env, capsys):
+        env({"rhoai-3.7": ["odh-dashboard"]}, version="rhoai-9.99")
+        assert repository_resolution.main(["load"]) == 2
+        err = capsys.readouterr().err
+        assert "ERROR [config]" in err and "is not a directory" in err
+        assert not (workdir / "tmp/repo-resolution/sources/architecture").exists()
+
+    def test_selected_release_without_component_map_fails_the_load(
+            self, workdir, env, capsys):
+        env({"rhoai-3.7-ea.1": ["odh-dashboard"], "rhoai-3.7": None})
+        assert repository_resolution.main(["load"]) == 2
+        err = capsys.readouterr().err
+        assert "ERROR [config]" in err
+        assert "architecture/rhoai-3.7/component-map.json" in err
+        assert not (workdir / "tmp/repo-resolution/sources/manifest.json").exists()
+
+
 class TestPrepareAndPoll:
     def _strategy(self, workdir, components):
         path = workdir / "artifacts/strat-tasks/RHAISTRAT-9001.md"
@@ -630,17 +768,45 @@ class TestHarnessWiring:
         assert 'ARCHITECTURE_VERSION="rhoai-' not in script, \
             "the version must not be hardcoded in the script"
 
-    def test_resolver_config_declares_one_architecture_version(self):
-        """resolver.yaml's architecture paths pin exactly one version —
-        the extraction the script relies on."""
+    def test_resolver_config_derives_the_architecture_version(self):
+        """resolver.yaml selects the release at load (newest by the shared
+        rule, optional pin) instead of hardcoding a version folder; the
+        component map is the selected release's."""
         with open(os.path.join(self.ROOT, "config/resolver.yaml")) as f:
             config = yaml.safe_load(f)
         source = next(s for s in config["sources"] if s["id"] == "architecture")
-        versions = {p.split("/")[1] for p in source["paths"]
-                    if p.startswith("architecture/rhoai-")}
-        assert len(versions) == 1, \
-            "the architecture source must declare exactly one rhoai-* " \
-            f"version folder, found {sorted(versions)}"
+        assert source["release"] == {"directory": "architecture",
+                                     "prefix": "rhoai-"}
+        assert [p for p in source["paths"] if p.startswith("architecture/")] == \
+            ["architecture/{release}/"]
+        assert config["repository_data"]["path"] == \
+            "architecture/{release}/component-map.json"
+
+    def test_repository_mode_reads_the_selected_release(self, tmp_path):
+        """The repository-mode branch names the release the loader
+        selected (manifest release.selected)."""
+        import json
+        import subprocess
+        workdir = tmp_path / "run"
+        snap = workdir / "tmp/repo-resolution/sources/architecture"
+        (snap / "architecture/rhoai-3.7").mkdir(parents=True)
+        # No `paths`: the version comes from release.selected alone, not
+        # from parsing the declared paths.
+        (workdir / "tmp/repo-resolution/sources/manifest.json").write_text(
+            json.dumps({"sources": [
+                {"id": "architecture", "role": "architecture",
+                 "snapshot": "architecture",
+                 "release": {"directory": "architecture",
+                             "selected": "rhoai-3.7",
+                             "selected_by": "newest"}}]}))
+        script = os.path.join(self.ROOT, "scripts/fetch-architecture-context.sh")
+        env = dict(os.environ, EPIC_CREATOR_REPOSITORY_MODE="true")
+        env.pop("EPIC_SKIP_BOOTSTRAP", None)
+        result = subprocess.run(["bash", script], cwd=workdir, env=env,
+                                capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip().endswith(
+            ".context/architecture-context/architecture/rhoai-3.7")
 
     def test_sandbox_receives_flag_through_env_file(self):
         with open(os.path.join(self.ROOT, ".fullsend/epic-creator/epic-creator.yaml")) as f:

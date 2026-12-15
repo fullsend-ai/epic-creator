@@ -38,6 +38,10 @@ manifest = json.load(open('$MANIFEST'))
 source = next((s for s in manifest['sources'] if s['role'] == 'architecture'), None)
 if source is None:
     sys.exit('manifest declares no architecture source')
+release = source.get('release') or {}
+if release.get('selected'):
+    print(release['selected'])
+    sys.exit(0)
 for path in source.get('paths', []):
     parts = path.split('/')
     if len(parts) >= 2 and parts[1].startswith('rhoai-'):

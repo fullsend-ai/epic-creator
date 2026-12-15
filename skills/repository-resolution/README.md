@@ -46,6 +46,43 @@ repository_data:
                                 # the product-fork level
 ```
 
+### Release selection
+
+A source that keeps one directory per release can let the loader choose the
+release at the resolved commit instead of hardcoding it. Declare `release`
+on the source and name the chosen directory with a whole `{release}` path
+segment, in its `paths` and, when it is the data source, in
+`repository_data.path`:
+
+```yaml
+sources:
+  - id: architecture
+    url: https://github.com/my-org/my-architecture-context
+    ref: main
+    release:
+      directory: docs           # holds one subdirectory per release
+      prefix: product-          # releases are named product-X.Y[.Z][-suffix]
+      version: product-3.6      # optional: an explicit pin (wins)
+    paths: ["docs/{release}/"]
+    role: architecture
+repository_data:
+  source: architecture
+  path: docs/{release}/component-map.json
+```
+
+The release is the explicit `version`, which must be a directory at the
+commit (an unknown value is a configuration error, raised before any
+snapshot is written); else the newest `<prefix>X.Y[.Z][-suffix]` directory:
+version components compare numerically (`product-3.10` after
+`product-3.9`), a bare name outranks its own suffixed siblings
+(`product-3.7` after `product-3.7-ea.1`, while `product-3.8-ea.1` is after
+`product-3.7`), and the numbers in a suffix compare numerically (`-ea.10`
+after `-ea.2`). Names that rank equal are ordered by name, so every host
+selects the same directory. The manifest records the selection under the
+source's `release` (`directory`, `selected`, `selected_by`: `version` or
+`newest`) and the resolved paths, and `load` prints it. The selected
+release must contain the `repository_data.path` file, or the load fails.
+
 ### Source roles
 
 A config declares up to three roles (`role` on each source):
@@ -63,7 +100,10 @@ A config declares up to three roles (`role` on each source):
   ```
 
   With no mapping source, Phase 1 is skipped (`{"skipped": "no-mapping"}`)
-  and every assignment rests on architecture evidence alone.
+  and every assignment rests on architecture evidence alone. A key the
+  repository data does not contain (it left a newer release, say) is
+  dropped from the hints: the load reports it in the manifest
+  (`dropped_hint_keys`, `warnings`) and the run continues.
 - **inventory** — optional, at most one. The group's approved repositories:
   one file with a `repositories` list of keys. When declared, verification
   rejects a result naming a repository outside it.
@@ -83,7 +123,8 @@ python3 skills/repository-resolution/scripts/sources.py load \
 
 The output is an immutable snapshot of each source's declared paths at one
 resolved commit, plus `manifest.json` recording exactly what was pinned (SHA,
-content hashes, the source's root files). The loader contract: source URLs are
+content hashes, the source's root files, the selected release) and any load
+`warnings`. The loader contract: source URLs are
 credential-free HTTPS or `self`; paths stay inside the source root; snapshots
 are read from git objects at the SHA, never a working tree.
 

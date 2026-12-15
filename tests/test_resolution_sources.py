@@ -42,8 +42,9 @@ def _local_fetcher(remotes):
     """A fetcher that serves HTTPS source URLs from local repositories."""
     calls = []
 
-    def fetch(url, ref, paths, workdir):
-        calls.append((url, ref, paths))
+    def fetch(url, ref, paths, workdir, release=None):
+        calls.append((url, ref, paths) if release is None
+                     else (url, ref, paths, release))
         repo = remotes[url]
         sha = subprocess.run(["git", "rev-parse", f"{ref}^{{commit}}"], cwd=repo,
                              check=True, capture_output=True, text=True).stdout.strip()
@@ -383,3 +384,375 @@ class TestCli:
         assert sources.main(["validate", "--config",
                              str(ROOT / "config" / "resolver.yaml")]) == 0
         assert "is valid" in capsys.readouterr().out
+
+
+# --- release selection -------------------------------------------------------
+
+RELEASE_SPEC = {"directory": "architecture", "prefix": "rhoai-"}
+
+# opendatahub-io/architecture-context `architecture/` on 2026-12-15, after
+# architecture-context#105 removed the helper symlinks.
+TODAY_LISTING = [
+    "odh", "rhoai-2.10", "rhoai-2.11", "rhoai-2.12", "rhoai-2.13", "rhoai-2.14",
+    "rhoai-2.15", "rhoai-2.16", "rhoai-2.17", "rhoai-2.19", "rhoai-2.24",
+    "rhoai-2.25", "rhoai-2.6", "rhoai-2.7", "rhoai-2.8", "rhoai-2.9",
+    "rhoai-3.0", "rhoai-3.2", "rhoai-3.3", "rhoai-3.4-ea.1", "rhoai-3.4-ea.2",
+    "rhoai-3.4", "rhoai-3.5-ea.1", "rhoai-3.5-ea.2", "rhoai-3.5",
+    "rhoai-3.6-ea.1", "rhoai-3.6-ea.2", "rhoai-3.6", "rhoai-3.7-ea.1",
+    "rhoai-3.7", "rhoai.next",
+]
+
+# The upstream README table ("How consumers should pick a version").
+README_TABLE = [
+    (["rhoai-3.7", "rhoai-3.7-ea.1"], "rhoai-3.7"),
+    (["rhoai-3.7", "rhoai-3.8-ea.1"], "rhoai-3.8-ea.1"),
+    (["rhoai-3.9", "rhoai-3.10"], "rhoai-3.10"),
+    (["rhoai-3.7-ea.2", "rhoai-3.7-ea.10"], "rhoai-3.7-ea.10"),
+]
+
+
+def _release_repo(path, releases, without_map=()):
+    """An architecture repository with one directory per release, each with
+    a component map unless listed in `without_map`."""
+    files = {f"architecture/{r}/PLATFORM.md": f"{r}\n" for r in releases}
+    files.update({f"architecture/{r}/component-map.json":
+                  json.dumps({"components": {"odh-dashboard": {
+                      "repo_org": "opendatahub-io",
+                      "repo_name": "odh-dashboard"}}})
+                  for r in releases if r not in without_map})
+    repo = _make_repo(path, files)
+    _git(repo, "branch", "-M", "main")
+    return repo
+
+
+def _head(repo):
+    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def _release_config(**release):
+    config = _config()
+    config["sources"][0]["paths"] = ["architecture/{release}/"]
+    config["sources"][0]["release"] = {**RELEASE_SPEC, **release}
+    config["repository_data"]["path"] = "architecture/{release}/component-map.json"
+    return config
+
+
+class TestNewestRelease:
+    @pytest.mark.parametrize("names,expected", README_TABLE)
+    def test_upstream_readme_table(self, names, expected):
+        assert sources.newest_release(names, "rhoai-") == expected
+        assert sources.newest_release(list(reversed(names)), "rhoai-") == expected
+
+    def test_today_listing_selects_the_ga_corpus(self):
+        assert sources.newest_release(TODAY_LISTING, "rhoai-") == "rhoai-3.7"
+
+    @pytest.mark.parametrize("seed", range(10))
+    def test_result_does_not_depend_on_input_order(self, seed):
+        import random
+        names = list(TODAY_LISTING) + ["rhoai-3.07"]
+        random.Random(seed).shuffle(names)
+        assert sources.newest_release(names, "rhoai-") == "rhoai-3.7"
+        assert sources.newest_release(sorted(names), "rhoai-") == "rhoai-3.7"
+        assert sources.newest_release(sorted(names, reverse=True),
+                                      "rhoai-") == "rhoai-3.7"
+
+    @pytest.mark.parametrize("names", [["rhoai-3.07", "rhoai-3.7"],
+                                       ["rhoai-3.7", "rhoai-3.07"]])
+    def test_equal_keys_are_ordered_by_name(self, names):
+        assert sources.newest_release(names, "rhoai-") == "rhoai-3.7"
+
+    def test_prefix_is_generic(self):
+        assert sources.newest_release(
+            ["product-3.9", "product-3.10-ea.1", "rhoai-9.0"],
+            "product-") == "product-3.10-ea.1"
+
+    def test_none_when_nothing_matches(self):
+        assert sources.newest_release(["odh", "rhoai.next", "rhoai-x"],
+                                      "rhoai-") is None
+
+
+# The flag-off selector of PR #131 (scripts/fetch-architecture-context.sh,
+# legacy block), verbatim. The resolver must pick the same directory from
+# the same listing.
+FLAG_OFF_SELECTOR = r"""
+import json, re, sys
+entries = json.load(sys.stdin)
+pattern = re.compile(r'rhoai-([0-9]+(?:\.[0-9]+)*)(?:-([A-Za-z0-9._-]+))?$')
+def key(name):
+    match = pattern.fullmatch(name)
+    numbers = tuple(int(part) for part in match.group(1).split('.'))
+    suffix = match.group(2)
+    if suffix is None:
+        # A bare rhoai-X.Y directory (a GA corpus) outranks its own
+        # suffixed (-ea.N) early-access siblings at the same version.
+        return (numbers, 1, ())
+    suffix_key = tuple((1, int(part)) if part.isdigit() else (0, part)
+                       for part in re.split(r'([0-9]+)', suffix) if part)
+    return (numbers, 0, suffix_key)
+names = [entry['name'] for entry in entries
+         if isinstance(entry, dict) and isinstance(entry.get('name'), str)
+         and entry.get('type', 'dir') == 'dir'
+         and pattern.fullmatch(entry['name'])]
+print(max(names, key=key) if names else '')
+"""
+
+
+class TestParityWithFlagOffRule:
+    @pytest.mark.parametrize("names", [TODAY_LISTING,
+                                       *[n for n, _ in README_TABLE],
+                                       ["rhoai-2.25", "rhoai-3.9", "rhoai-3.10",
+                                        "rhoai-3.10-ea.1", "rhoai-3.7-ea.1"],
+                                       ["rhoai-3.7-ea.2", "rhoai-3.7"]])
+    def test_resolver_selects_the_flag_off_directory(self, names):
+        listing = json.dumps([{"name": n, "type": "dir"} for n in names])
+        flag_off = subprocess.run([sys.executable, "-c", FLAG_OFF_SELECTOR],
+                                  input=listing, capture_output=True, text=True,
+                                  check=True).stdout.strip()
+        assert flag_off
+        assert sources.newest_release(names, "rhoai-") == flag_off
+
+
+class TestSelectRelease:
+    def test_newest_release_at_the_commit(self, tmp_path):
+        repo = _release_repo(tmp_path / "arch", TODAY_LISTING)
+        # Only directories are releases: a file or a symlink with a newer
+        # name never shadows one.
+        (repo / "architecture/rhoai-9.9").write_text("not a release\n")
+        (repo / "architecture/rhoai-9.8").symlink_to("rhoai-3.6")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "--quiet", "-m", "non-directories")
+        assert sources.select_release(repo, _head(repo), RELEASE_SPEC) == {
+            "directory": "architecture", "selected": "rhoai-3.7",
+            "selected_by": "newest"}
+
+    def test_explicit_version_wins(self, tmp_path):
+        repo = _release_repo(tmp_path / "arch", ["rhoai-3.7-ea.1", "rhoai-3.7"])
+        release = sources.select_release(
+            repo, _head(repo), {**RELEASE_SPEC, "version": "rhoai-3.7-ea.1"})
+        assert release == {"directory": "architecture",
+                           "selected": "rhoai-3.7-ea.1", "selected_by": "version"}
+
+    @pytest.mark.parametrize("version", ["rhoai-9.99", "PLATFORM.md"])
+    def test_unknown_version_is_config_error(self, tmp_path, version):
+        repo = _release_repo(tmp_path / "arch", ["rhoai-3.7"])
+        (repo / "architecture/PLATFORM.md").write_text("a file\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "--quiet", "-m", "file")
+        with pytest.raises(SourceConfigError, match="is not a directory"):
+            sources.select_release(repo, _head(repo),
+                                   {**RELEASE_SPEC, "version": version})
+
+    def test_no_matching_release_is_config_error(self, tmp_path):
+        repo = _release_repo(tmp_path / "arch", ["odh", "rhoai.next"])
+        with pytest.raises(SourceConfigError, match="release directory"):
+            sources.select_release(repo, _head(repo), RELEASE_SPEC)
+
+    def test_missing_release_directory_is_config_error(self, tmp_path):
+        repo = _release_repo(tmp_path / "arch", ["rhoai-3.7"])
+        with pytest.raises(SourceConfigError, match="not found"):
+            sources.select_release(repo, _head(repo),
+                                   {**RELEASE_SPEC, "directory": "docs"})
+
+
+class TestReleaseConfig:
+    def test_release_config_is_valid(self):
+        sources.validate_config(_release_config(), SCHEMA)
+        sources.validate_config(_release_config(version="rhoai-3.7"), SCHEMA)
+
+    def test_release_token_needs_a_release(self):
+        config = _release_config()
+        del config["sources"][0]["release"]
+        with pytest.raises(SourceConfigError, match="declares no release"):
+            sources.validate_config(config, SCHEMA)
+
+    def test_release_needs_a_release_token(self):
+        config = _release_config()
+        config["sources"][0]["paths"] = ["architecture/v1/"]
+        config["repository_data"]["path"] = "architecture/v1/component-map.json"
+        with pytest.raises(SourceConfigError, match="none of its paths"):
+            sources.validate_config(config, SCHEMA)
+
+    def test_release_token_is_a_whole_segment(self):
+        config = _release_config()
+        config["sources"][0]["paths"] = ["architecture/{release}-docs/"]
+        with pytest.raises(SourceConfigError, match="whole path segment"):
+            sources.validate_config(config, SCHEMA)
+
+    def test_repository_data_token_needs_its_source_release(self):
+        config = _release_config()
+        config["sources"].append({"id": "other", "url": ARCH_URL, "ref": "main",
+                                  "paths": ["architecture/"], "role": "inventory"})
+        config["repository_data"]["source"] = "other"
+        with pytest.raises(SourceConfigError, match="declares no release"):
+            sources.validate_config(config, SCHEMA)
+
+    @pytest.mark.parametrize("release", [
+        {"directory": "architecture"},
+        {"directory": "architecture", "prefix": "rhoai-", "version": "../x"},
+        {"directory": "architecture", "prefix": "rhoai-", "pointer": "early-access"},
+        {"directory": "architecture", "prefix": "rhoai-", "extra": True},
+    ])
+    def test_malformed_release_is_invalid(self, release):
+        config = _release_config()
+        config["sources"][0]["release"] = release
+        with pytest.raises(SourceConfigError):
+            sources.validate_config(config, SCHEMA)
+
+    def test_permissive_override_still_checks_the_release(self, tmp_path):
+        permissive = tmp_path / "schema.json"
+        permissive.write_text("{}")
+        config = _release_config()
+        config["sources"][0]["release"] = {"directory": "architecture",
+                                           "prefix": "rhoai-", "version": "a/b"}
+        with pytest.raises(SourceConfigError, match="single directory name"):
+            sources.validate_config(config, permissive)
+
+    def test_shipped_config_selects_the_newest_release_without_a_pin(self):
+        path = ROOT / "config" / "resolver.yaml"
+        config, _ = sources.read_config(path)
+        [arch] = [s for s in config["sources"] if s["role"] == "architecture"]
+        assert arch["release"] == {"directory": "architecture", "prefix": "rhoai-"}
+        assert arch["paths"] == ["architecture/{release}/", "overlays/"]
+        assert config["repository_data"]["path"] == \
+            "architecture/{release}/component-map.json"
+        assert "# version: rhoai-3.7\n" in path.read_text()
+
+
+class TestLoadRelease:
+    def test_manifest_records_the_selected_release(self, tmp_path):
+        repo = _release_repo(tmp_path / "arch", ["rhoai-3.7-ea.1", "rhoai-3.7"])
+        fetcher = _local_fetcher({ARCH_URL: repo})
+        out = tmp_path / "out"
+        manifest = sources.load(_write_config(tmp_path, _release_config()), out,
+                                fetcher=fetcher, schema_path=SCHEMA)
+        [source] = manifest["sources"]
+        assert source["release"] == {"directory": "architecture",
+                                     "selected": "rhoai-3.7",
+                                     "selected_by": "newest"}
+        assert source["paths"] == ["architecture/rhoai-3.7"]
+        assert manifest["repository_data"]["path"] == \
+            "architecture/rhoai-3.7/component-map.json"
+        assert manifest["warnings"] == []
+        assert json.loads((out / "manifest.json").read_text()) == manifest
+        assert (out / "architecture/architecture/rhoai-3.7/PLATFORM.md").exists()
+        assert not (out / "architecture/architecture/rhoai-3.7-ea.1").exists()
+        assert fetcher.calls == [(ARCH_URL, "main", ["architecture/{release}"],
+                                  RELEASE_SPEC)]
+        assert sources.report_lines(manifest) == [
+            "architecture: release architecture/rhoai-3.7 (newest release)"]
+
+    def test_a_new_upstream_release_needs_no_config_edit(self, tmp_path):
+        repo = _release_repo(tmp_path / "arch", ["rhoai-3.7-ea.1", "rhoai-3.7"])
+        fetcher = _local_fetcher({ARCH_URL: repo})
+        config = _write_config(tmp_path, _release_config())
+        first = sources.load(config, tmp_path / "a", fetcher=fetcher,
+                             schema_path=SCHEMA)
+        (repo / "architecture/rhoai-3.8-ea.1").mkdir()
+        (repo / "architecture/rhoai-3.8-ea.1/component-map.json").write_text(
+            '{"components": {"kserve": {}}}\n')
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "--quiet", "-m", "3.8 early access")
+        second = sources.load(config, tmp_path / "b", fetcher=fetcher,
+                              schema_path=SCHEMA)
+        assert first["sources"][0]["release"]["selected"] == "rhoai-3.7"
+        assert second["sources"][0]["release"]["selected"] == "rhoai-3.8-ea.1"
+
+    def test_explicit_version_is_recorded(self, tmp_path):
+        repo = _release_repo(tmp_path / "arch", ["rhoai-3.7-ea.1", "rhoai-3.7"])
+        manifest = sources.load(
+            _write_config(tmp_path, _release_config(version="rhoai-3.7-ea.1")),
+            tmp_path / "out", fetcher=_local_fetcher({ARCH_URL: repo}),
+            schema_path=SCHEMA)
+        assert manifest["sources"][0]["release"] == {
+            "directory": "architecture", "selected": "rhoai-3.7-ea.1",
+            "selected_by": "version"}
+        assert manifest["repository_data"]["path"] == \
+            "architecture/rhoai-3.7-ea.1/component-map.json"
+        assert sources.report_lines(manifest) == [
+            "architecture: release architecture/rhoai-3.7-ea.1 (explicit version)"]
+
+    def test_unknown_version_writes_no_snapshot(self, tmp_path):
+        repo = _release_repo(tmp_path / "arch", ["rhoai-3.7"])
+        out = tmp_path / "out"
+        with pytest.raises(SourceConfigError, match="is not a directory"):
+            sources.load(_write_config(tmp_path, _release_config(version="rhoai-9.99")),
+                         out, fetcher=_local_fetcher({ARCH_URL: repo}),
+                         schema_path=SCHEMA)
+        assert not (out / "manifest.json").exists()
+        assert not (out / "architecture").exists()
+
+    def test_selected_release_without_component_map_fails_the_load(self, tmp_path):
+        repo = _release_repo(tmp_path / "arch", ["rhoai-3.7", "rhoai-3.8-ea.1"],
+                             without_map=["rhoai-3.8-ea.1"])
+        out = tmp_path / "out"
+        with pytest.raises(SourceConfigError,
+                           match="architecture/rhoai-3.8-ea.1/component-map.json"):
+            sources.load(_write_config(tmp_path, _release_config()), out,
+                         fetcher=_local_fetcher({ARCH_URL: repo}),
+                         schema_path=SCHEMA)
+        assert not (out / "manifest.json").exists()
+
+    def test_fetch_remote_checks_out_the_selected_release(self, tmp_path,
+                                                          monkeypatch):
+        """The real fetcher selects the same release before its sparse
+        checkout, so only that release is materialised."""
+        repo = _release_repo(tmp_path / "arch", ["rhoai-3.7-ea.1", "rhoai-3.7"])
+        real_git = sources._git
+
+        def local_git(args, cwd=None, input_bytes=None):
+            # The loader forbids local-file remotes; this test serves one.
+            return real_git(["-c", "protocol.file.allow=always", *args],
+                            cwd=cwd, input_bytes=input_bytes)
+
+        monkeypatch.setattr(sources, "_git", local_git)
+        git_dir, sha = sources.fetch_remote(
+            repo.as_uri(), "main", ["architecture/{release}"],
+            tmp_path / "work", release=RELEASE_SPEC)
+        assert sha == _head(repo)
+        assert (git_dir / "architecture/rhoai-3.7/PLATFORM.md").is_file()
+        assert not (git_dir / "architecture/rhoai-3.7-ea.1").exists()
+
+
+class TestHintCheckAtLoad:
+    def _load(self, tmp_path, mapping_text):
+        repo = _release_repo(tmp_path / "arch", ["rhoai-3.7-ea.1", "rhoai-3.7"])
+        consumer = _make_repo(tmp_path / "consumer",
+                              {"config/mapping.yaml": mapping_text})
+        config = _release_config()
+        config["sources"].append({"id": "mapping", "url": "self", "ref": "HEAD",
+                                  "paths": ["config/mapping.yaml"],
+                                  "role": "mapping"})
+        return sources.load(_write_config(tmp_path, config), tmp_path / "out",
+                            repo_root=consumer,
+                            fetcher=_local_fetcher({ARCH_URL: repo}),
+                            schema_path=SCHEMA)
+
+    def test_stale_key_is_reported_and_the_load_succeeds(self, tmp_path):
+        manifest = self._load(tmp_path, yaml.safe_dump({"components": {
+            "AI Core Dashboard": ["odh-dashboard", "gone-repo"],
+            "Retired": ["also-gone"]}}))
+        assert manifest["dropped_hint_keys"] == ["also-gone", "gone-repo"]
+        assert manifest["warnings"] == [
+            "mapping keys missing from the repository data "
+            "architecture/rhoai-3.7/component-map.json are dropped from "
+            "Phase 1 hints: also-gone, gone-repo"]
+        assert sources.report_lines(manifest) == [
+            "architecture: release architecture/rhoai-3.7 (newest release)",
+            "warning: mapping keys missing from the repository data "
+            "architecture/rhoai-3.7/component-map.json are dropped from "
+            "Phase 1 hints: also-gone, gone-repo"]
+
+    def test_current_mapping_has_no_warning(self, tmp_path):
+        manifest = self._load(tmp_path, yaml.safe_dump({"components": {
+            "AI Core Dashboard": ["odh-dashboard"]}}))
+        assert manifest["dropped_hint_keys"] == []
+        assert manifest["warnings"] == []
+
+    def test_malformed_mapping_is_a_warning_not_a_load_failure(self, tmp_path):
+        """A malformed mapping still fails at the first Phase 1 lookup;
+        the load only notes it could not check the keys."""
+        manifest = self._load(tmp_path, "committed: true\n")
+        assert "dropped_hint_keys" not in manifest
+        [warning] = manifest["warnings"]
+        assert "not checked" in warning
