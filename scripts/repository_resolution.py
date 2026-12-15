@@ -136,6 +136,10 @@ def ensure_sources(config=None, out=None):
             except (KeyError, TypeError, AttributeError):
                 reusable = False
             if reusable:
+                # Same run-log lines as a fresh load: bootstrap reuses the
+                # host's snapshot, so this is where a run shows its release.
+                for line in sources.report_lines(manifest):
+                    print(line, file=sys.stderr)
                 return manifest_path
     return load_sources(config, out)
 

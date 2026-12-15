@@ -71,8 +71,8 @@ repository_data:
 ```
 
 The release is the explicit `version`, which must be a directory at the
-commit (an unknown value is a configuration error, raised before any
-snapshot is written); else the newest `<prefix>X.Y[.Z][-suffix]` directory:
+commit (an unknown value is a configuration error, raised before the
+manifest is written); else the newest `<prefix>X.Y[.Z][-suffix]` directory:
 version components compare numerically (`product-3.10` after
 `product-3.9`), a bare name outranks its own suffixed siblings
 (`product-3.7` after `product-3.7-ea.1`, while `product-3.8-ea.1` is after
@@ -81,7 +81,9 @@ after `-ea.2`). Names that rank equal are ordered by name, so every host
 selects the same directory. The manifest records the selection under the
 source's `release` (`directory`, `selected`, `selected_by`: `version` or
 `newest`) and the resolved paths, and `load` prints it. The selected
-release must contain the `repository_data.path` file, or the load fails.
+release must contain the `repository_data.path` file, and the load parses
+it: a file that cannot be read or has no `components` fails the load. A
+failed load removes its output directory.
 
 ### Source roles
 

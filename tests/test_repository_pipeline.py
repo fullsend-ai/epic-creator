@@ -300,7 +300,9 @@ class TestReleaseLoadEndToEnd:
             files = {self.DOC: DASHBOARD_TEXT}
             for release, keys in maps.items():
                 files[f"architecture/{release}/PLATFORM.md"] = release
-                if keys is not None:
+                if isinstance(keys, str):  # raw file text, e.g. malformed JSON
+                    files[f"architecture/{release}/component-map.json"] = keys
+                elif keys is not None:
                     files[f"architecture/{release}/component-map.json"] = \
                         json.dumps({"components": {k: self.DASHBOARD for k in keys}})
             upstream = self._repo(tmp_path / "upstream", files)
@@ -392,6 +394,23 @@ class TestReleaseLoadEndToEnd:
         assert "ERROR [config]" in err
         assert "architecture/rhoai-3.7/component-map.json" in err
         assert not (workdir / "tmp/repo-resolution/sources/manifest.json").exists()
+
+    @pytest.mark.parametrize("data", [[], "{}", "{truncated"],
+                             ids=["no-components", "empty-object", "malformed"])
+    def test_unusable_repository_data_fails_the_load(
+            self, workdir, env, capsys, data):
+        """The selected release's data is parsed at load, not just found: an
+        empty or malformed map would otherwise fail only at Phase 1. The
+        failed load leaves no partial output, so a re-run is not blocked."""
+        env({"rhoai-3.7": data})
+        assert repository_resolution.main(["load"]) == 2
+        err = capsys.readouterr().err
+        assert "ERROR [config]" in err
+        assert "architecture/rhoai-3.7/component-map.json" in err
+        assert "is unusable" in err
+        assert not (workdir / "tmp/repo-resolution/sources").exists()
+        env({"rhoai-3.7": ["odh-dashboard"]})
+        assert repository_resolution.main(["load"]) == 0
 
 
 class TestPrepareAndPoll:
@@ -582,6 +601,27 @@ class TestEnsureSources:
                             lambda *a, **k: pytest.fail("must reuse"))
         assert repository_resolution.ensure_sources(config, out) == \
             f"{out}/manifest.json"
+
+    def test_reuse_reports_the_release_and_the_warnings(self, workdir, monkeypatch,
+                                                        capsys):
+        """The reuse path is what bootstrap runs in a sandbox: it must print
+        the same release and warning lines as a fresh load."""
+        import hashlib
+        config, out = self._loaded(workdir, "version: 1\n")
+        (workdir / "sources/manifest.json").write_text(json.dumps({
+            "config_digest": hashlib.sha256(b"version: 1\n").hexdigest(),
+            "sources": [{"id": "architecture", "snapshot": "architecture",
+                         "release": {"directory": "architecture",
+                                     "selected": "rhoai-3.7",
+                                     "selected_by": "newest"}}],
+            "warnings": ["mapping keys missing: kserve"]}))
+        monkeypatch.setattr(repository_resolution, "load_sources",
+                            lambda *a, **k: pytest.fail("must reuse"))
+        assert repository_resolution.ensure_sources(config, out) == \
+            f"{out}/manifest.json"
+        assert capsys.readouterr().err.splitlines() == [
+            "architecture: release architecture/rhoai-3.7 (newest release)",
+            "warning: mapping keys missing: kserve"]
 
     def test_reloads_when_config_changed(self, workdir, monkeypatch):
         config, out = self._loaded(workdir, "version: 1\n")

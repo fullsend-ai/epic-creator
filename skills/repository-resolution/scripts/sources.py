@@ -46,6 +46,7 @@ import json
 import os
 import posixpath
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -507,13 +508,30 @@ def load(config_path, out_dir, repo_root=".", fetcher=fetch_remote, schema_path=
     """Validate the configuration and snapshot every declared source.
 
     Returns the manifest dict (also written to `<out_dir>/manifest.json`).
+    A failed load removes `out_dir`, so a re-run is not refused as non-empty.
+
+    `fetcher(url, ref, paths, workdir)` returns (git_dir, sha). For a source
+    that declares `release` it is called with one more keyword argument,
+    `release=<the release spec>`, and must select that release's directory
+    before checking out `paths` (see fetch_remote); a custom fetcher must
+    accept it.
     """
     config, raw = read_config(config_path, schema_path)
     out_dir = Path(out_dir)
     if out_dir.exists() and any(out_dir.iterdir()):
         raise SourceConfigError(f"output directory is not empty: {out_dir}")
     out_dir.mkdir(parents=True, exist_ok=True)
+    # A failed load leaves nothing behind: a direct re-run on the same
+    # `out_dir` would otherwise stop at "output directory is not empty".
+    try:
+        return _load_into(config, raw, out_dir, repo_root, fetcher)
+    except BaseException:
+        shutil.rmtree(out_dir, ignore_errors=True)
+        raise
 
+
+def _load_into(config, raw, out_dir, repo_root, fetcher):
+    """Snapshot every source into the empty `out_dir` and write the manifest."""
     sources = []
     selected = {}
     for source in config["sources"]:
@@ -599,6 +617,18 @@ def load(config_path, out_dir, repo_root=".", fetcher=fetch_remote, schema_path=
         "repository_data": {**data, "path": data_path},
         "sources": sources,
     }
+    # Parse the repository data too, not just stat it: a file that cannot be
+    # read, or that holds no components, would only fail later, at Phase 1.
+    # Imported here: lookup imports this module at its top.
+    import lookup
+    try:
+        lookup.load_component_map(manifest, out_dir)
+    # lookup.SourceError too: run as a script, this module is __main__ and
+    # lookup imports its own copy of `sources`.
+    except (lookup.ResolutionError, lookup.SourceError, SourceError) as e:
+        raise SourceConfigError(
+            f"repository_data '{data_path}' in source '{data['source']}' "
+            f"is unusable: {e}") from e
     dropped, warnings = _check_hint_keys(manifest, out_dir)
     if dropped is not None:
         manifest["dropped_hint_keys"] = dropped
@@ -613,9 +643,10 @@ def _check_hint_keys(manifest, out_dir):
     Hints are hints: Phase 1 drops a key the selected repository data does
     not know (lookup.load_mapping), and this reports those keys once, at
     load, so a stale mapping reduces recall visibly instead of stopping the
-    run. Returns (None, []) without a mapping source. A mapping or
-    repository data file that cannot be parsed is not judged here: it is
-    reported as a warning, and the Phase 1 lookup still fails on it.
+    run. Returns (None, []) without a mapping source. A mapping file that
+    cannot be parsed is not judged here: it is reported as a warning, and
+    the Phase 1 lookup still fails on it. (The repository data was parsed
+    by `load` before this runs.)
     """
     if not any(s["role"] == "mapping" for s in manifest["sources"]):
         return None, []

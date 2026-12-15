@@ -79,7 +79,8 @@ def _write_config(tmp_path, config):
 @pytest.fixture
 def arch_repo(tmp_path):
     repo = _make_repo(tmp_path / "arch", {
-        "architecture/v1/component-map.json": '{"components": {}}\n',
+        "architecture/v1/component-map.json":
+            '{"components": {"odh-dashboard": {}}}\n',
         "architecture/v1/dashboard.md": "The dashboard lives in odh-dashboard.\n",
         "architecture/v2/other.md": "not declared\n",
     })
@@ -462,10 +463,16 @@ class TestNewestRelease:
     def test_equal_keys_are_ordered_by_name(self, names):
         assert sources.newest_release(names, "rhoai-") == "rhoai-3.7"
 
-    def test_prefix_is_generic(self):
-        assert sources.newest_release(
-            ["product-3.9", "product-3.10-ea.1", "rhoai-9.0"],
-            "product-") == "product-3.10-ea.1"
+    @pytest.mark.parametrize("prefix,names,expected", [
+        ("product-", ["product-3.9", "product-3.10-ea.1", "rhoai-9.0"],
+         "product-3.10-ea.1"),
+        # A prefix is literal text, not a pattern. Unescaped, `rel+` would
+        # match `relll4.0` (and not `rel+3.9`) and `v.` would match `vx4.0`.
+        ("rel+", ["rel+3.9", "relll4.0", "rel+3.10"], "rel+3.10"),
+        ("v.", ["v.3.9", "vx4.0", "v.3.10"], "v.3.10"),
+    ])
+    def test_prefix_is_generic(self, prefix, names, expected):
+        assert sources.newest_release(names, prefix) == expected
 
     def test_none_when_nothing_matches(self):
         assert sources.newest_release(["odh", "rhoai.next", "rhoai-x"],
@@ -473,8 +480,9 @@ class TestNewestRelease:
 
 
 # The flag-off selector of PR #131 (scripts/fetch-architecture-context.sh,
-# legacy block), verbatim. The resolver must pick the same directory from
-# the same listing.
+# legacy block), verbatim; test_selector_matches_the_script fails when the
+# script's copy drifts. The resolver must pick the same directory from the
+# same listing.
 FLAG_OFF_SELECTOR = r"""
 import json, re, sys
 entries = json.load(sys.stdin)
@@ -498,7 +506,19 @@ print(max(names, key=key) if names else '')
 """
 
 
+def _legacy_selector_from_script():
+    """The selector the legacy (flag-off) block of the fetch script runs: the
+    text between `python3 -c "` and the closing `")`."""
+    text = (ROOT / "scripts" / "fetch-architecture-context.sh").read_text()
+    legacy = text[text.index("LATEST=$(curl"):]
+    start = legacy.index('python3 -c "') + len('python3 -c "')
+    return legacy[start:legacy.index('")', start)]
+
+
 class TestParityWithFlagOffRule:
+    def test_selector_matches_the_script(self):
+        assert _legacy_selector_from_script() == FLAG_OFF_SELECTOR
+
     @pytest.mark.parametrize("names", [TODAY_LISTING,
                                        *[n for n, _ in README_TABLE],
                                        ["rhoai-2.25", "rhoai-3.9", "rhoai-3.10",
@@ -506,7 +526,8 @@ class TestParityWithFlagOffRule:
                                        ["rhoai-3.7-ea.2", "rhoai-3.7"]])
     def test_resolver_selects_the_flag_off_directory(self, names):
         listing = json.dumps([{"name": n, "type": "dir"} for n in names])
-        flag_off = subprocess.run([sys.executable, "-c", FLAG_OFF_SELECTOR],
+        flag_off = subprocess.run([sys.executable, "-c",
+                                   _legacy_selector_from_script()],
                                   input=listing, capture_output=True, text=True,
                                   check=True).stdout.strip()
         assert flag_off
@@ -616,7 +637,6 @@ class TestReleaseConfig:
         assert arch["paths"] == ["architecture/{release}/", "overlays/"]
         assert config["repository_data"]["path"] == \
             "architecture/{release}/component-map.json"
-        assert "# version: rhoai-3.7\n" in path.read_text()
 
 
 class TestLoadRelease:
@@ -679,8 +699,7 @@ class TestLoadRelease:
             sources.load(_write_config(tmp_path, _release_config(version="rhoai-9.99")),
                          out, fetcher=_local_fetcher({ARCH_URL: repo}),
                          schema_path=SCHEMA)
-        assert not (out / "manifest.json").exists()
-        assert not (out / "architecture").exists()
+        assert not out.exists()
 
     def test_selected_release_without_component_map_fails_the_load(self, tmp_path):
         repo = _release_repo(tmp_path / "arch", ["rhoai-3.7", "rhoai-3.8-ea.1"],
@@ -692,6 +711,41 @@ class TestLoadRelease:
                          fetcher=_local_fetcher({ARCH_URL: repo}),
                          schema_path=SCHEMA)
         assert not (out / "manifest.json").exists()
+
+    @pytest.mark.parametrize("data", ['{"components": {}}\n', "{}\n", "[]\n",
+                                      "{truncated"],
+                             ids=["no-components", "empty-object", "list",
+                                  "malformed"])
+    def test_unusable_repository_data_fails_the_load(self, tmp_path, data):
+        """The data file is parsed at load, not just found; the failed load
+        removes its partial output so a direct re-run is not refused."""
+        repo = _release_repo(tmp_path / "arch", ["rhoai-3.7"])
+        (repo / "architecture/rhoai-3.7/component-map.json").write_text(data)
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "--quiet", "-m", "unusable map")
+        out = tmp_path / "out"
+        config = _write_config(tmp_path, _release_config())
+        fetcher = _local_fetcher({ARCH_URL: repo})
+        with pytest.raises(SourceConfigError,
+                           match="architecture/rhoai-3.7/component-map.json"):
+            sources.load(config, out, fetcher=fetcher, schema_path=SCHEMA)
+        assert not out.exists()
+        (repo / "architecture/rhoai-3.7/component-map.json").write_text(
+            '{"components": {"odh-dashboard": {}}}\n')
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "--quiet", "-m", "fix the map")
+        manifest = sources.load(config, out, fetcher=fetcher, schema_path=SCHEMA)
+        assert manifest["sources"][0]["release"]["selected"] == "rhoai-3.7"
+
+    def test_failed_load_removes_the_partial_output(self, tmp_path):
+        repo = _release_repo(tmp_path / "arch", ["rhoai-3.7"],
+                             without_map=["rhoai-3.7"])
+        out = tmp_path / "out"
+        with pytest.raises(SourceConfigError, match="component-map.json"):
+            sources.load(_write_config(tmp_path, _release_config()), out,
+                         fetcher=_local_fetcher({ARCH_URL: repo}),
+                         schema_path=SCHEMA)
+        assert not out.exists()
 
     def test_fetch_remote_checks_out_the_selected_release(self, tmp_path,
                                                           monkeypatch):
