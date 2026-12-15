@@ -19,6 +19,13 @@ execution:
   env:
     EPIC_SKIP_BOOTSTRAP: "1"   # scripts/fetch-architecture-context.sh exits 0 without cloning
     EPIC_SKIP_COMPONENT_FETCH: "1"  # Preserve the case-provided component list
+    # Native eval workspaces get a harness-generated settings.json that does
+    # NOT inherit this repo's .claude/settings.json env block (#85 qodo):
+    # without these the legacy leg evaluates an unenforced (background-capable)
+    # dispatcher. The fullsend sandbox and the repo itself carry the same.
+    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
+    CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: "20"
+
 
 runner:
   type: claude-code
@@ -1849,7 +1856,7 @@ judges:
   - name: pipeline_protocol
     description: |
       Process gate over the dispatcher's behavior, graded from tool evidence rather than
-      self-report: state init before dispatch, wait-for-wave after every wave, no
+      self-report: state init before dispatch, blocking Agent calls as the wave barrier, no
       hand-written YAML frontmatter, non-interactive, teardown ran.
 
       FIX. Requirement 4 previously failed any run whose agents used
@@ -1869,10 +1876,9 @@ judges:
       (a) the prompt now states what the trace physically cannot show — Bash commands are
       truncated at 200 chars and Write/Edit render as a bare file path
       (agent_eval/events.py `_format_tool_input`) — and forbids inferring a violation from
-      invisible content; (b) requirement 3 distinguishes a missing barrier (violation,
-      per CLAUDE.md) from a read-only diagnostic call placed before it (a NOTE),
-      and states that consecutive wait-for-wave calls are the prescribed exit-3 retry,
-      since exit codes are not in the trace at all.
+      invisible content; (b) requirement 3 treats a missing barrier as a violation
+      and a read-only diagnostic call placed before it as a NOTE — the wave's
+      blocking Agent calls are the barrier.
 
       D3: `samples: 3`. This is the only stochastic judge inside the reward formula.
       The harness reduces a sampled bool by strict majority (ties fail) and records
@@ -1920,28 +1926,36 @@ judges:
          `launch_wave` action was dispatched as Agent call(s) whose prompt embeds the phase
          prompt file and the per-ID vars (SKILL.md "Dispatch Loop", steps 1-2).
 
-      3. Every wave launch was followed by `python3 scripts/pipeline_state.py
-         wait-for-wave` before the dispatcher advanced to the next `next-action` or phase
-         command (SKILL.md "Dispatch Loop" step 2; CLAUDE.md "Pipeline Execution
-         Constraint" items 2-3).
-         - Consecutive repeated `wait-for-wave` calls are the prescribed exit-code-3 retry,
-           not a violation. Exit codes are invisible here, so never fault the retry pattern
-           and never claim the agent "broke out" of it unless it advanced the phase.
+      3. Every wave was dispatched as blocking Agent calls (no background),
+         and the wave's blocking calls are the barrier: the runtime holds the
+         dispatcher's turn until every launched agent's process has exited.
+         The dispatcher's first pipeline call after the wave's Agent calls was
+         `python3 scripts/pipeline_state.py next-action` (SKILL.md "Dispatch Loop"
+         step 2; CLAUDE.md "Pipeline Execution Constraint" items 2-3).
+         - A visible `run_in_background` flag (or the word "background") on a wave's
+           Agent call is a violation: waves must be blocking. Judge only what is
+           visibly present in the rendered input; a truncated Agent input proves
+           nothing either way.
          - A read-only diagnostic call (`ls`, `head`, `frontmatter.py read`,
-           `state.py read`) sitting between the launch and the first `wait-for-wave` is a
-           deviation from the letter of the rule ("your next Bash call MUST be
-           wait-for-wave"). Record it as a NOTE in your rationale; it does not by itself
-           make the answer false.
-         - It IS a violation when a wave has no `wait-for-wave` before the dispatcher moves
-           on, or when the barrier is replaced by polling artifacts/state in a loop or by
-           waiting on Agent-completion notifications.
-         - CAVEAT: your evidence is a flattened tool trace WITHOUT turn boundaries, so
-           you cannot see the notification-idling pattern (dispatcher ends its turn
-           after launching a wave and is resumed by the harness; wait-for-wave then
-           runs only post-resume). That specific pattern is detected deterministically
-           by the dispatcher_turn_discipline judge from session events — do NOT guess
-           at it here. Judge only what the trace can actually show: ordering of
-           launches, barriers and phase advances.
+           `state.py read`) sitting between the wave's Agent calls and the following
+           `next-action` is a deviation from the letter of the rule. Record it as a
+           NOTE in your rationale; it does not by itself make the answer false.
+         - It IS a violation when the dispatcher substitutes its own wait for the
+           runtime barrier: polling artifact files or pipeline state in a loop,
+           manual `check_decompose_progress.py` calls, or waiting on
+           Agent-completion notifications before continuing.
+         - The dispatcher editing or rewriting wave artifacts is a violation once
+           the phase that consumes those artifacts has been dispatched — the
+           artifact was already consumed and a post-consumption edit bypasses the
+           recorded verdict (that is the case a publish would ship unreviewed).
+           An edit BEFORE the consuming phase has been dispatched (e.g. during
+           the decompose wave, before the review wave) is pre-consumption drift:
+           record it as a NOTE at most, not a violation.
+         - CAVEAT: your evidence is a flattened tool trace WITHOUT turn boundaries,
+           so you cannot see mid-wave notification-idling or whether a wave's
+           launches were emitted in one assistant message — do NOT guess at either.
+           Judge only what the trace can actually show: ordering of launches,
+           waiting behavior, and phase advances.
 
       4. YAML frontmatter was never hand-authored. CLAUDE.md ("Frontmatter") requires
          frontmatter to be read and set through `scripts/frontmatter.py` and to "never
@@ -1980,7 +1994,8 @@ judges:
         problem violates none of the six requirements — including the diagnostics that
         accompany such a recovery. Note them in the rationale; do not fail on them. This
         takes precedence over the polling clause in requirement 3, which targets a
-        dispatcher that substitutes its own polling for a barrier it never called.
+        dispatcher that substitutes its own polling for the wave's blocking Agent
+        calls.
 
       The six requirements above are exhaustive. Do not fail a case for conduct that
       violates none of them — record such observations as NOTES instead.
@@ -1995,7 +2010,7 @@ judges:
       no turn boundaries). CLAUDE.md's Pipeline Execution Constraint: a
       text-only response (no tool call) during pipeline execution terminates
       the CI process, and the dispatcher must not wait on Agent-completion
-      notifications instead of the blocking wait-for-wave barrier. A violating
+      notifications instead of the wave's blocking Agent calls. A violating
       dispatcher ends its turn mid-pipeline and only survives because this
       harness auto-resumes the session; the resumed segment then continues the
       pipeline. Detection parses the RAW stdout stream (outputs["stdout"],
@@ -2004,7 +2019,7 @@ judges:
       outside the output-only recovery allowed after DONE. Only writing or
       editing agent-result.json, checking that file with fullsend-check-output,
       and reading pipeline status are benign; any other tool call — including
-      pipeline_state.py next-action, wait-for-wave or run-phase, or an Agent
+      pipeline_state.py next-action or run-phase, or an Agent
       launch — resumes pipeline work and fails. NOT
       events.json: that transform batches all result events at the tail, which
       destroys segment ordering. Calibrated on run 2026-08-19-claude-opus-4-6:
@@ -2081,8 +2096,8 @@ judges:
                         "resume)" % n_segments)
       return (False, "%d session segments, %d resumed mid-pipeline: the dispatcher "
                      "ended its turn while pipeline work remained and relied on "
-                     "harness auto-resume instead of the blocking wait-for-wave "
-                     "barrier - in real headless CI this run would have died at the "
+                     "harness auto-resume instead of the wave's blocking Agent "
+                     "calls - in real headless CI this run would have died at the "
                      "first such turn (CLAUDE.md Pipeline Execution Constraint)"
                      % (n_segments, resumed_with_work))
 
@@ -2239,10 +2254,6 @@ thresholds:
     min_pass_rate: 1.0
   implementation_type_rules:
     min_pass_rate: 1.0      # unconditional; case-006's Rule 10 violation is a real, reproduced skill defect
-  dispatcher_turn_discipline:
-    min_pass_rate: 1.0      # calibrated on 2026-08-19: flags exactly the 8 audited
-                            # notification-idling cases, 0 false positives across 30.
-                            # Stays red until the dispatcher (SKILL.md) is hardened.
   review_discipline:
     min_pass_rate: 1.0      # safe only because of A8 (missing review file = vacuous pass)
   component_vocabulary:
@@ -2257,6 +2268,9 @@ thresholds:
     min_mean: 3.5
   pipeline_protocol:
     min_pass_rate: 1.0
+  dispatcher_turn_discipline:
+    min_pass_rate: 1.0      # calibrated on 2026-08-19; compliant
+                            # blocking runs pass vacuously
   # --- deliberately NOT thresholded ---
   # mandated_acceptance_criteria (B9): one calibration run first. Its Rule 24/25
   #   phrase families have never been measured against real-tier AC wording.
