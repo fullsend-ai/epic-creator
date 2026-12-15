@@ -56,15 +56,12 @@ def main():
             for eid in error_ids:
                 f.write(f"{eid}\n")
 
-        # The retry list is durable on disk before any artifact is
-        # removed: a crash here can be re-run idempotently.
-        for review in stale_reviews:
-            try:
-                os.remove(review)
-            except OSError:
-                pass
-
-        # Read current state and update
+        # Update the state first: if the process stops before the stale
+        # reviews are deleted, a rerun recomputes the same retry set and
+        # reaches the same deletion step — idempotent either way. A crash
+        # between the deletion and a state update would instead strand the
+        # id: the review is gone, so the rerun no longer sees an error and
+        # the id is silently dropped from the retry batch.
         import yaml
         state_file = "tmp/pipeline-state.yaml"
         if os.path.exists(state_file):
@@ -75,6 +72,12 @@ def main():
             state["total_batches"] = 1
             with open(state_file, "w") as f:
                 yaml.dump(state, f, default_flow_style=False, sort_keys=False)
+
+        for review in stale_reviews:
+            try:
+                os.remove(review)
+            except OSError:
+                pass
 
     print(f"ERRORS={len(error_ids)}")
     if error_ids:
