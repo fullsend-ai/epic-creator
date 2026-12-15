@@ -341,6 +341,51 @@ def test_revise_transition_resets_revised_flag(workdir):
         "the revise wave must start with the completion flag cleared"
 
 
+def test_error_collect_trusts_saved_retry_list_after_crash(workdir):
+    """The crash-after-deletion case (#85): a collection run wrote the
+    retry list, then crashed after removing one id's review file. The
+    rerun must trust the saved list — never rescan, which would drop the
+    already-cleaned id from the retry batch."""
+    import error_collect
+    ids = ["RHAISTRAT-778", "RHAISTRAT-779"]
+    for sid in ids:
+        with open(f"artifacts/epic-tasks/{sid}-decomposition.md", "w") as f:
+            f.write("---\n" + yaml.dump({"parent_strat": sid,
+                                          "epic_count": 1,
+                                          "decompose_complete": True})
+                    + "---\nbody\n")
+    # Crash point: only 779's review survives; the saved retry list names both.
+    with open("artifacts/epic-reviews/RHAISTRAT-779-decomp-review.md",
+              "w") as f:
+        f.write("---\n" + yaml.dump({"strat_id": "RHAISTRAT-779",
+                                      "score": 0,
+                                      "pass": False,
+                                      "error": "launch cap: RE_REVIEW"})
+                + "---\nbody\n")
+    with open("tmp/pipeline-all-ids.txt", "w") as f:
+        f.write("\n".join(ids) + "\n")
+    with open("tmp/pipeline-retry-ids.txt", "w") as f:
+        f.write("\n".join(ids) + "\n")
+    with open("tmp/pipeline-state.yaml", "w") as f:
+        f.write(yaml.dump({"phase": "BATCH_DONE", "batch": 1,
+                           "total_batches": 1, "headless": True,
+                           "announce_complete": False, "batch_size": 25,
+                           "start_time": "2026-12-02T15:00:00Z",
+                           "retry_cycle": 0}))
+
+    error_collect.main()
+
+    with open("tmp/pipeline-batch-1-ids.txt") as f:
+        assert f.read().split() == ids
+    state = yaml.safe_load(open("tmp/pipeline-state.yaml"))
+    assert state["retry_cycle"] == 1
+    assert state["batch"] == 0
+    assert state["total_batches"] == 1
+    # 779's stale review is removed with the retry; 778's was already gone.
+    assert not os.path.exists(
+        "artifacts/epic-reviews/RHAISTRAT-779-decomp-review.md")
+
+
 def test_error_collect_routes_capped_ids_and_clears_stub(workdir,
                                                            monkeypatch):
     """The cap's error review routes the id into the ERROR_COLLECT retry
