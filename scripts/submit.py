@@ -445,12 +445,20 @@ def _reconcile_ambiguous_intent(server, user, token, strat_id, epic_id,
     # JQL text fields don't support '=' — search by parent/project (supported),
     # then filter exact summary in Python. Escape project for JQL.
     jql_project = intent["project"].replace("\\", "\\\\").replace('"', '\\"')
-    jql = urllib.parse.quote(
-        f'parent = {strat_id} AND project = {jql_project}')
+    # Use the paginated helper: a single maxResults=20 page is not proof of absence
+    # for a batch of 25 with 19 Initiative epics. Paginate until isLast.
+    jql_raw = f'parent = {strat_id} AND project = {jql_project}'
     try:
-        result = api_call_with_retry(
-            server, f"/search/jql?jql={jql}&fields=summary,parent,project&maxResults=20",
-            user, token)
+        all_issues = []
+        next_token = None
+        while True:
+            page_issues, next_token = search_issues_page(
+                server, user, token, jql_raw,
+                fields="summary,parent,project", max_results=50,
+                next_page_token=next_token)
+            all_issues.extend(page_issues)
+            if next_token is None:
+                break
     except Exception as e:
         # The search itself failed: reconciling is impossible, do not
         # create blind. Fail closed; the rerun reconciles again.
@@ -460,7 +468,7 @@ def _reconcile_ambiguous_intent(server, user, token, strat_id, epic_id,
     # Filter in Python: exact summary + not the source strategy itself.
     # Also verify parent/project match to avoid adopting unrelated issues.
     expected_title = intent["title"]
-    issues = [i for i in (result.get("issues") or [])
+    issues = [i for i in all_issues
               if i.get("key") != strat_id
               and i.get("fields", {}).get("summary") == expected_title]
     if issues:
@@ -494,7 +502,7 @@ def _now_iso():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _create_epics(server, user, token, plan, strat_id, assignee_id=None):
+def _create_epics(server, user, token, plan, strat_id, assignee_id=None, artifacts_dir="artifacts"):
     """Create epic issues in Jira. Writes jira_key to frontmatter on success.
 
     Stops on first failure — already-created epics (jira_key in frontmatter)
@@ -525,10 +533,15 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None):
         # Recover from a confirmed receipt/adopt that never made it to
         # frontmatter (crash between receipt and frontmatter update).
         # The journal is authoritative; restore the key before deciding
-        # to create. (finding f_0a2ccbfd07ce51bf)
+        # to create. Check plan identity (title) and artifacts_dir to avoid
+        # adopting an old plan's receipt onto a new plan with same E00N ids.
+        # (finding f_0a2ccbfd07ce51bf, E2)
         if not entry["jira_key"]:
-            for rec in reversed(_journal_read(strat_id)):
+            for rec in reversed(_journal_read(strat_id, artifacts_dir)):
                 if rec.get("epic_id") == epic_id and rec.get("stage") in ("receipt", "adopt"):
+                    # Plan identity: title must match, or no later unconfirmed intent
+                    if rec.get("title") and rec.get("title") != entry["title"]:
+                        continue
                     last_key = rec.get("jira_key")
                     if last_key:
                         print(f"  Recovered {last_key} <- {epic_id} "
@@ -1290,16 +1303,20 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
     errors += _attach_branch_plans(
         server, user, token, artifacts_dir, strat_id, id_to_jira_key)
 
-    # Phase 5: Label source strategy (only when ALL epics are created)
-    all_created = len(id_to_jira_key) == len(plan)
+    # Phase 5: Label source strategy (only when ALL epics are created AND no link/attachment failures)
+    # E3: processed label must count link and attachment failures (not just keys)
+    all_created = len(id_to_jira_key) == len(plan) and errors == 0
     if all_created:
         print("  Phase 5: Labeling source strategy...")
         if not _label_strategy(server, user, token, strat_id,
                                artifacts_dir):
             errors += 1
     else:
-        print(f"  Phase 5: SKIP labeling — "
-              f"{len(plan) - len(id_to_jira_key)} epics not yet created")
+        if len(id_to_jira_key) != len(plan):
+            print(f"  Phase 5: SKIP labeling — "
+                  f"{len(plan) - len(id_to_jira_key)} epics not yet created")
+        else:
+            print(f"  Phase 5: SKIP labeling — {errors} link/attachment failures")
 
     return created, errors
 
@@ -1387,16 +1404,24 @@ def main():
         # Workload identity (ADR 0166): under a bound workload, only
         # strategies fetched under that workload may be submitted — a
         # decomposition from a legacy run or another workload is not
-        # ours to publish.
+        # ours to publish. E4: refuse stateless submission of workload-tagged
+        # plans when state file is missing (legacy fallback would bypass all gates).
         workload = _current_workload()
+        # Check stateless workload-tagged plan before workload branch
+        strat_path = os.path.join(args.artifacts_dir, "strat-tasks",
+                                  f"{strat_id}.md")
+        try:
+            source_fm, _ = read_frontmatter(strat_path)
+        except Exception:
+            source_fm = None
+        fetched_under = (source_fm or {}).get("workload_id")
+        if fetched_under and not workload:
+            print(f"  ERROR: {strat_id} is workload-tagged ({fetched_under}) "
+                  f"but no workload is bound (missing tmp/pipeline-state.yaml) — refusing",
+                  file=sys.stderr)
+            total_errors += 1
+            continue
         if workload:
-            strat_path = os.path.join(args.artifacts_dir, "strat-tasks",
-                                      f"{strat_id}.md")
-            try:
-                source_fm, _ = read_frontmatter(strat_path)
-            except Exception:
-                source_fm = None
-            fetched_under = (source_fm or {}).get("workload_id")
             if fetched_under != workload["id"]:
                 print(f"  SKIP: {strat_id} was fetched under "
                       f"{fetched_under or 'no bound workload'}, not "
