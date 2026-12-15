@@ -694,6 +694,12 @@ def cmd_init(args):
     os.makedirs("tmp", exist_ok=True)
     for f in glob.glob("tmp/pipeline-batch-*-ids.txt"):
         os.remove(f)
+    # The retry list is written during a run and must be reset here: a
+    # leftover from a previous run would make error_collect.py treat it
+    # as an interrupted collection and trust the stale list.
+    for f in ("tmp/pipeline-retry-ids.txt", "tmp/pipeline-retry-ids.txt.tmp"):
+        if os.path.exists(f):
+            os.remove(f)
     # An empty ids file is a valid zero-strategy run only when discovery
     # wrote it in this run; a stale one from a previous run must not satisfy
     # REPORT before discovery has run.

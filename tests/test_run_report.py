@@ -1391,6 +1391,19 @@ class TestZeroStrategyRun:
                         ignore=shutil.ignore_patterns("__pycache__"))
         return _pipeline(workdir, "init")
 
+    def test_init_discards_stale_retry_list(self, pipeline_dir):
+        """A retry list from a previous run must not survive init: a fresh
+        collection treats an existing one as an interrupted collection and
+        would trust a stale set (#85)."""
+        ids = pipeline_dir / "tmp/pipeline-retry-ids.txt"
+        ids.write_text("RHAISTRAT-9002\n")
+        tmp_file = pipeline_dir / "tmp/pipeline-retry-ids.txt.tmp"
+        tmp_file.write_text("RHAISTRAT-9003\n")
+        result = self._init(pipeline_dir)
+        assert result.returncode == 0, result.stderr
+        assert not ids.exists()
+        assert not tmp_file.exists()
+
     def test_init_discards_stale_empty_ids_file(self, pipeline_dir):
         """A stale empty ids file must not satisfy REPORT before discovery."""
         ids = pipeline_dir / "tmp/pipeline-all-ids.txt"
