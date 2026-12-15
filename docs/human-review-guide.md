@@ -27,9 +27,10 @@ Twice a day the pipeline:
 1. **Reads** the signed-off strategies that qualify (see below).
 2. **Decomposes** each into a DAG of epics — Implementation and Investigation
    epics, with dependency links between them.
-3. **Reviews** the breakdown adversarially and scores it out of 14. If it doesn't
-   pass, it's revised and re-reviewed. **Nothing is created in Jira until the
-   review passes.**
+3. **Reviews** the breakdown adversarially and scores it out of 14. Unless the
+   review is a clean pass (it passes and raises no issues at all), the breakdown
+   is revised and re-reviewed; while the review still fails, it is revised again,
+   up to two more times. **Nothing is created in Jira until the review passes.**
 4. **Creates** the epics in **RHAI**, wired together with "Blocks" dependency links.
 5. **Publishes** a visual DAG and an HTML dashboard to `epic-decomposer-results`.
 
@@ -99,7 +100,11 @@ We deliberately stay out of the way in these cases:
   with no criterion scoring zero**. If it doesn't clear that bar, nothing is
   submitted to Jira. 
 - **It's below the threshold.** Small strategies (S-sized, one component, one
-  team, mostly high-confidence work) collapse to a single epic instead of a DAG.
+  team, and at least two-thirds of the scope rated **High** for AI
+  implementability) collapse to a single epic instead of a DAG, unless open
+  questions could change which epics exist or what they do, or the work spans
+  distinct work streams (say, a backend API and a UI, or code plus substantive
+  new content such as tutorials).
 - **It's documentation only.** If every affected component is "no code changes" or
   "reference only," you get one docs-authoring epic.
 - **A component is passive.** A component that only needs to keep working (no code
@@ -156,7 +161,8 @@ them.
 The two labels that decide whether a strategy *enters* the pipeline —
 `strat-creator-rubric-pass` and `strat-creator-human-sign-off` — come from the
 upstream strat-creator pipeline, not this one. And `epic-creator-ai-impl-*` simply
-reflects the AI-implementability class described in the Advanced section below.
+reflects the epic's AI-implementability class, which `scripts/compute_ai_scores.py`
+computes from the epic's scoring signals.
 
 ## If an epic isn't right — what to do
 
