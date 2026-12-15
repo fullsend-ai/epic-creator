@@ -34,6 +34,8 @@ import yaml
 
 STRAT_ID_RE = re.compile(r"^RHAISTRAT-\d+$")
 START_FMT = "%Y-%m-%dT%H:%M:%SZ"
+# Minimum review score for a pass; matches pipeline_state._review_passed().
+PASS_SCORE = 10
 # Delimiter whitespace is horizontal only: `\s*` also matches newlines, which
 # lets a long blank-line run backtrack quadratically when no closing
 # delimiter exists.
@@ -136,6 +138,18 @@ def _type_name(value):
     return type(value).__name__
 
 
+def _review_accepted(data):
+    """Whether an error-free review with an integer score is a pass.
+
+    Same rule as scripts/pipeline_state.py _review_passed(): ``pass: true``,
+    ``recommendation: accept`` and ``score >= 10``.  A self-contradictory
+    review is ``failed``, matching the pipeline's own gate.
+    """
+    return (data.get("pass") is True
+            and data.get("recommendation") == "accept"
+            and data["score"] >= PASS_SCORE)
+
+
 def build_row(root, strat_id):
     entry = {"strat_id": strat_id, "status": "missing"}
     decomp = f"artifacts/epic-tasks/{strat_id}-decomposition.md"
@@ -169,7 +183,7 @@ def build_row(root, strat_id):
                 raise ReportError(
                     f"{review}: score must be an integer, got"
                     f" {_type_name(data.get('score'))}")
-            entry["status"] = ("passed" if data.get("pass") is True
+            entry["status"] = ("passed" if _review_accepted(data)
                                else "failed")
             entry["score"] = data["score"]
     return entry

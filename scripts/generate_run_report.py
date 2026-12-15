@@ -4,6 +4,9 @@
 Each result row is derived from the same artifacts the rest of the pipeline
 treats as authoritative: ``epic_count`` from the decomposition summary
 frontmatter, ``status``/``score``/``error`` from the review frontmatter.
+``status: passed`` uses the same rule as the pipeline's own review gate
+(pipeline_state._review_passed()), so the report never calls a review passed
+that the pipeline sent back for revision.
 
 The report must never contradict those artifacts.  After writing, the
 artifacts are re-read and compared to the written rows; if a summary or
@@ -31,6 +34,8 @@ from artifact_utils import read_frontmatter
 
 MAX_WRITE_ATTEMPTS = 3
 ROW_FIELDS = ("status", "epic_count", "score", "error")
+# Minimum review score for a pass; matches pipeline_state._review_passed().
+PASS_SCORE = 10
 STRAT_ID_RE = re.compile(r"^RHAISTRAT-\d+$")
 
 
@@ -105,9 +110,25 @@ def _frontmatter(path):
     return data
 
 
+def _review_accepted(data):
+    """Whether an error-free review with an integer score is a pass.
+
+    Same rule as pipeline_state._review_passed(): ``pass: true``,
+    ``recommendation: accept`` and ``score >= 10``.  A self-contradictory
+    review (pass: true with a failing score or a revise recommendation)
+    sends the pipeline into a revise cycle, so the report must not call it
+    ``passed`` either.
+    """
+    return (data.get("pass") is True
+            and data.get("recommendation") == "accept"
+            and data["score"] >= PASS_SCORE)
+
+
 def build_row(strat_id):
     """Build one result row from the strategy's summary and review files.
 
+    ``status`` is ``passed`` only when the review passes the pipeline's own
+    gate (see _review_accepted); any other error-free review is ``failed``.
     A file that is absent leaves the row at ``missing``/``decomposed``; a
     file that is present but has no usable frontmatter, or a non-integer
     ``epic_count``/``score``, raises ArtifactError instead of being turned
@@ -146,7 +167,7 @@ def build_row(strat_id):
                 raise ArtifactError(
                     f"{review}: score must be an integer, got"
                     f" {_type_name(data.get('score'))}")
-            entry["status"] = "passed" if data.get("pass") is True else "failed"
+            entry["status"] = "passed" if _review_accepted(data) else "failed"
             entry["score"] = data["score"]
 
     return entry
