@@ -676,6 +676,47 @@ class TestEnsureSources:
             f"{out}/manifest.json"
         assert calls == [config]
 
+    @pytest.mark.parametrize("release", [
+        {"directory": "architecture", "selected": "rhoai-3.7"},  # no selected_by
+        {"directory": "architecture", "selected": "rhoai-3.7",
+         "selected_by": "bogus"},                                # invalid value
+        {"selected": "rhoai-3.7", "selected_by": "newest"},      # no directory
+        "rhoai-3.7",                                             # not an object
+    ])
+    def test_reloads_when_the_release_record_is_malformed(
+            self, workdir, monkeypatch, release):
+        """Reporting metadata that cannot be rendered is a cache miss, not a
+        KeyError/TypeError escaping ensure-loaded."""
+        import hashlib
+        config, out = self._loaded(workdir, "version: 1\n")
+        manifest = {
+            "config_digest": hashlib.sha256(b"version: 1\n").hexdigest(),
+            "sources": [{"id": "architecture", "snapshot": "architecture",
+                         "release": release}]}
+        (workdir / "sources/manifest.json").write_text(json.dumps(manifest))
+        calls = []
+        monkeypatch.setattr(repository_resolution, "load_sources",
+                            lambda c, o: calls.append(c) or f"{o}/manifest.json")
+        assert repository_resolution.ensure_sources(config, out) == \
+            f"{out}/manifest.json"
+        assert calls == [config]
+
+    @pytest.mark.parametrize("warnings", [5, None, True])
+    def test_reloads_when_the_warnings_record_is_malformed(
+            self, workdir, monkeypatch, warnings):
+        import hashlib
+        config, out = self._loaded(workdir, "version: 1\n")
+        (workdir / "sources/manifest.json").write_text(json.dumps({
+            "config_digest": hashlib.sha256(b"version: 1\n").hexdigest(),
+            "sources": [{"id": "architecture", "snapshot": "architecture"}],
+            "warnings": warnings}))
+        calls = []
+        monkeypatch.setattr(repository_resolution, "load_sources",
+                            lambda c, o: calls.append(c) or f"{o}/manifest.json")
+        assert repository_resolution.ensure_sources(config, out) == \
+            f"{out}/manifest.json"
+        assert calls == [config]
+
     def test_reloads_when_a_snapshot_dir_is_missing(self, workdir, monkeypatch):
         """A manifest whose recorded snapshot directories are gone (a partial
         clean, a broken copy) is not reusable — reload, don't crash."""

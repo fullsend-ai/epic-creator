@@ -133,12 +133,15 @@ def ensure_sources(config=None, out=None):
                     and manifest.get("config_digest") == digest
                     and _manifest_snapshots_present(manifest, root)
                     and _self_sources_are_current(manifest))
+                # Built inside the guard: a manifest whose release or
+                # warnings records are malformed is a cache miss too.
+                lines = sources.report_lines(manifest) if reusable else []
             except (KeyError, TypeError, AttributeError):
                 reusable = False
             if reusable:
                 # Same run-log lines as a fresh load: bootstrap reuses the
                 # host's snapshot, so this is where a run shows its release.
-                for line in sources.report_lines(manifest):
+                for line in lines:
                     print(line, file=sys.stderr)
                 return manifest_path
     return load_sources(config, out)
