@@ -184,12 +184,11 @@ def _check_review_passed(artifacts_dir, strat_id):
 
 
 def _find_submittable_strats(artifacts_dir):
-    """Find all strategies that have decompositions ready to submit.
+    """Find all strategies that have a decomposition summary file.
 
-    A strategy is submittable if it has:
-    - A decomposition summary file
-    - A passing review
-    - Epic artifact files
+    Returns the IDs of every `{ID}-decomposition.md` under epic-tasks/.
+    The passing-review and epic-file checks are applied by main(), not
+    here.
     """
     pattern = os.path.join(artifacts_dir, "epic-tasks",
                            "*-decomposition.md")
