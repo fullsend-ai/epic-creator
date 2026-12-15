@@ -297,13 +297,31 @@ def check_published_epic_files(root, rows):
         strat_id = row.get("strat_id")
         if not isinstance(strat_id, str):
             continue
+        review = _frontmatter(
+            root, f"artifacts/epic-reviews/{strat_id}-decomp-review.md")
+        error_and_not_passing = (
+            row.get("status") == "error"
+            and not (isinstance(review, dict) and review.get("pass") is True))
+        if error_and_not_passing:
+            # An error row whose review is not a pass is a recorded
+            # failure, not a completion claim: submit.py never submits it
+            # (_check_review_passed keys on `pass` alone), so its epic
+            # count protects nothing downstream, and a contradiction here
+            # would strand every healthy row in the batch. Error rows
+            # carrying `pass: true` stay fully checked — that pairing is
+            # indistinguishable from a tampered tree (#85 late-writer
+            # tripwire). Stale counts on error rows remain visible in the
+            # report row; they are the agent's unverified claim, not a
+            # consistency guarantee.
+            continue
         if not _is_int(expected):
             # A summary that reached publication without its required
             # epic_count is an invalid snapshot, not an exempt strategy:
             # only a strategy with NO decomposition summary skips the
-            # comparison. That is a "missing" row, or an "error" row whose
-            # review failed before any summary existed (build_row reports
-            # that as status "error" with no epic_count).
+            # comparison. That is a "missing" row, a non-passing error
+            # row, or an "error" row whose review failed before any
+            # summary existed (build_row reports that as status "error"
+            # with no epic_count).
             if row.get("status") != "missing" and _frontmatter(
                     root,
                     f"artifacts/epic-tasks/{strat_id}-decomposition.md"

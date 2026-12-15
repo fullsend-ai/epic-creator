@@ -44,20 +44,34 @@ def _write_md(path, data):
     path.write_text("---\n" + yaml.dump(data) + "---\nbody\n")
 
 
-def _summary(workdir, epic_count):
-    _write_md(workdir / f"artifacts/epic-tasks/{SID}-decomposition.md",
-              {"parent_strat": SID, "epic_count": epic_count,
+OTHER = "RHAISTRAT-9003"
+
+
+def _summary(workdir, epic_count, sid=SID):
+    _write_md(workdir / f"artifacts/epic-tasks/{sid}-decomposition.md",
+              {"parent_strat": sid, "epic_count": epic_count,
                "critical_path_length": 3, "decompose_complete": True})
     # The publish-path gate (#85) requires the tree to carry exactly the
     # claimed epics, so fixtures that model a publish flow must write them.
     for i in range(1, (epic_count if isinstance(epic_count, int) else 0) + 1):
-        _write_md(workdir / f"artifacts/epic-tasks/{SID}-E{i:03d}.md",
-                  {"epic_id": f"{SID}-E{i:03d}"})
+        _write_md(workdir / f"artifacts/epic-tasks/{sid}-E{i:03d}.md",
+                  {"epic_id": f"{sid}-E{i:03d}"})
 
 
-def _review(workdir, **data):
-    _write_md(workdir / f"artifacts/epic-reviews/{SID}-decomp-review.md",
-              {"strat_id": SID, **data})
+def _review(workdir, sid=SID, **data):
+    _write_md(workdir / f"artifacts/epic-reviews/{sid}-decomp-review.md",
+              {"strat_id": sid, **data})
+
+
+def _make_done_with_two_ids(workdir):
+    """Force the state file into DONE for the two-strategy fixture
+    (set-phase refuses DONE, issue #85)."""
+    path = workdir / "tmp/pipeline-state.yaml"
+    state = yaml.safe_load(path.read_text())
+    state["phase"] = "DONE"
+    path.write_text(yaml.dump(state))
+    (workdir / "tmp/pipeline-all-ids.txt").write_text(
+        f"{SID}\n{OTHER}\n")
 
 
 def _run(monkeypatch, *args):
@@ -622,6 +636,51 @@ class TestLateWriterAfterDone:
         assert "published without an integer epic_count" in (
             result.stderr + result.stdout)
 
+    def test_publish_allows_a_capped_error_row_beside_a_healthy_row(
+            self, pipeline_dir, tmp_path):
+        """A decompose-capped strategy (partial tree, stale claim,
+        non-passing error review) must not strand the healthy strategy
+        in the same run (#85)."""
+        # Healthy strategy: 12 claimed / 12 on disk, passing review.
+        _summary(pipeline_dir, 12, sid=OTHER)
+        _review(pipeline_dir, sid=OTHER, score=13, **{"pass": True})
+        # Capped strategy: 6 claimed / 2 on disk, cap stub review.
+        _summary(pipeline_dir, 6, sid=SID)
+        for i in range(3, 7):
+            (pipeline_dir / f"artifacts/epic-tasks/{SID}-E{i:03d}.md"
+             ).unlink()
+        _review(pipeline_dir, sid=SID, error="launch cap: DECOMPOSE,"
+                " 3 attempts without completing", score=0,
+                **{"pass": False}, recommendation="revise")
+        _make_done_with_two_ids(pipeline_dir)
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode == 0, result.stderr + result.stdout
+        report = yaml.safe_load((target / REPORT).read_text())
+        rows = {r["strat_id"]: r for r in report["results"]}
+        assert rows[OTHER]["status"] == "passed"
+        assert rows[SID]["status"] == "error"
+        assert "launch cap" in rows[SID]["error"]
+
+    def test_publish_refuses_a_passing_capped_row_beside_a_healthy_row(
+            self, pipeline_dir, tmp_path):
+        """A capped row that claims pass: true is indistinguishable from a
+        tampered tree: the gate refuses the whole snapshot (#85)."""
+        _summary(pipeline_dir, 12, sid=OTHER)
+        _review(pipeline_dir, sid=OTHER, score=13, **{"pass": True})
+        _summary(pipeline_dir, 6, sid=SID)
+        for i in range(3, 7):
+            (pipeline_dir / f"artifacts/epic-tasks/{SID}-E{i:03d}.md"
+             ).unlink()
+        _review(pipeline_dir, sid=SID, error="launch cap: DECOMPOSE,"
+                " 3 attempts without completing", score=0,
+                **{"pass": True}, recommendation="revise")
+        _make_done_with_two_ids(pipeline_dir)
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode != 0
+        assert "epic_count is 6 but artifacts/epic-tasks holds 2" in (
+            result.stderr + result.stdout)
+        assert not (target / REPORT).exists()
+
     def test_publish_fails_closed_when_the_epic_dir_is_gone(
             self, pipeline_dir, tmp_path):
         """#85: a tree that cannot be verified must never publish. The row
@@ -652,14 +711,30 @@ class TestLateWriterAfterDone:
         assert result.returncode == 0, result.stderr + result.stdout
         assert (target / REPORT).exists()
 
-    def test_publish_refuses_an_error_review_with_a_countless_summary(
+    def test_publish_allows_a_nonpassing_error_review_without_a_count(
             self, pipeline_dir, tmp_path):
-        """An error review does not exempt a summary that lacks its count."""
+        """A non-passing error row is a recorded failure, not a completion
+        claim (#85): the count check does not apply to it, so it must not
+        strand the batch. The row still carries status "error"."""
         self._reach_done(pipeline_dir)
         _write_md(pipeline_dir / f"artifacts/epic-tasks/{SID}-decomposition.md",
                   {"parent_strat": SID, "critical_path_length": 3,
                    "decompose_complete": True})
         _review(pipeline_dir, error="timeout", score=0, **{"pass": False})
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode == 0, result.stderr + result.stdout
+        assert (target / REPORT).exists()
+
+    def test_publish_refuses_a_passing_error_review_without_a_count(
+            self, pipeline_dir, tmp_path):
+        """An error row that claims pass: true is indistinguishable from a
+        tampered tree from outside the sandbox: the epic-count gate stays
+        fully strict on it (#85)."""
+        self._reach_done(pipeline_dir)
+        _write_md(pipeline_dir / f"artifacts/epic-tasks/{SID}-decomposition.md",
+                  {"parent_strat": SID, "critical_path_length": 3,
+                   "decompose_complete": True})
+        _review(pipeline_dir, error="timeout", score=0, **{"pass": True})
         target, result = _publish_with_post_script(tmp_path, pipeline_dir)
         assert result.returncode != 0
         assert "published without an integer epic_count" in (
