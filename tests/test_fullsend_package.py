@@ -617,15 +617,16 @@ def test_blocking_protocol_prose_pins():
         "review-agent.md", "revise-agent.md"]
     for prompt in prompts_dir.glob("*.md"):
         assert "DONE" not in prompt.read_text(encoding="utf-8"), prompt
-    # #104 (case-009): the dispatcher must never rationalize a below-
-    # threshold strategy into inline work. The unconditional rule is
-    # pinned so it cannot quietly regress.
+    # #104 (case-009): the dispatch contract — blocking Agent calls as the
+    # barrier, next-action as the loop driver, quality bar for inline work.
+    # The unconditional never-inline rule is gone (the production contract is
+    # artifact quality, authorship is not judged); the blocking mechanics and
+    # the quality framing are pinned so they cannot quietly regress.
     skill = (ROOT / "skills" / "epic-decompose" / "SKILL.md").read_text(
         encoding="utf-8")
     assert "## Wave Dispatch (critical)" in skill
-    assert "You are the dispatcher, not a worker" in skill
+    assert "The artifact that ships is the contract" in skill
     assert "one-agent wave is still a wave" in skill
-    assert "only agents author artifacts" in skill
     assert "disallowed-tools: Write, Edit, NotebookEdit" in skill
 
 

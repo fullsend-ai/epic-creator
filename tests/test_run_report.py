@@ -37,6 +37,9 @@ def workdir(tmp_path, monkeypatch):
     for d in ("tmp", "artifacts/epic-reviews", "artifacts/epic-tasks"):
         (tmp_path / d).mkdir(parents=True)
     (tmp_path / "tmp/pipeline-all-ids.txt").write_text(f"{SID}\n")
+    # The validated-state drift check applies only to runs that consumed an
+    # agent phase (state["validated_manifest"]), which these fixtures don't.
+    # Drift behavior is covered in tests/test_manifest_drift.py.
     return tmp_path
 
 

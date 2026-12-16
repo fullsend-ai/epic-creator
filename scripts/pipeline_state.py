@@ -18,6 +18,8 @@ Usage:
 
 import argparse
 import glob
+import hashlib
+import json
 import os
 import shutil
 import stat
@@ -520,6 +522,85 @@ def _compute_dag_metrics(ids_file):
               file=sys.stderr)
 
 
+# ---------- Validated-state drift check ----------
+#
+# Completion is a process exit, not a marker file, so a subagent cannot
+# outlive its consumption — the one writer left that could quietly change a
+# consumed artifact is the dispatcher's shell. This is the deterministic
+# backstop: record what each agent phase consumed, compare at REPORT → DONE,
+# and fail the run rather than publish anything that no longer matches.
+# Not a security boundary; there is deliberately no restore.
+
+STATE_MANIFEST_FILE = "tmp/pipeline-manifest.json"
+_VALIDATED_DOMAINS = ("artifacts/strat-tasks", "artifacts/epic-tasks",
+                      "artifacts/epic-reviews", "artifacts/repo-resolution")
+
+
+def _hash_ids(ids):
+    """Return {ID: {path: sha256}} for each ID's files in the validated domains."""
+    hashes = {}
+    for strat_id in ids:
+        sid = glob.escape(strat_id)
+        entry = {}
+        for domain in _VALIDATED_DOMAINS:
+            for pattern in (f"{sid}.*", f"{sid}-*"):
+                for path in glob.glob(os.path.join(domain, pattern)):
+                    try:
+                        with open(path, "rb") as f:
+                            entry[path] = hashlib.sha256(f.read()).hexdigest()
+                    except (FileNotFoundError, IsADirectoryError):
+                        pass  # deleted mid-scan: absent, like any deletion
+        hashes[strat_id] = entry
+    return hashes
+
+
+def _record_manifest(ids):
+    """Record the consumed IDs' validated state, replacing their old entries.
+
+    Known limit: the baseline is replaced per validated domain each time an
+    agent phase is consumed, so a late write landing between two consumptions
+    becomes the new baseline, and the check reliably reports drift only after
+    the last consumption (before DONE). Per-phase baselines are a deliberate
+    omission.
+    """
+    manifest = {}
+    if os.path.exists(STATE_MANIFEST_FILE):
+        with open(STATE_MANIFEST_FILE) as f:
+            manifest = json.load(f)
+    manifest.update(_hash_ids(ids))
+    os.makedirs(os.path.dirname(STATE_MANIFEST_FILE), exist_ok=True)
+    tmp = STATE_MANIFEST_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(manifest, f, indent=1, sort_keys=True)
+    os.replace(tmp, STATE_MANIFEST_FILE)
+
+
+def _manifest_mismatches(manifest):
+    current = _hash_ids(manifest)
+    problems = []
+    for strat_id, recorded in sorted(manifest.items()):
+        now = current[strat_id]
+        for path in sorted(set(recorded) | set(now)):
+            if path not in now:
+                problems.append(f"{path} was deleted")
+            elif path not in recorded:
+                problems.append(f"{path} was created")
+            elif now[path] != recorded[path]:
+                problems.append(f"{path} was modified")
+    return problems
+
+
+def _verify_validated_state():
+    """Compare the validated artifact state; returns a list of problems."""
+    if not os.path.exists(STATE_MANIFEST_FILE):
+        if not _read_ids("tmp/pipeline-all-ids.txt"):
+            return []  # zero-strategy run: no agent phase, nothing consumed
+        return [f"no validated-state manifest at {STATE_MANIFEST_FILE}"]
+    with open(STATE_MANIFEST_FILE) as f:
+        manifest = json.load(f)
+    return _manifest_mismatches(manifest)
+
+
 # ---------- Transition logic ----------
 
 MAIN_SEQUENCE = ["FETCH", "DECOMPOSE", "REVIEW_DECOMP"]
@@ -584,7 +665,27 @@ def advance(state, dry_run=False):
     """Compute and apply the next phase transition.
 
     Returns (next_phase, summary_line).
+
+    Leaving an agent phase is the moment the pipeline consumes that phase's
+    artifacts. After the transition's own writes (scoring, revised-flag
+    resets, rejected-resolution cleanup), the validated-state manifest is
+    re-recorded for every ID the phase covered, so the check before DONE
+    compares against exactly what the pipeline validated.
     """
+    phase = state["phase"]
+    config = PHASE_CONFIG.get(phase, {})
+    consumed = None
+    if config.get("type") == "agent" and not dry_run:
+        consumed = _read_ids(config["ids_file"])
+    next_phase, summary = _transition_body(state, dry_run)
+    if consumed is not None:
+        _record_manifest(consumed)
+        state["validated_manifest"] = True
+    return next_phase, summary
+
+
+def _transition_body(state, dry_run=False):
+    """The phase transition itself; called through advance()."""
     phase = state["phase"]
 
     # --- BATCH_START: reset counters, populate active IDs ---
@@ -771,6 +872,20 @@ def advance(state, dry_run=False):
     if phase == "REPORT":
         if not dry_run:
             _verify_run_report(state)
+            if (state.get("validated_manifest")
+                    or os.path.exists(STATE_MANIFEST_FILE)):
+                problems = _verify_validated_state()
+                if problems:
+                    print("ERROR: late writer detected: the artifacts no longer"
+                          " match the state the pipeline validated. DONE is"
+                          " blocked.", file=sys.stderr)
+                    for problem in problems:
+                        print(f"  {problem}", file=sys.stderr)
+                    print("A writer modified validated artifacts after the last"
+                          " phase was consumed, or the manifest is stale. Stop"
+                          " the run and report it. Do not restore, re-run or"
+                          " skip this phase.", file=sys.stderr)
+                    sys.exit(1)
         if not dry_run and state.get("announce_complete"):
             _run_script("python3 scripts/finish.py")
         return "DONE", "REPORT → DONE"

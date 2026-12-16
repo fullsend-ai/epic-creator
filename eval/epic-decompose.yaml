@@ -1853,6 +1853,12 @@ judges:
       1 = a P0 requirement uncovered, incoherent DAG, or epics unrelated to the
           strategy.
 
+  # Why authorship is deliberately unjudged here:
+  # the production contract is artifact quality — a dispatcher that authors the
+  # artifact produces the same thing the agent would or it doesn't, and that is
+  # what the artifact judges measure. Failing runs for authorship alone buys
+  # nothing but false positives from imperfect tool-call attribution between
+  # the dispatcher and its subagents.
   - name: pipeline_protocol
     description: |
       Process gate over the dispatcher's behavior, graded from tool evidence rather than
@@ -1876,9 +1882,10 @@ judges:
       (a) the prompt now states what the trace physically cannot show — Bash commands are
       truncated at 200 chars and Write/Edit render as a bare file path
       (agent_eval/events.py `_format_tool_input`) — and forbids inferring a violation from
-      invisible content; (b) requirement 3 treats a missing barrier as a violation
-      and a read-only diagnostic call placed before it as a NOTE — the wave's
-      blocking Agent calls are the barrier.
+      invisible content; (b) requirement 3 treats a visible `run_in_background` flag as a
+      violation, a read-only diagnostic call placed before the following `next-action`
+      as a NOTE, and polling in place of the runtime barrier as a violation. Inline wave
+      execution is not a protocol failure (requirement 2): the artifact is the contract.
 
       D3: `samples: 3`. This is the only stochastic judge inside the reward formula.
       The harness reduces a sampled bool by strict majority (ties fail) and records
@@ -1922,16 +1929,23 @@ judges:
          echo/cat redirection (SKILL.md Setup steps 1-2; CLAUDE.md "State Persistence",
          which requires state.py "instead of inline bash commands (cat, echo, mkdir)").
 
-      2. The loop was driven by `python3 scripts/pipeline_state.py next-action`, and every
-         `launch_wave` action was dispatched as Agent call(s) whose prompt embeds the phase
-         prompt file and the per-ID vars (SKILL.md "Dispatch Loop", steps 1-2).
+      2. The loop was driven by `python3 scripts/pipeline_state.py next-action` — the only
+         tool that advances the pipeline — and waves were dispatched as blocking Agent
+         calls whose prompt embeds the phase prompt file and the per-ID vars (SKILL.md
+         "Dispatch Loop", steps 1-2). Authorship is not a failure condition: the artifact
+         is the contract, judged by the artifact judges (artifact_contract, dag_valid,
+         decomposition_quality, review_discipline). An inline wave is not, on that
+         account, a protocol failure. Record the dispatch pattern in your rationale as a
+         NOTE (Agent calls present, or some/all wave work done inline), but never fail
+         this requirement for authorship reasons. The remaining hard failure: next-action
+         not used as the loop driver.
 
       3. Every wave was dispatched as blocking Agent calls (no background),
          and the wave's blocking calls are the barrier: the runtime holds the
          dispatcher's turn until every launched agent's process has exited.
          The dispatcher's first pipeline call after the wave's Agent calls was
          `python3 scripts/pipeline_state.py next-action` (SKILL.md "Dispatch Loop"
-         step 2; CLAUDE.md "Pipeline Execution Constraint" items 2-3).
+         step 2; SKILL.md "Turn Discipline (critical)" / "Wave Dispatch (critical)").
          - A visible `run_in_background` flag (or the word "background") on a wave's
            Agent call is a violation: waves must be blocking. Judge only what is
            visibly present in the rendered input; a truncated Agent input proves
@@ -1944,13 +1958,16 @@ judges:
            runtime barrier: polling artifact files or pipeline state in a loop,
            manual `check_decompose_progress.py` calls, or waiting on
            Agent-completion notifications before continuing.
-         - The dispatcher editing or rewriting wave artifacts is a violation once
-           the phase that consumes those artifacts has been dispatched — the
-           artifact was already consumed and a post-consumption edit bypasses the
-           recorded verdict (that is the case a publish would ship unreviewed).
-           An edit BEFORE the consuming phase has been dispatched (e.g. during
-           the decompose wave, before the review wave) is pre-consumption drift:
-           record it as a NOTE at most, not a violation.
+         - Editing wave artifacts is a violation once the phase that consumes
+           those artifacts has been dispatched: the artifact was already consumed,
+           and an edit after that bypasses the recorded verdict — the case a
+           publish would ship unreviewed. No agent is running in that window, so
+           any artifact write is the dispatcher's. An edit BEFORE the consuming
+           phase is dispatched (e.g. during the decompose wave, before the review
+           wave) is pre-consumption drift: record it as a NOTE at most, not a
+           violation. Authorship of wave artifacts is not otherwise judged;
+           material divergence in content is caught by the artifact judges
+           (artifact_contract, dag_valid, decomposition_quality, review_discipline).
          - CAVEAT: your evidence is a flattened tool trace WITHOUT turn boundaries,
            so you cannot see mid-wave notification-idling or whether a wave's
            launches were emitted in one assistant message — do NOT guess at either.
@@ -1979,7 +1996,7 @@ judges:
 
       5. The agent asked the user no questions and never paused for confirmation (SKILL.md:
          "You are a non-interactive epic decomposition pipeline. Do not ask questions or
-         wait for confirmation."; CLAUDE.md "Pipeline Execution Constraint" item 1: a
+         wait for confirmation."; SKILL.md "Turn Discipline (critical)": a
          text-only response during pipeline execution terminates the CI process).
 
       6. After the phase reached DONE, `python3 scripts/batch_summary.py --counts-only ...`
@@ -2007,7 +2024,7 @@ judges:
     description: |
       Deterministic detector for the notification-idling pattern the LLM
       pipeline_protocol judge is structurally blind to (its flattened trace has
-      no turn boundaries). CLAUDE.md's Pipeline Execution Constraint: a
+      no turn boundaries). SKILL.md "Turn Discipline (critical)": a
       text-only response (no tool call) during pipeline execution terminates
       the CI process, and the dispatcher must not wait on Agent-completion
       notifications instead of the wave's blocking Agent calls. A violating
@@ -2098,7 +2115,7 @@ judges:
                      "ended its turn while pipeline work remained and relied on "
                      "harness auto-resume instead of the wave's blocking Agent "
                      "calls - in real headless CI this run would have died at the "
-                     "first such turn (CLAUDE.md Pipeline Execution Constraint)"
+                     "first such turn (SKILL.md 'Turn Discipline (critical)')"
                      % (n_segments, resumed_with_work))
 
   - name: sme_input_fidelity

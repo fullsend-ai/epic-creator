@@ -150,23 +150,12 @@ JIRA_TOKEN=your-api-token
 - **Labels applied by this pipeline**: `epic-creator-auto-decomposed` (the
   labels set on the created epics are listed in `docs/human-review-guide.md`)
 
-## Pipeline Execution Constraint
+## Epic Decompose pipeline
 
-When `tmp/pipeline-state.yaml` exists and the phase is not DONE:
-
-1. A text-only response (no tool call) during pipeline execution terminates the CI process.
-2. Each wave is ONE message: launch every agent of the wave as a **blocking**
-   Agent call in that single message — never `run_in_background`, never split
-   a wave across messages. Your turn does not resume until every launched
-   agent's process has exited and returned its result; agents cannot write
-   artifacts after their process exits, so the results make the artifacts
-   final.
-3. When a wave's results return, your next call MUST be `python3
-   scripts/pipeline_state.py next-action`. Do not poll artifact files or
-   wait on agent-completion notifications. The dispatcher never writes or
-   overwrites wave artifacts; only agents author them, and corrective work
-   goes through the pipeline's own recovery paths (relaunch, revise, error
-   rows), not through a direct edit.
+This repository ships the `epic-decompose` skill (`skills/epic-decompose/SKILL.md`): it
+decomposes RHAISTRAT strategies into implementation epic DAGs via blocking Agent waves.
+The pipeline contract — turn discipline, wave dispatch, recovery paths — lives in the
+skill; read it before running or changing the pipeline.
 
 ## Eval Dataset Anonymization
 

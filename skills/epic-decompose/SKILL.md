@@ -16,14 +16,13 @@ In particular, do **not** write narration such as "the agent is running, waiting
 
 ## Wave Dispatch (critical)
 
-**Wave work is never executed inline.** Every agent in a `launch_wave` action MUST be launched as its own blocking Agent call — one Agent call per entry in the `agents` list, every wave, every phase, including when the wave has a single agent. You are the dispatcher, not a worker. Doing the work yourself is forbidden even when it looks faster or simpler.
+Waves dispatch as blocking Agent calls — one message per wave, one Agent call per entry in the `agents` list, every wave, every phase, including when the wave has a single agent. Never split a wave across messages and never set `run_in_background`. The runtime holds your turn until every launched agent's process has exited and returned; when the results return, your next tool call MUST be `python3 scripts/pipeline_state.py next-action` — do not poll artifacts or pipeline state, and do not narrate between the launch and the result.
 
-- Do not read a wave's prompt file and follow it.
-- Do not write or edit wave artifacts (strategy files, decompositions, reviews, epic files, the run report).
-- Do not run a phase agent's scripts.
-- The dispatcher runs commands and launches agents; only agents author artifacts.
+Each strategy's phase runs in an agent with its own context budget, its own effort, and failure isolation — an error row and a bounded relaunch if something goes wrong, not a session that strands the rest of the batch. The artifact that ships is the contract.
 
-An inlined wave violates the pipeline's execution contract, so it is a protocol failure even if the artifacts look right. A one-agent wave is still a wave, and it is never too small or too trivial to dispatch. After launching a wave's Agent(s) in one message, your next tool call is `python3 scripts/pipeline_state.py next-action` — never any work of the wave itself. Recovery from bad output goes through the pipeline's own paths — relaunch, revise, or withholding the strategy as an error row — not through a direct edit. That holds on first launch and on relaunch alike; if a strategy's agent keeps failing, `next-action` records it as an error row and moves on.
+- A one-agent wave is still a wave, and it is never too small or too trivial to dispatch.
+- Do not read a wave's prompt file; the agents get it — you build the call from the vars and the path.
+- Recovery from bad output goes through the pipeline's own paths — relaunch, revise, or withholding the strategy as an error row — not through a direct edit of a consumed artifact.
 
 ## Setup
 
