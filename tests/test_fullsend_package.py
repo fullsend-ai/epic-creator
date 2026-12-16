@@ -622,8 +622,11 @@ def test_blocking_protocol_prose_pins():
     # pinned so it cannot quietly regress.
     skill = (ROOT / "skills" / "epic-decompose" / "SKILL.md").read_text(
         encoding="utf-8")
-    assert "a one-agent wave is still a wave" in skill
+    assert "## Wave Dispatch (critical)" in skill
+    assert "You are the dispatcher, not a worker" in skill
+    assert "one-agent wave is still a wave" in skill
     assert "only agents author artifacts" in skill
+    assert "disallowed-tools: Write, Edit, NotebookEdit" in skill
 
 
 def _compact_hook_commands(path):

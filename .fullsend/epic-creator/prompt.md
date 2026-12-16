@@ -59,7 +59,8 @@ prompt.
 
 ## Output
 
-Write `$FULLSEND_OUTPUT_DIR/agent-result.json`. Valid JSON, no markdown fences.
+Write `$FULLSEND_OUTPUT_DIR/agent-result.json` (you have no Write or Edit tool —
+write it with a Bash heredoc). Valid JSON, no markdown fences.
 
 ```json
 {
