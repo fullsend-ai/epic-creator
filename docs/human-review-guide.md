@@ -3,8 +3,8 @@
 *For engineers, SMEs, and architects looking at the epics this pipeline creates.*
 
 **In short:** twice a day, this pipeline reads the RHAISTRAT strategies that have
-passed the strategy rubric, been signed off by a human, and are targeted at 3.6,
-and turns each one into
+passed the strategy rubric, been signed off by a human, and are targeted at the
+current release, and turns each one into
 a reviewed **proposal** — a dependency graph (DAG) of implementation epics created
 in the **RHAI** Jira project. Every breakdown clears an adversarial quality review
 *before* a single epic is created, so what lands in Jira is something we stand
@@ -72,17 +72,20 @@ know when reviewing one:
 A strategy enters the pipeline when it is a **RHAISTRAT Feature** that is:
 
 > labeled **`strat-creator-rubric-pass`** **and** **`strat-creator-human-sign-off`**,
-> with a **Target Version of 3.6** (any of the 3.6 EA/GA values).
+> with a **Target Version** of the release the pipeline currently targets (any of
+> that release's EA/GA values).
 
 In plain terms: it passed the strategy rubric, a human signed off on it, and it's
-targeted at 3.6. That target-version filter is the one thing we bump each release —
-right now it's 3.6 only.
+targeted at the current release. That target-version filter is the one thing we
+bump each release.
 
-The scheduled run selects these strategies with a JQL query in the runner;
+The scheduled run selects these strategies with a JQL query in the runner
+([`epic-decomposer`](https://gitlab.com/redhat/rhel-ai/agentic-ci/epic-decomposer));
+that query is the source of truth for which Target Version is selected right now.
 `epic-creator` itself doesn't check the labels or the Target Version. Strategies
 named explicitly (eval runs, one-off runs by the team) are decomposed as given.
 
-## When we don't create epics
+## When we create fewer epics, or none
 
 We deliberately stay out of the way in these cases:
 
@@ -100,7 +103,8 @@ We deliberately stay out of the way in these cases:
   with no criterion scoring zero**. If it doesn't clear that bar, nothing is
   submitted to Jira. 
 - **It's below the threshold.** Small strategies (S-sized, one component, one
-  team, and at least two-thirds of the scope rated **High** for AI
+  team, one repository when repositories are being assigned, and at least
+  two-thirds of the scope rated **High** for AI
   implementability) collapse to a single epic instead of a DAG, unless open
   questions could change which epics exist or what they do, or the work spans
   distinct work streams (say, a backend API and a UI, or code plus substantive
