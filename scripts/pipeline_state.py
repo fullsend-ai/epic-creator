@@ -323,7 +323,7 @@ def _compute_dag_metrics(ids_file):
 
 # ---------- Validated-state drift check ----------
 
-STATE_MANIFEST_FILE = "tmp/pipeline-manifest.json"
+MANIFEST_FILE = "tmp/pipeline-manifest.json"
 _VALIDATED_DOMAINS = ("artifacts/strat-tasks", "artifacts/epic-tasks",
                       "artifacts/epic-reviews", "artifacts/repo-resolution")
 
@@ -355,21 +355,32 @@ def _hash_ids(ids, artifacts_dir=None):
     return hashes
 
 
-def _record_manifest(ids, artifacts_dir=None):
-    """Record the consumed IDs' validated state, replacing their old entries."""
-    manifest = {}
-    if os.path.exists(STATE_MANIFEST_FILE):
-        with open(STATE_MANIFEST_FILE) as f:
-            manifest = json.load(f)
-    manifest.update(_hash_ids(ids, artifacts_dir))
-    os.makedirs(os.path.dirname(STATE_MANIFEST_FILE), exist_ok=True)
-    tmp = STATE_MANIFEST_FILE + ".tmp"
+def _write_manifest(manifest):
+    """Write the manifest atomically.
+
+    Single-writer assumption: no lock — concurrent submit/pipeline runs can
+    lose each other's update, surfacing as a false drift block on resume
+    (fail-closed). Run submit from the directory the pipeline ran in; the
+    manifest lives at tmp/pipeline-manifest.json relative to the cwd.
+    """
+    os.makedirs(os.path.dirname(MANIFEST_FILE), exist_ok=True)
+    tmp = MANIFEST_FILE + ".tmp"
     with open(tmp, "w") as f:
         json.dump(manifest, f, indent=1, sort_keys=True)
-    os.replace(tmp, STATE_MANIFEST_FILE)
+    os.replace(tmp, MANIFEST_FILE)
 
 
-def _manifest_mismatches(manifest, artifacts_dir=None):
+def record_manifest(ids, artifacts_dir=None):
+    """Record the consumed IDs' validated state, replacing their old entries."""
+    manifest = {}
+    if os.path.exists(MANIFEST_FILE):
+        with open(MANIFEST_FILE) as f:
+            manifest = json.load(f)
+    manifest.update(_hash_ids(ids, artifacts_dir))
+    _write_manifest(manifest)
+
+
+def manifest_mismatches(manifest, artifacts_dir=None):
     current = _hash_ids(manifest, artifacts_dir)
     problems = []
     for strat_id, recorded in sorted(manifest.items()):
@@ -384,15 +395,83 @@ def _manifest_mismatches(manifest, artifacts_dir=None):
     return problems
 
 
-def _verify_validated_state():
-    """Compare the validated artifact state; returns a list of problems."""
-    if not os.path.exists(STATE_MANIFEST_FILE):
-        if not _read_ids("tmp/pipeline-all-ids.txt"):
-            return []  # zero-strategy run: no agent phase, nothing consumed
-        return [f"no validated-state manifest at {STATE_MANIFEST_FILE}"]
-    with open(STATE_MANIFEST_FILE) as f:
+def strategy_problems(strat_id, artifacts_dir=None, skip_keys=()):
+    """Problems for one strategy against the recorded baseline.
+
+    skip_keys: keys exempt from comparison (the file a caller is about to
+    rewrite deliberately — it is re-recorded separately).
+    """
+    if not os.path.exists(MANIFEST_FILE):
+        return [f"no validated-state manifest at {MANIFEST_FILE}"]
+    try:
+        with open(MANIFEST_FILE) as f:
+            manifest = json.load(f)
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
+        return [f"validated-state manifest is unreadable: {e}"]
+    recorded = manifest.get(strat_id)
+    if not isinstance(recorded, dict):
+        return [f"strategy {strat_id} is not in the validated-state manifest"]
+    current = _hash_ids([strat_id], artifacts_dir)[strat_id]
+    problems = []
+    for key in sorted(set(recorded) | set(current)):
+        if key in skip_keys:
+            continue
+        if key not in current:
+            problems.append(f"{key} was deleted")
+        elif key not in recorded:
+            problems.append(f"{key} was created")
+        elif current[key] != recorded[key]:
+            problems.append(f"{key} was modified")
+    return problems
+
+
+def update_manifest_files(strat_id, rel_keys, artifacts_dir=None):
+    """Refresh only `rel_keys` in a strategy's manifest entry.
+
+    Called after submit writes a jira_key (the only artifact write submit
+    makes): every other recorded file must still match the validated
+    baseline; only the named keys are re-hashed. Returns problems ([] on
+    success).
+    """
+    if not os.path.exists(MANIFEST_FILE):
+        return [f"no validated-state manifest at {MANIFEST_FILE}"]
+    with open(MANIFEST_FILE) as f:
         manifest = json.load(f)
-    return _manifest_mismatches(manifest)
+    recorded = manifest.get(strat_id)
+    if not isinstance(recorded, dict):
+        return [f"strategy {strat_id} is not in the validated-state manifest"]
+    for key in rel_keys:
+        if key not in recorded:
+            return [f"{key} was not in the validated-state manifest"]
+    problems = strategy_problems(strat_id, artifacts_dir,
+                                  skip_keys=rel_keys)
+    if problems:
+        return problems
+    current = _hash_ids([strat_id], artifacts_dir)[strat_id]
+    for key in rel_keys:
+        if key not in current:
+            return [f"{key} is missing on disk"]
+    recorded = dict(recorded)
+    for key in rel_keys:
+        recorded[key] = current[key]
+    manifest[strat_id] = recorded
+    _write_manifest(manifest)
+    return []
+
+
+def verify_validated_state():
+    """Compare the validated artifact state; returns a list of problems."""
+    if not os.path.exists(MANIFEST_FILE):
+        ids_file = "tmp/pipeline-all-ids.txt"
+        if os.path.exists(ids_file) and not _read_ids(ids_file):
+            return []  # zero-strategy run: discovery wrote an empty ids file
+        if not os.path.exists(ids_file):
+            return [f"{ids_file} is missing: discovery never produced "
+                    "this run's IDs file"]
+        return [f"no validated-state manifest at {MANIFEST_FILE}"]
+    with open(MANIFEST_FILE) as f:
+        manifest = json.load(f)
+    return manifest_mismatches(manifest)
 
 
 # ---------- Transition logic ----------
@@ -706,7 +785,7 @@ def advance(state, dry_run=False):
             consumed = _read_ids(config["ids_file"])
     next_phase, summary = _advance_inner(state, dry_run=dry_run)
     if consumed is not None and consumed:
-        _record_manifest(consumed)
+        record_manifest(consumed)
     return next_phase, summary
 
 
@@ -907,7 +986,7 @@ def _advance_inner(state, dry_run=False):
     if phase == "REPORT":
         if not dry_run:
             _verify_run_report(state)
-            problems = _verify_validated_state()
+            problems = verify_validated_state()
             if problems:
                 print("ERROR: late writer detected: the artifacts no longer"
                       " match the state the pipeline validated. DONE is"
@@ -1016,7 +1095,7 @@ def cmd_init(args):
     # check anchored to strategies this run never validated (IDs may
     # differ and artifacts legitimately change between runs). The run
     # re-creates one when its first agent phase is consumed.
-    for f in ("tmp/pipeline-manifest.json", "tmp/pipeline-manifest.json.tmp"):
+    for f in (MANIFEST_FILE, MANIFEST_FILE + ".tmp"):
         if os.path.exists(f):
             os.remove(f)
     # An empty ids file is a valid zero-strategy run only when discovery
@@ -1086,14 +1165,13 @@ def cmd_set_phase(args):
         sys.exit(1)
     if args == ["REPORT"]:
         ids_file = "tmp/pipeline-all-ids.txt"
-        # Discovery must have produced an empty (or no) all-ids file this
-        # run; a non-empty leftover means strategies are present and the
-        # REPORT zero-strategy shortcut must not be used to skip past
-        # them. init discards any stale file at start of run, so an
-        # absent file is zero-strategy, not data loss.
-        if os.path.exists(ids_file) and _read_ids(ids_file):
+        # Discovery must have produced this run's IDs file: an absent file
+        # means discovery failed or never ran, and a non-empty one means
+        # there are strategies to decompose. init discards any stale
+        # file, so an absent file is never a valid zero-strategy result.
+        if not os.path.exists(ids_file) or _read_ids(ids_file):
             print(f"set-phase REPORT is only valid for a zero-strategy run:"
-                  f" {ids_file} must exist and be empty or be absent.",
+                  f" {ids_file} must exist and be empty.",
                   file=sys.stderr)
             sys.exit(1)
     state["phase"] = args[0]

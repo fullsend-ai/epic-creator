@@ -68,6 +68,13 @@ def env(tmp_path, monkeypatch):
             {**base, "epic_id": epic_id, "title": f"Epic {num}",
              "repository_key": key, "repository_resolution": path})
             + "---\n## Description\nWork.\n")
+    # A verified run on disk includes the pipeline's validated-state
+    # manifest; submit's preflight refuses to proceed without it.
+    scripts = os.path.dirname(os.path.abspath(submit.__file__))
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import pipeline_state
+    pipeline_state.record_manifest(["RHAISTRAT-9001"])
     return tmp_path
 
 

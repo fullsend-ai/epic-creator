@@ -110,7 +110,7 @@ def _setup_strategy(strat_id="RHAISTRAT-9999", epic_count=2, review_pass=True,
     # the pipeline does at consumption so the submit boundary's verification
     # passes.
     import pipeline_state
-    pipeline_state._record_manifest([strat_id])
+    pipeline_state.record_manifest([strat_id])
 
 
 @pytest.fixture
@@ -388,6 +388,8 @@ class TestCreateEpics:
         _setup_strategy()
         _run_fm("set", "artifacts/epic-tasks/RHAISTRAT-9999-E001.md",
                 "jira_key=RHAI-100")
+        import pipeline_state
+        pipeline_state.record_manifest(["RHAISTRAT-9999"])
         epics = _scan_epics("artifacts", "RHAISTRAT-9999")
         plan = _build_plan(epics, set())
 
@@ -466,9 +468,14 @@ class TestCreateEpics:
         from unittest.mock import patch
         _setup_strategy(epic_count=2)
 
-        # Simulate first run: E001 was created, E002 failed
+        # Simulate a previous partial run: E001 was created in Jira and its
+        # jira_key persisted by submit (submit re-records the manifest after
+        # that write). Re-record here to mirror what a real partial run
+        # leaves on disk.
         _run_fm("set", "artifacts/epic-tasks/RHAISTRAT-9999-E001.md",
                 "jira_key=RHAI-100")
+        import pipeline_state
+        pipeline_state.record_manifest(["RHAISTRAT-9999"])
 
         epics = _scan_epics("artifacts", "RHAISTRAT-9999")
         plan = _build_plan(epics, set())
@@ -906,6 +913,8 @@ class TestSubmissionSafety:
         _setup_strategy(epic_count=2)
         _run_fm("set", "artifacts/epic-tasks/RHAISTRAT-9999-E001.md",
                 "jira_key=RHAI-9002")
+        import pipeline_state
+        pipeline_state.record_manifest(["RHAISTRAT-9999"])
         plan = _build_plan(_scan_epics("artifacts", "RHAISTRAT-9999"), set())
         with patch("jira_utils.api_call_with_retry", return_value={
             "accountId": "test-account", "active": True,
@@ -914,12 +923,41 @@ class TestSubmissionSafety:
                 "s", "u", "t", "RHAISTRAT-9999", plan, False) == (1, 0)
 
         reads.assert_called_once_with("s", "/myself", "u", "t")
+
         child_check.assert_not_called()
         submission_boundaries[0]["create_issue"].assert_called_once()
         first, _ = read_frontmatter(plan[0]["path"])
         second, _ = read_frontmatter(plan[1]["path"])
         assert first["jira_key"] == "RHAI-9002"
         assert second["jira_key"] == "RHAI-9003"
+
+    def test_drift_during_creation_blocks_phases_after_phase_1(
+            self, tmp_dir, submission_boundaries, monkeypatch):
+        """Drift landing mid-create must not let Phases 2-4 publish from
+        an unvalidated tree — the failure must surface as errors, not as
+        a green branch-plan upload."""
+        plan = self._plan(epic_count=1)
+
+        def drifting_create(*args, **kwargs):
+            with open("artifacts/epic-tasks/RHAISTRAT-9999-E001.md",
+                      "a") as f:
+                f.write("smuggled\n")
+            return "RHAI-9003"
+
+        monkeypatch.setattr(submit_module, "create_issue", drifting_create)
+        with patch("jira_utils.api_call_with_retry", side_effect=[
+            {"accountId": "test-account", "active": True},
+            {"issues": [{"key": "RHAISTRAT-9999"}], "isLast": True},
+        ]):
+            created, errors = submit_module._submit_strategy(
+                "s", "u", "t", "RHAISTRAT-9999", plan, False)
+        # E001 is created; the drift is caught and Phases 2-5 never run.
+        assert created == 1
+        assert errors >= 1
+        boundaries, _ = submission_boundaries
+        for name in ("_create_dependency_links", "_attach_frontmatter",
+                     "_attach_branch_plans", "_label_strategy"):
+            boundaries[name].assert_not_called()
 
     def test_dry_run_performs_no_jira_reads_or_writes(
             self, tmp_dir, submission_boundaries):
@@ -1057,7 +1095,7 @@ class TestDryRun:
         _run_fm("set", "artifacts/epic-tasks/RHAISTRAT-9999-E001.md",
                 "jira_key=RHAI-100")
         import pipeline_state
-        pipeline_state._record_manifest(["RHAISTRAT-9999"])
+        pipeline_state.record_manifest(["RHAISTRAT-9999"])
         result = _run_submit("--dry-run", "RHAISTRAT-9999")
         assert "Already created" in result.stdout
         assert "RHAI-100" in result.stdout

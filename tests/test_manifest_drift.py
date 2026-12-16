@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the #146 validated-state drift check (scripts/pipeline_state.py).
+"""Tests for the validated-state drift check (scripts/pipeline_state.py).
 
 At each agent phase's consumption the pipeline records sha256 of the
 consumed IDs' files; at REPORT → DONE the manifest is compared and any
@@ -49,8 +49,9 @@ def _epic(name="E001", body="# epic\n"):
 def test_advance_records_manifest_on_agent_phase_exit(tmp_dir):
     _epic()
     pipeline_state.advance({"phase": "DECOMPOSE", "total_batches": 1})
-    assert os.path.exists(pipeline_state.STATE_MANIFEST_FILE)
-    manifest = json.load(open(pipeline_state.STATE_MANIFEST_FILE))
+    assert os.path.exists(pipeline_state.MANIFEST_FILE)
+    with open(pipeline_state.MANIFEST_FILE) as f:
+        manifest = json.load(f)
     assert SID in manifest
     assert any(p.endswith(f"{SID}-E001.md") for p in manifest[SID])
 
@@ -70,7 +71,7 @@ def test_drift_detected_after_consumption(tmp_dir):
     pipeline_state.advance({"phase": "DECOMPOSE", "total_batches": 1})
     with open(path, "a") as f:
         f.write("tampered\n")
-    problems = pipeline_state._verify_validated_state()
+    problems = pipeline_state.verify_validated_state()
     assert problems and any("modified" in p for p in problems)
 
 
@@ -78,10 +79,10 @@ def test_deleted_and_created_detected(tmp_dir):
     path = _epic()
     pipeline_state.advance({"phase": "DECOMPOSE", "total_batches": 1})
     os.remove(path)
-    problems = pipeline_state._verify_validated_state()
+    problems = pipeline_state.verify_validated_state()
     assert any("deleted" in p for p in problems)
     _epic("E002")
-    problems = pipeline_state._verify_validated_state()
+    problems = pipeline_state.verify_validated_state()
     assert any("created" in p for p in problems)
 
 
@@ -118,7 +119,7 @@ def test_missing_manifest_after_consumption_blocks(tmp_dir, monkeypatch, capsys)
     _epic()
     state = {"phase": "DECOMPOSE", "total_batches": 1}
     pipeline_state.advance(state)
-    os.remove(pipeline_state.STATE_MANIFEST_FILE)
+    os.remove(pipeline_state.MANIFEST_FILE)
     state["phase"] = "REPORT"
     state["announce_complete"] = False
     with pytest.raises(SystemExit) as exc:
@@ -127,18 +128,23 @@ def test_missing_manifest_after_consumption_blocks(tmp_dir, monkeypatch, capsys)
     assert "no validated-state manifest" in capsys.readouterr().err
 
 
-def test_direct_to_done_without_consumption_passes(tmp_dir, monkeypatch):
+def test_done_blocked_when_all_ids_file_missing_and_no_manifest(
+        tmp_dir, monkeypatch, capsys):
+    """No manifest and no IDs file: discovery never ran — not a clean
+    zero-strategy run. DONE must stay blocked."""
     monkeypatch.setattr(pipeline_state, "_verify_run_report", lambda state: None)
-    with open("tmp/pipeline-all-ids.txt", "w") as f:
-        f.write("")
-    assert pipeline_state.advance(
-        {"phase": "REPORT", "announce_complete": False})[0] == "DONE"
+    os.remove("tmp/pipeline-all-ids.txt")
+    with pytest.raises(SystemExit) as exc:
+        pipeline_state.advance(
+            {"phase": "REPORT", "announce_complete": False})
+    assert exc.value.code == 1
+    assert "IDs file" in capsys.readouterr().err
 
 
 def test_dry_run_records_nothing(tmp_dir):
     _epic()
     pipeline_state.advance({"phase": "DECOMPOSE", "total_batches": 1}, dry_run=True)
-    assert not os.path.exists(pipeline_state.STATE_MANIFEST_FILE)
+    assert not os.path.exists(pipeline_state.MANIFEST_FILE)
 
 
 def test_pipeline_rewrites_absorbed_into_baseline(tmp_dir, monkeypatch):

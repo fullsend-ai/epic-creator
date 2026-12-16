@@ -12,7 +12,13 @@ picks up where it left off.
 
 Usage:
     python scripts/submit.py [--dry-run] [--artifacts-dir DIR] RHAISTRAT-ID ...
-    python scripts/submit.py [--dry-run] --all
+    python scripts/submit.py [--dry-run] [--artifacts-dir DIR] --all
+
+The validated-state manifest is read from tmp/pipeline-manifest.json
+relative to the current working directory. Run submit from the directory
+where the pipeline ran. --artifacts-dir must mirror the pipeline's full
+artifact tree (all domains: strat-tasks, epic-tasks, epic-reviews,
+repo-resolution); a partial tree is refused as drift before any Jira I/O.
 
 Environment variables:
     JIRA_SERVER  Jira server URL (e.g. https://mysite.atlassian.net)
@@ -120,45 +126,6 @@ def _load_valid_components():
         return None
     with open(path) as f:
         return {line.strip() for line in f if line.strip()}
-
-
-def _verify_manifest(artifacts_dir, ids):
-    """Fail closed unless the tree matches what the pipeline validated.
-
-    Returns an error message, or None when unset/empty and clean.
-    """
-    if not ids:
-        return None
-    import pipeline_state
-    manifest_path = pipeline_state.STATE_MANIFEST_FILE
-    if not os.path.isfile(manifest_path) or os.path.islink(manifest_path):
-        return (f"no validated-state manifest at {manifest_path}. "
-                "The pipeline records it whenever a phase consumes its "
-                "artifacts, so there is no proof the tree on disk is what "
-                "the pipeline produced.")
-    try:
-        with open(manifest_path) as f:
-            manifest = json.load(f)
-    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
-        return f"validated-state manifest is unreadable: {e}"
-    if not isinstance(manifest, dict) or not manifest:
-        return "validated-state manifest is empty or malformed"
-    missing = [s for s in ids if s not in manifest]
-    if missing:
-        return (f"strategy(ies) not in the validated-state manifest: "
-                f"{', '.join(sorted(missing))}")
-    try:
-        import pipeline_state
-        problems = pipeline_state._manifest_mismatches(manifest,
-                                                        artifacts_dir)
-    except ImportError:
-        return "cannot load pipeline_state to verify the manifest"
-    if problems:
-        joined = "\n".join(f"  {p}" for p in problems)
-        return ("artifacts do not match the state the pipeline validated; "
-                "publishing would ship content nothing has signed off on:\n"
-                + joined)
-    return None
 
 
 def validate_component(component, valid_components):
@@ -571,6 +538,27 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None, artifac
     for entry in plan:
         epic_id = entry["epic_id"]
 
+        # Baseline check before any Jira call for this epic: everything
+        # else recorded for the strategy must still match what the pipeline
+        # validated. On mismatch, abort without creating the epic.
+        import pipeline_state
+        try:
+            problems = pipeline_state.strategy_problems(strat_id,
+                                                         artifacts_dir)
+        except Exception as e:
+            problems = [f"could not verify {strat_id}: {e}"]
+        if problems:
+            print(f"  ERROR: artifacts for {strat_id} changed after "
+                  f"validation:", file=sys.stderr)
+            for p in problems:
+                print(f"    {p}", file=sys.stderr)
+            print(f"  Aborting before creating {epic_id}. Reconcile "
+                  f"manually or re-decompose to fresh artifacts; this "
+                  f"strategy already has epics in Jira, so the pipeline "
+                  f"skips it on re-run.", file=sys.stderr)
+            errors += 1
+            break
+
         # Skip already-created epics (idempotent resume)
         if entry["jira_key"]:
             print(f"  SKIP {entry['jira_key']} <- {epic_id} "
@@ -707,11 +695,18 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None, artifac
         # durable marker that makes re-runs safe.  Separated from the
         # create_issue try-block so a frontmatter write failure doesn't
         # discard the returned jira_key (which would cause duplicates).
+        # Re-check the baseline first, without exempting this file: if
+        # anything drifted while create_issue was in flight (including
+        # this epic), persist jira_key anyway but refuse to re-baseline.
+        pre_write = None
+        try:
+            pre_write = pipeline_state.strategy_problems(strat_id,
+                                                          artifacts_dir)
+        except Exception as e:
+            pre_write = [f"could not verify {strat_id}: {e}"]
         try:
             update_frontmatter(entry["path"],
                                {"jira_key": jira_key}, "epic-task")
-            import pipeline_state
-            pipeline_state._record_manifest([strat_id], artifacts_dir)
         except Exception as e:
             print(f"  ERROR persisting jira_key {jira_key} for "
                   f"{epic_id}: {e}", file=sys.stderr)
@@ -723,6 +718,47 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None, artifac
             id_to_jira_key[epic_id] = jira_key
             errors += 1
             break  # Stop — frontmatter is out of sync
+
+        # The jira_key write is submit's only artifact write: refresh just
+        # that file's hash in the manifest, after confirming every other
+        # recorded file still matches the validated baseline. If the
+        # pre-write check found drift, leave the manifest alone: anything
+        # recorded would bless content the pipeline never validated.
+        if pre_write:
+            for p in pre_write:
+                print(f"    manifest: {p}", file=sys.stderr)
+            print(f"  ERROR: artifacts for {strat_id} changed during "
+                  f"creation. jira_key={jira_key} was persisted in "
+                  f"{entry['path']}, but the validated-state manifest was "
+                  f"not refreshed. Leave jira_key in place — removing it "
+                  f"orphans the created Jira epic — and reconcile manually "
+                  f"or re-decompose to fresh artifacts (the pipeline skips "
+                  f"this strategy on re-run).", file=sys.stderr)
+            id_to_jira_key[epic_id] = jira_key
+            errors += 1
+            break
+        root = artifacts_dir or "artifacts"
+        rel_key = os.path.relpath(os.path.normpath(entry["path"]),
+                                  os.path.normpath(root))
+        try:
+            manifest_problems = pipeline_state.update_manifest_files(
+                strat_id, [rel_key], artifacts_dir)
+        except Exception as e:
+            manifest_problems = [f"{e}"]
+        if manifest_problems:
+            for p in manifest_problems:
+                print(f"    manifest: {p}", file=sys.stderr)
+            print(f"  ERROR: jira_key for {epic_id} was persisted in "
+                  f"{entry['path']}, but the validated-state manifest "
+                  f"could not be refreshed to match it. Leave jira_key "
+                  f"in place — removing it orphans the created Jira "
+                  f"epic. The next submit reports this file as modified; "
+                  f"reconcile manually or re-decompose to fresh artifacts "
+                  f"(scripts/cleanup_epics.py closes the auto-created "
+                  f"epics).", file=sys.stderr)
+            id_to_jira_key[epic_id] = jira_key
+            errors += 1
+            break
 
         id_to_jira_key[epic_id] = jira_key
         print(f"  Created {jira_key} <- {epic_id}: "
@@ -844,13 +880,15 @@ def _build_branch_plan_md(branch_epics):
 
 
 def _attach_branch_plans(server, user, token, artifacts_dir, strat_id,
-                         id_to_jira_key):
+                         id_to_jira_key, branches=None):
     """Attach conditional branch plans to their gating Investigation epics.
 
     Each branch becomes a single markdown file attached to the Investigation
-    epic that gates it.  Returns error count.
+    epic that gates it.  Returns error count.  `branches` may be a pre-scanned
+    mapping from the post-Phase-1 snapshot; otherwise they are read from disk.
     """
-    branches = _scan_branch_epics(artifacts_dir, strat_id)
+    if branches is None:
+        branches = _scan_branch_epics(artifacts_dir, strat_id)
     if not branches:
         return 0
 
@@ -893,6 +931,18 @@ def _replace_attachment(server, user, token, jira_key, filename, content,
     return "replaced" if filename in existing else "attached"
 
 
+def _plan_entry_frontmatter(entry):
+    """Frontmatter for one plan entry: the frozen copy from the post-Phase-1
+    snapshot, falling back to disk for plans built before it ran."""
+    if "frontmatter" in entry:
+        return entry["frontmatter"], entry.get("frontmatter_error")
+    try:
+        data, _ = read_frontmatter(entry["path"])
+        return data, None
+    except Exception as e:
+        return None, str(e)
+
+
 def _attach_frontmatter(server, user, token, plan, id_to_jira_key):
     """Attach epic frontmatter YAML to each Jira epic.
 
@@ -908,10 +958,15 @@ def _attach_frontmatter(server, user, token, plan, id_to_jira_key):
         if not jira_key:
             continue
 
+        data, fm_error = _plan_entry_frontmatter(entry)
+        if fm_error is not None:
+            print(f"  ERROR attaching frontmatter to {jira_key}: "
+                  f"{fm_error}", file=sys.stderr)
+            errors += 1
+            continue
+        if not data:
+            continue
         try:
-            data, _ = read_frontmatter(entry["path"])
-            if not data:
-                continue
             filename = f"{jira_key}-frontmatter.yaml"
             existing = _get_existing_attachments(
                 server, user, token, jira_key)
@@ -1353,6 +1408,37 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
                                            artifacts_dir=artifacts_dir)
     created = len(id_to_jira_key) - sum(
         1 for e in plan if e["jira_key"])
+    # Freeze exactly what Phases 2-5 publish: frontmatter and branch plans
+    # are read once here, from the same tree the gate just verified —
+    # not re-read from disk between Jira calls.
+    branches = _scan_branch_epics(artifacts_dir, strat_id)
+    for entry in plan:
+        try:
+            data, _ = read_frontmatter(entry["path"])
+            entry["frontmatter"] = data
+            entry["frontmatter_error"] = None
+        except Exception as e:
+            entry["frontmatter"] = None
+            entry["frontmatter_error"] = str(e)
+    # If anything drifted during creation, do not link, label or attach
+    # branch plans / evidence from a tree that no longer matches the
+    # validated baseline.
+    import pipeline_state
+    try:
+        problems = pipeline_state.strategy_problems(strat_id,
+                                                     artifacts_dir)
+    except Exception as e:
+        problems = [f"could not verify {strat_id}: {e}"]
+    if problems:
+        for p in problems:
+            print(f"  ABORT: {p}", file=sys.stderr)
+        print("  Artifacts changed mid-submission; not linking, labeling, "
+              "or publishing evidence or branch plans for this strategy. "
+              "Re-decompose to fresh artifacts and submit those, or "
+              "reconcile manually (scripts/cleanup_epics.py closes the "
+              "auto-created epics). This strategy already has epics in "
+              "Jira, so the pipeline skips it on re-run.", file=sys.stderr)
+        return created, errors + 1
 
     if not id_to_jira_key:
         print("  No epics created — skipping linking and labeling")
@@ -1378,7 +1464,8 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
     # Phase 4: Attach conditional branch plans to investigation epics
     print("  Phase 4: Attaching branch plans...")
     errors += _attach_branch_plans(
-        server, user, token, artifacts_dir, strat_id, id_to_jira_key)
+        server, user, token, artifacts_dir, strat_id, id_to_jira_key,
+        branches=branches)
 
     # Phase 5: Label source strategy (only when ALL epics are created AND no link/attachment failures)
     # E3: processed label must count link and attachment failures (not just keys)
@@ -1473,6 +1560,29 @@ def main():
         print(f"\n{'='*60}")
         print(f"Strategy: {strat_id}")
         print(f"{'='*60}")
+
+        # Re-verify this strategy before reading its epics: the tree may
+        # have changed since the pre-submission check. Drift in this
+        # strategy aborts the run (earlier strategies may already be
+        # published), so stop before any further Jira writes.
+        import pipeline_state
+        try:
+            problems = pipeline_state.strategy_problems(strat_id,
+                                                         args.artifacts_dir)
+        except Exception as e:
+            problems = [f"could not verify {strat_id}: {e}"]
+        if problems:
+            print(f"ERROR: artifacts changed after the pipeline validated "
+                  f"them for {strat_id}:", file=sys.stderr)
+            for p in problems:
+                print(f"  {p}", file=sys.stderr)
+            print("Aborting before any further Jira writes. This strategy "
+                  "may have epics already created in Jira (this or an "
+                  "earlier run): the pipeline skips it on re-run, so "
+                  "reconcile manually or re-decompose to fresh artifacts "
+                  "(scripts/cleanup_epics.py closes the auto-created "
+                  "epics).", file=sys.stderr)
+            sys.exit(1)
 
         # Check review status
         passed, review_data = _check_review_passed(args.artifacts_dir,

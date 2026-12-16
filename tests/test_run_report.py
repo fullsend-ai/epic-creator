@@ -48,15 +48,13 @@ def _summary(workdir, epic_count):
     _write_md(workdir / f"artifacts/epic-tasks/{SID}-decomposition.md",
               {"parent_strat": SID, "epic_count": epic_count,
                "critical_path_length": 3, "decompose_complete": True})
-    import pipeline_state
-    pipeline_state._record_manifest([SID])
+    pipeline_state.record_manifest([SID])
 
 
 def _review(workdir, **data):
     _write_md(workdir / f"artifacts/epic-reviews/{SID}-decomp-review.md",
               {"strat_id": SID, **data})
-    import pipeline_state
-    pipeline_state._record_manifest([SID])
+    pipeline_state.record_manifest([SID])
 
 
 def _run(monkeypatch, *args):
@@ -488,8 +486,7 @@ class TestLateWriterAfterDone:
     def _reach_done(self, workdir):
         _summary(workdir, 12)
         _review(workdir, score=13, **{"pass": True})
-        import pipeline_state
-        pipeline_state._record_manifest([SID])
+        pipeline_state.record_manifest([SID])
         assert "run_script" in _pipeline(workdir, "next-action").stdout
         assert _pipeline(workdir, "run-phase").returncode == 0
         assert _pipeline(workdir, "next-action").returncode == 0
@@ -1197,12 +1194,12 @@ class TestZeroStrategyRun:
         result = self._init(pipeline_dir)
         assert result.returncode == 0, result.stderr
         assert not ids.exists()
+        # Absent file: discovery never ran (or failed) — must not satisfy
+        # the REPORT zero-strategy shortcut.
+        assert _pipeline(pipeline_dir, "set-phase", "REPORT").returncode == 1
+        # Discovery writing an empty file this run is a valid shortcut.
+        ids.write_text("")
         assert _pipeline(pipeline_dir, "set-phase", "REPORT").returncode == 0
-        result = _pipeline(pipeline_dir, "run-phase")
-        assert result.returncode != 0
-        assert "No IDs to report on" in result.stderr
-        assert not (pipeline_dir / "artifacts/decompose-runs").exists() or \
-            not list((pipeline_dir / "artifacts/decompose-runs").glob("*"))
 
     def test_empty_ids_file_written_after_init_is_accepted(
             self, pipeline_dir):

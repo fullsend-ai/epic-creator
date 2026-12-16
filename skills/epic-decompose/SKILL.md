@@ -108,6 +108,14 @@ python3 scripts/pipeline_state.py set total_batches=<M>
 python3 scripts/pipeline_state.py set-phase BATCH_START
 ```
 
+## Wave Dispatch (critical)
+
+Waves dispatch as blocking Agent calls — one message per wave, one Agent call per entry in the `agents` list, every wave, every phase, including when the wave has a single agent. Never split a wave across messages and never set `run_in_background`. The runtime holds your turn until every launched agent's process has exited and returned; when the results return, your next tool call MUST be `python3 scripts/pipeline_state.py wait-for-wave` (re-run it on exit 3) — do not poll artifacts or pipeline state, do not narrate between the launch and the result, and do not end your turn. Each strategy's phase runs in an agent with its own context budget and failure isolation, not in a session where the dispatcher improvises; the artifact that ships is the contract. If an agent exits without producing valid artifacts, the wave cannot complete: `wait-for-wave` keeps reporting exit 3, there is no automatic relaunch, and the job timeout is the backstop — the run must end reported as failed.
+
+- A one-agent wave is still a wave, and it is never too small or too trivial to dispatch.
+- The orchestrator is the dispatcher, not a worker — it does not read a wave's prompt file, it does not perform the wave's work itself, and it does not write or edit wave artifacts; it launches agents and reads their results.
+- Recovery from bad output goes through the pipeline's own paths — the revise cycle or ERROR_COLLECT — not through a direct edit of a consumed artifact.
+
 ## Dispatch Loop
 
 Repeat until action is `done`:
@@ -129,9 +137,7 @@ Parse the YAML output for: `action`, `phase`, `message`, `agents`.
 **launch_wave**: Launch **every** agent in the `agents` list in **one message** — one blocking Agent call per entry, all in the same assistant message:
 - Build prompt: `"<vars>\n\nRead <prompt_file> and follow all instructions exactly."`
 - `vars` are pre-rendered KEY=VALUE lines with `{ID}` already substituted.
-- Launch each as a **blocking** Agent call (with `subagent_type` if present). **Never set `run_in_background`**, and never split a wave across messages.
-
-**Wave Dispatch (critical)** — Wave work is never executed inline. Every agent in a `launch_wave` list is launched as its own blocking Agent call, even when the wave contains a single agent. The orchestrator is the dispatcher, not a worker; it does not read a wave's prompt file, it does not perform the wave's work itself, and it does not write or edit wave artifacts — it launches agents and reads their results. The dispatcher blocks until every launched agent's process has exited; a wave that completed means agents have already finished, so consuming the results is always safe. If an agent fails to produce valid artifacts, recovery goes through the pipeline's own paths (relaunch, revise, or ERROR_COLLECT), not through a direct edit of the artifacts.
+- Launch each as a **blocking** Agent call (with `subagent_type` if present). **Never set `run_in_background`**, and never split a wave across messages. Every agent in the list is launched — see **Wave Dispatch (critical)** above.
 
 Immediately wait for completion. **Do not end your turn or emit any text after launching — your next tool call MUST be `wait-for-wave`:**
 
