@@ -112,8 +112,11 @@ review. For a strategy whose review passed, it:
   attached as a plan to its gating Investigation epic
 - Adds `Blocks` links for the DAG's dependencies
 - Labels the source RHAISTRAT `epic-creator-auto-decomposed`, only when all
-  of its epics that passed `epic-task` validation were created; a file that
-  fails validation is skipped with a warning and does not block the label
+  of its epics that passed `epic-task` validation were created AND no
+  dependency-link or attachment phase failed (E3: a premature label is a
+  permanent silent skip of a partial publish under processed-label skip
+  policy); a file that fails validation is skipped with a warning and does
+  not block the label
 
 `scripts/cleanup_epics.py` undoes a submission so the strategy can be
 decomposed again: it closes the auto-created epics as Obsolete, unlinks them
@@ -163,7 +166,7 @@ workload at entry, one of two ways (ADR 0166): explicitly —
 ticket — with no flag, the first fetched issue's `(project, issue_type)`
 selects the descriptor that declares that pair (a Feature selects
 `rhaistrat-strategy`, today's flow now through its descriptor; an
-unclaimed pair refuses loudly);. Every stage resolves from the
+unclaimed pair refuses loudly. Every stage resolves from the
 selection: intake door checks (`id_pattern`, project,
 issue type, approval labels, `source.content` — the content mode:
 combined / description / attachment / attachment-else-description), planning

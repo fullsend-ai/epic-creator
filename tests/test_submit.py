@@ -1466,12 +1466,12 @@ class TestIntentJournal:
         S._journal_append("RHAISTRAT-9999", {
             "stage": "receipt", "epic_id": "RHAISTRAT-9999-E001",
             "jira_key": "RHAI-501", "ts": "t2"})
-        with patch("submit.api_call_with_retry") as api, \
+        with patch("jira_utils.search_issues_page") as search, \
              patch("submit.create_issue", return_value="RHAI-502"), \
              patch("submit.markdown_to_adf", return_value={}):
             _create_epics("s", "u", "t", plan, "RHAISTRAT-9999")
-        # api_call_with_retry is only used by reconcile: not called
-        api.assert_not_called()
+        # search_issues_page is only used by reconcile: not called
+        search.assert_not_called()
 
     def test_failed_reconcile_fails_closed_no_blind_create(self, tmp_dir):
         """Reconcile cannot search: fail closed, never create blind."""
@@ -1481,7 +1481,7 @@ class TestIntentJournal:
             "stage": "intent", "epic_id": "RHAISTRAT-9999-E001",
             "title": plan[0]["title"], "project": S.TARGET_PROJECT,
             "ts": "t"})
-        with patch("submit.api_call_with_retry",
+        with patch("jira_utils.search_issues_page",
                    side_effect=RuntimeError("net down")), \
              patch("submit.create_issue") as create, \
              patch("submit.markdown_to_adf", return_value={}):
@@ -1768,3 +1768,175 @@ class TestJournalArtifactsDirThreading:
         recs = S._journal_read("RHAISTRAT-9999", "artifacts-custom")
         assert [r["stage"] for r in recs] == ["intent", "receipt"]
         assert not os.path.exists("artifacts/submission-journal/RHAISTRAT-9999.jsonl")
+
+
+class TestRoundThreePins:
+    """jctanner round-3 merge edits: the test pins round 2 asked for."""
+
+    def test_ambiguous_intent_adopts_match_on_second_page(self, tmp_dir):
+        """F1/E1: the reconcile must actually paginate — a match landing
+        past the first page is still adopted, and the page-2 token is
+        threaded through the helper call."""
+        _setup_strategy(epic_count=1)
+        plan = _build_plan(_scan_epics("artifacts", "RHAISTRAT-9999"), set())
+        import submit as S
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "intent", "strat_id": "RHAISTRAT-9999",
+            "epic_id": "RHAISTRAT-9999-E001", "title": plan[0]["title"],
+            "project": S.TARGET_PROJECT, "issue_type": S.TARGET_ISSUE_TYPE,
+            "parent": "RHAISTRAT-9999", "ts": "2026-12-11T00:00:00Z"})
+        with patch("submit.create_issue") as create, \
+             patch("submit.markdown_to_adf", return_value={}):
+            with patch("jira_utils.search_issues_page",
+                       side_effect=[
+                           ([], "page-2"),
+                           ([{"key": "RHAI-42",
+                              "fields": {"summary": plan[0]["title"],
+                                         "parent": {"key": "RHAISTRAT-9999"},
+                                         "project": {"key": S.TARGET_PROJECT}}}],
+                            None)]) as search:
+                id_map, errors = _create_epics("s", "u", "t", plan,
+                                               "RHAISTRAT-9999")
+        create.assert_not_called()
+        assert errors == 0
+        assert id_map["RHAISTRAT-9999-E001"] == "RHAI-42"
+        assert search.call_count == 2
+        assert search.call_args_list[1].kwargs.get("next_page_token") == "page-2"
+
+    def test_link_failure_blocks_label_with_all_keys_present(
+            self, tmp_dir, submission_boundaries):
+        """F1/E3: all epic keys exist but a dependency link failed — the
+        processed label must NOT be applied (under processed-label skip
+        policy, a premature label is a permanent silent skip of a
+        partial publish)."""
+        _setup_strategy(epic_count=1)
+        plan = _build_plan(_scan_epics("artifacts", "RHAISTRAT-9999"), set())
+        submission_boundaries[0]["_create_dependency_links"].return_value = 1
+        with patch("jira_utils.api_call_with_retry", side_effect=[
+            {"accountId": "test-account", "active": True},
+            {"issues": [{"key": "RHAISTRAT-9999"}], "isLast": True},
+        ]):
+            assert submit_module._submit_strategy(
+                "s", "u", "t", "RHAISTRAT-9999", plan, False) == (1, 1)
+        submission_boundaries[0]["create_issue"].assert_called_once()
+        submission_boundaries[0]["_label_strategy"].assert_not_called()
+
+    def test_stateless_tagged_source_refused(self, tmp_dir, capsys):
+        """F1/E4: a workload-tagged source with no pipeline state is
+        refused — never submitted through the ungated legacy flow, and
+        no Jira write is attempted."""
+        _setup_strategy(epic_count=1)
+        os.makedirs("artifacts/strat-tasks", exist_ok=True)
+        with open("artifacts/strat-tasks/RHAISTRAT-9999.md", "w") as f:
+            f.write("---\n" + yaml.dump(
+                {"strat_id": "RHAISTRAT-9999", "title": "T",
+                 "workload_id": "rhai-initiative"}) + "---\nbody\n")
+        with patch("submit._current_workload", return_value=None), \
+             patch("submit.require_env", return_value=("s", "u", "t")), \
+             patch("submit.create_issue") as create, \
+             patch("submit.get_issue") as read, \
+             patch("sys.argv", ["submit.py", "RHAISTRAT-9999"]):
+            from submit import main
+            with pytest.raises(SystemExit) as exc:
+                main()
+        assert exc.value.code == 1
+        create.assert_not_called()
+        read.assert_not_called()
+        assert "workload-tagged" in capsys.readouterr().err
+
+
+class TestRecheckContentFailureSkips:
+    """F2: a per-ticket content failure in the live recheck raises a
+    domain error the batch loop catches — one strategy skips."""
+
+    WL = {"id": "rhai-initiative",
+          "source": {"ready_labels": ["strat-creator-human-sign-off"],
+                     "content": "attachment",
+                     "processed_label": "epic-creator-auto-decomposed",
+                     "attachment_template": "{key}-strategy.md"}}
+
+    def _issue(self, content=b"# Strategy\n\nBody.\n"):
+        return {"key": "RHAISTRAT-9999", "fields": {
+            "summary": "S", "description": "ignored",
+            "priority": {"name": "Major"}, "status": {"name": "Open"},
+            "labels": ["strat-creator-human-sign-off"],
+            "issuelinks": [], "attachment": [{
+                "filename": "RHAISTRAT-9999-strategy.md",
+                "content": "https://x/att", "size": len(content),
+                "id": 1, "created": "2026-01-01"}]}}
+
+    def test_whitespace_attachment_raises_domain_error(self, tmp_dir):
+        from fetch_strategy import content_fingerprint
+        os.makedirs("artifacts/strat-tasks", exist_ok=True)
+        live = self._issue()
+        fm = {"strat_id": "RHAISTRAT-9999", "title": "T",
+              "workload_id": "rhai-initiative",
+              "source_fingerprint": content_fingerprint(
+                  live["fields"], "# Strategy\n\nBody.\n", None, self.WL)}
+        with open("artifacts/strat-tasks/RHAISTRAT-9999.md", "w") as f:
+            f.write("---\n" + yaml.dump(fm) + "---\nbody\n")
+        from fetch_strategy import SourceContentError
+        from submit import _recheck_live_source
+        with patch("submit.get_issue", return_value=self._issue()), \
+             patch("fetch_strategy.download_attachment",
+                   return_value=b"   \n"), \
+             patch("repository_resolution.repository_mode",
+                   return_value=False):
+            with pytest.raises(SourceContentError, match="is empty"):
+                _recheck_live_source("s", "u", "t", "RHAISTRAT-9999",
+                                     self.WL)
+
+
+    def test_recheck_content_failure_skips_each_strategy(self, tmp_dir, capsys):
+        """F2 main()-level: a per-ticket content failure in the live
+        recheck is caught per strategy — every strategy reports its own
+        error and the batch never tracebacks. Deleting the except
+        clause in main() fails this test."""
+        import urllib.error
+        _setup_strategy(strat_id="RHAISTRAT-9998")
+        _setup_strategy(strat_id="RHAISTRAT-9999")
+        os.makedirs("artifacts/strat-tasks", exist_ok=True)
+        from fetch_strategy import content_fingerprint
+        for sid in ("RHAISTRAT-9998", "RHAISTRAT-9999"):
+            fields = {"summary": "S", "description": "d",
+                      "priority": {"name": "Major"}, "status": {"name": "Open"},
+                      "labels": ["strat-creator-human-sign-off"],
+                      "issuelinks": [], "attachment": [{
+                          "filename": f"{sid}-strategy.md",
+                          "content": "https://x/att", "size": 10,
+                          "id": 1, "created": "2026-01-01"}]}
+            fp = content_fingerprint(fields, "# Strategy\n\nBody.\n",
+                                     None, self.WL)
+            with open(f"artifacts/strat-tasks/{sid}.md", "w") as f:
+                f.write("---\n" + yaml.dump(
+                    {"strat_id": sid, "title": "T",
+                     "workload_id": self.WL["id"],
+                     "source_fingerprint": fp}) + "---\nbody\n")
+
+        def live_issue(server, user, token, key, fields=None):
+            return {"key": key, "fields": {
+                "summary": "S", "description": "d",
+                "priority": {"name": "Major"}, "status": {"name": "Open"},
+                "labels": ["strat-creator-human-sign-off"],
+                "issuelinks": [], "attachment": [{
+                    "filename": f"{key}-strategy.md",
+                    "content": "https://x/att", "size": 10,
+                    "id": 1, "created": "2026-01-01"}]}}
+
+        wl = dict(self.WL, _scoring={"pass_score": 10})
+        with patch("submit._current_workload", return_value=wl), \
+             patch("submit.require_env", return_value=("s", "u", "t")), \
+             patch("submit.get_issue", side_effect=live_issue), \
+             patch("submit.create_issue") as create, \
+             patch("fetch_strategy.download_attachment",
+                   side_effect=urllib.error.URLError("gone")), \
+             patch("repository_resolution.repository_mode",
+                   return_value=False), \
+             patch("sys.argv", ["submit.py", "RHAISTRAT-9998",
+                                "RHAISTRAT-9999"]):
+            from submit import main
+            with pytest.raises(SystemExit) as exc:
+                main()
+        assert exc.value.code == 1
+        create.assert_not_called()
+        assert capsys.readouterr().err.count("Live source recheck") == 2

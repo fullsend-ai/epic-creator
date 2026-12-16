@@ -28,6 +28,16 @@ from jira_utils import (JiraReadError, require_env, get_issue, verify_jira_auth,
 from workload import current_workload as _current_workload
 
 
+class SourceContentError(Exception):
+    """The ticket's planning content is unusable (missing, empty, or
+    undownloadable attachment under a content mode that requires it).
+
+    A per-ticket problem, not a run-level one (jctanner round-3 F2):
+    batch loops catch it and skip ONE ticket instead of aborting the
+    whole batch; fetch-one converts it to a refusal marker + exit.
+    """
+
+
 def _repository_mode():
     """Read the feature flag lazily: importing the resolver stack on every
     flag-off fetch run is wasted work. A malformed flag value is a hard
@@ -246,11 +256,11 @@ def resolve_source_body(issue_data, workload, server=None, user=None,
         pass  # the description already is the body; attachments ignored
     elif mode == "attachment":
         if not attach_info:
-            raise SystemExit(
+            raise SourceContentError(
                 f"{key}: strategy attachment missing and content mode is "
                 f"attachment for workload {wid}")
         if not (server and user and token):
-            raise SystemExit(
+            raise SourceContentError(
                 f"{key}: attachment {attach_info[0]} requires Jira "
                 f"credentials (content mode is attachment for workload "
                 f"{wid})")
@@ -258,7 +268,7 @@ def resolve_source_body(issue_data, workload, server=None, user=None,
             attach_fn, attach_body = _download(attach_info)
         except (urllib.error.HTTPError, urllib.error.URLError,
                 ValueError, UnicodeDecodeError) as e:
-            raise SystemExit(
+            raise SourceContentError(
                 f"{key}: failed to download strategy attachment "
                 f"{attach_info[0]} (content mode is attachment for "
                 f"workload {wid}): {e}")
@@ -266,7 +276,7 @@ def resolve_source_body(issue_data, workload, server=None, user=None,
             # An empty or whitespace-only attachment is missing content
             # (jctanner E8): planning on an empty document is worse than
             # refusing — same terminal outcome as no attachment at all.
-            raise SystemExit(
+            raise SourceContentError(
                 f"{key}: strategy attachment {attach_fn} is empty and "
                 f"content mode is attachment for workload {wid}")
         description = attach_body
@@ -637,21 +647,33 @@ def cmd_fetch(args):
              "missing_attachment": attachment_skipped}
     os.makedirs("tmp", exist_ok=True)
     skips_path = "tmp/fetch-skips.yaml"
+    # Write the strategy files. A per-ticket content failure skips that
+    # ONE ticket (jctanner round-3 F2): one unhealthy attachment must not
+    # abort a batch of healthy ones before the IDs file is published.
+    for issue in selected[:]:
+        key = issue["key"]
+        try:
+            if workload is not None:
+                _write_strategy(issue, server=server, user=user,
+                                token=token, workload=workload)
+            else:
+                _write_strategy(issue, server=server, user=user, token=token)
+        except SourceContentError as e:
+            print(f"Skipped {key}: {e}", file=sys.stderr)
+            selected.remove(issue)
+            attachment_skipped += 1
+            skips["missing_attachment"] = attachment_skipped
+            continue
+        print(f"Fetched {key}: {issue['fields'].get('summary', '')[:60]}",
+              file=sys.stderr)
+
+    # The skip accounting is written AFTER the write loop so per-ticket
+    # content failures land in it too (jctanner round-3 F2).
     if any(skips.values()):
         with open(skips_path, "w") as f:
             yaml.dump(skips, f, default_flow_style=False, sort_keys=True)
     elif os.path.exists(skips_path):
         os.remove(skips_path)
-
-    # Complete all skip checks before writing any new strategy inputs or IDs.
-    for issue in selected:
-        key = issue["key"]
-        if workload is not None:
-            _write_strategy(issue, server=server, user=user, token=token, workload=workload)
-        else:
-            _write_strategy(issue, server=server, user=user, token=token)
-        print(f"Fetched {key}: {issue['fields'].get('summary', '')[:60]}",
-              file=sys.stderr)
 
     ids_dir = os.path.dirname(opts.ids_file) or "."
     os.makedirs(ids_dir, exist_ok=True)
@@ -759,6 +781,11 @@ def cmd_fetch_one(args):
         # cannot load — fail-closed and terminal for this ticket.
         _write_fetch_refusal(opts.key, str(e))
         raise
+    except SourceContentError as e:
+        # Per-ticket content failure: terminal for THIS ticket — the
+        # marker stops the wave; the batch path skips instead (F2).
+        _write_fetch_refusal(opts.key, str(e))
+        raise SystemExit(str(e))
     _clear_fetch_refusal(opts.key)
     print(path)
 

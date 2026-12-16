@@ -824,17 +824,19 @@ class TestWorkloadIntake:
 
     def test_missing_attachment_rejects_without_description_leak(
             self, workload_run):
+        from fetch_strategy import SourceContentError
         issue = self._make_issue(attachments=[])
-        with pytest.raises(SystemExit, match="attachment missing"):
+        with pytest.raises(SourceContentError, match="attachment missing"):
             _write_strategy(issue, server="https://jira.example.com",
                             user="u", token="t")
 
     def test_failed_download_rejects_without_description_leak(
             self, workload_run):
         issue = self._make_issue(attachments=[self._attach()])
+        from fetch_strategy import SourceContentError
         with patch("fetch_strategy.download_attachment",
                    side_effect=urllib.error.URLError("boom")):
-            with pytest.raises(SystemExit, match="failed to download"):
+            with pytest.raises(SourceContentError, match="failed to download"):
                 _write_strategy(issue, server="https://jira.example.com",
                                 user="u", token="t")
 
@@ -1066,9 +1068,10 @@ class TestFetchFailClosedEdges:
         assert marker.exists()
 
     def test_attachment_without_credentials_rejects(self, workload_run):
+        from fetch_strategy import SourceContentError
         issue = self._issue("RHAISTRAT-1",
                             attachments=[self._attach("RHAISTRAT-1")])
-        with pytest.raises(SystemExit, match="requires Jira credentials"):
+        with pytest.raises(SourceContentError, match="requires Jira credentials"):
             _write_strategy(issue)  # no server/user/token
 
     def test_fetch_one_rejects_processed_issue(self, workload_run):
@@ -1317,8 +1320,9 @@ class TestContentModes:
         assert "The description text" not in body
 
     def test_attachment_mode_missing_refuses(self, tmp_path, monkeypatch):
+        from fetch_strategy import SourceContentError
         issue = self._issue(attachments=[])
-        with pytest.raises(SystemExit, match="attachment missing"):
+        with pytest.raises(SourceContentError, match="attachment missing"):
             self._run(tmp_path, monkeypatch, "attachment", issue)
 
     def test_attachment_mode_no_creds_refuses(self, tmp_path, monkeypatch):
@@ -1330,8 +1334,9 @@ class TestContentModes:
         d.write_text(d.read_text().replace(
             "content: attachment-else-description", "content: attachment"))
         _bind_workload(tmp_path, "rhaistrat-strategy")
+        from fetch_strategy import SourceContentError
         issue = self._issue(attachments=[self._attach("RHAISTRAT-1-strategy.md")])
-        with pytest.raises(SystemExit, match="requires Jira"):
+        with pytest.raises(SourceContentError, match="requires Jira"):
             _write_strategy(issue)  # no creds
 
     def test_legacy_flow_keeps_attachment_else_description(self, tmp_path,
@@ -1530,9 +1535,10 @@ class TestEmptyAttachmentIsMissing:
         self._bind_mode(tmp_path, monkeypatch, "attachment")
         issue = self._issue(body=b"   \n")
         issue["fields"]["issuetype"]["name"] = "Feature"
+        from fetch_strategy import SourceContentError
         with patch("fetch_strategy.download_attachment",
                    return_value=b"   \n"):
-            with pytest.raises(SystemExit, match="is empty"):
+            with pytest.raises(SourceContentError, match="is empty"):
                 _write_strategy(issue, server="s", user="u", token="t")
 
     def test_attachment_else_description_empty_falls_back(self, tmp_path,
@@ -1693,3 +1699,49 @@ class TestFetchOneRefusalMarkers:
             from fetch_strategy import cmd_fetch_one
             assert cmd_fetch_one(["RHAISTRAT-1"]) is None
         assert not (stale / "RHAISTRAT-1.fetch-refused").exists()
+
+
+class TestBatchSkipsUnhealthyTicket:
+    """F2 (jctanner round-3): one unhealthy ticket must not abort the
+    batch — the healthy ones are published, the bad one is skipped and
+    counted."""
+
+    def _issue(self, key, body):
+        return {"key": key,
+                "fields": {"summary": "s", "description": "d",
+                           "labels": ["strat-creator-human-sign-off",
+                                      "strat-creator-rubric-pass"],
+                           "issuelinks": [], "status": {}, "priority": {},
+                           "attachment": [{
+                               "filename": f"{key}-strategy.md",
+                               "content": "https://j.example/1",
+                               "size": len(body),
+                               "created": "2026-01-01T00:00:00Z"}],
+                           "project": {"key": "RHAISTRAT"},
+                           "issuetype": {"name": "Initiative"}}}
+
+    def test_whitespace_attachment_skips_ticket_not_batch(self, tmp_path,
+                                                          monkeypatch):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        tmp_path / "workloads")
+        good = self._issue("RHAISTRAT-1", b"real body")
+        bad = self._issue("RHAISTRAT-2", b"   \n")  # nonzero size, empty
+        ids_file = str(tmp_path / "ids.txt")
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy.verify_jira_auth"), \
+             patch("fetch_strategy._search_issues",
+                   return_value=[good, bad]), \
+             patch("fetch_strategy.download_attachment",
+                   side_effect=[b"real body", b"   \n"]):
+            from fetch_strategy import cmd_fetch
+            cmd_fetch(["jql", "--ids-file", ids_file])
+        with open(ids_file) as f:
+            assert f.read().split() == ["RHAISTRAT-1"]
+        skips = yaml.safe_load(open("tmp/fetch-skips.yaml"))
+        assert skips["missing_attachment"] == 1
+        assert (tmp_path / "artifacts/strat-tasks/RHAISTRAT-1.md").exists()
+        assert not (tmp_path / "artifacts/strat-tasks/RHAISTRAT-2.md").exists()

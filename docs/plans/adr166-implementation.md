@@ -40,7 +40,7 @@ Genuinely Epic-Creator-specific: the canonical-components vocabulary and the per
 ## Deliverables
 
 1. **Registry** — `workloads/` folder on disk, loaded whole at run start. Rejects missing fields, duplicate IDs, duplicate `(project, issue_type)` bindings.
-2. **Two descriptors** — `rhai-initiative` (new) + `rhaistrat-strategy` (today's production values; omitting `--workload` is what is behavior-identical to main — explicitly selecting it additionally enables the door checks). They differ only in `id` + `source`.
+2. **Two descriptors** — `rhai-initiative` (new) + `rhaistrat-strategy` (today's production values). They differ only in `id` + `source`. (Selection is by `--workload` or the ticket's `(project, issue_type)` — see the deviations section; omission no longer means the legacy flow.)
 3. **Policies** — `workloads/policies/rhai/v1/{decompose,review,revise,artifacts}.md` + `scoring.yaml` (code-enforced thresholds). Prompts become shells that read `POLICY_FILE`.
 4. **Stage wiring** — every stage resolves behavior from the selected descriptor; digests bound into state; changed descriptor/policy/source rejects resume.
 5. **Handoff record** — `source` = record from Strategy Creator (fixture-tested, copied vocab, `inputs:` stays lint-only upstream).
@@ -116,10 +116,12 @@ recheck are implemented.
 - **Plan provenance (still owed to the ADR's live-recheck companion
   guarantee):** a re-fetch rebinds the source, but same-workload
   leftovers downstream (decompose/review) can complete from an
-  earlier plan; the live recheck refuses to publish it at submit, so
-  the damage is bounded to wasted work, but the plan-vs-source
-  identity is not stamped into downstream artifacts. Tracked
-  follow-up (jctanner round-2 #1): stamp the source digest into
+  earlier plan. The live recheck catches Jira-side drift only for
+  explicit-ID runs; after a re-fetch it passes by construction (it
+  compares against the newly fetched source), so it does NOT bound
+  this case — the old plan's epics can be published against the new
+  source. (Correction of the round-2 framing, per jctanner round 3.)
+  Tracked follow-up (jctanner round-2 #1): stamp the source digest into
   decompose/review outputs or purge them on re-fetch.
 - The derivable-defaults principle ("optional with defaults — for
   example, `id_pattern` derives from `project`") is satisfied on day

@@ -464,7 +464,8 @@ def _reconcile_ambiguous_intent(server, user, token, strat_id, epic_id,
             f"journal reconcile for {epic_id} could not search Jira: "
             f"{safe_error_message(e)}") from None
     # Filter in Python: exact summary + not the source strategy itself.
-    # Also verify parent/project match to avoid adopting unrelated issues.
+    # Parent and project are scoped by the JQL itself; this filter adds
+    # only the exact-summary match (comment corrected, jctanner round-3).
     expected_title = intent["title"]
     issues = [i for i in all_issues
               if i.get("key") != strat_id
@@ -477,6 +478,13 @@ def _reconcile_ambiguous_intent(server, user, token, strat_id, epic_id,
                                    "title": intent.get("title"),
                                    "ts": _now_iso()}, artifacts_dir)
         return adopted
+    # Deviation recorded (jctanner round-3): an exhausted paginated
+    # search is treated as proof of absence. Jira's search index can
+    # lag a create by seconds, so a just-created issue may be briefly
+    # invisible here and the intent is superseded — the fresh create
+    # then risks a duplicate the rerun's reconcile will adopt. Accepted
+    # trade-off: superseding keeps the strategy moving; never
+    # superseding would stall it forever on an unconfirmable search.
     _journal_append(strat_id, {"stage": "supersede", "epic_id": epic_id,
                                "ts": _now_iso()}, artifacts_dir)
     return None
@@ -1084,8 +1092,8 @@ def _recheck_live_source(server, user, token, strat_id, workload,
     """
     # Fields the fetch read, plus components when repository mode may
     # have recorded them: the fingerprint digests exactly these.
-    from fetch_strategy import _jira_fields, content_fingerprint
-    from fetch_strategy import resolve_source_body
+    from fetch_strategy import (_jira_fields, content_fingerprint,
+                                 resolve_source_body)
     from repository_resolution import repository_mode
     try:
         live = get_issue(server, user, token, strat_id,
@@ -1409,6 +1417,9 @@ def main():
     else:
         strat_ids = args.strat_ids
 
+    # Per-ticket content failures (jctanner round-3 F2) skip one strategy.
+    from fetch_strategy import SourceContentError
+
     total_created = 0
     total_skipped = 0
     total_errors = 0
@@ -1499,6 +1510,14 @@ def main():
                                                strat_id, workload,
                                                args.artifacts_dir)
             except JiraReadError as e:
+                print(f"  ERROR: Live source recheck: {e}",
+                      file=sys.stderr)
+                total_errors += 1
+                continue
+            except SourceContentError as e:
+                # Per-ticket content failure (jctanner round-3 F2): one
+                # unhealthy source skips this ONE strategy — the batch
+                # continues, the error is counted, the operator re-runs.
                 print(f"  ERROR: Live source recheck: {e}",
                       file=sys.stderr)
                 total_errors += 1
