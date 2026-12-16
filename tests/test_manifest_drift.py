@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 import pipeline_state
 
 SID = "RHAISTRAT-9102"
+OTHER = "RHAISTRAT-9103"
 DIRS = ("artifacts/strat-tasks", "artifacts/epic-tasks",
         "artifacts/epic-reviews", "artifacts/repo-resolution")
 
@@ -52,6 +53,61 @@ def test_advance_records_manifest_on_agent_phase_exit(tmp_dir):
     manifest = json.load(open(pipeline_state.STATE_MANIFEST_FILE))
     assert SID in manifest
     assert any(p.endswith(f"{SID}-E001.md") for p in manifest[SID])
+
+
+def _consume_both(tmp_dir):
+    """Both strategies consumed at DECOMPOSE, as a real run would."""
+    for sid in (SID, OTHER):
+        os.makedirs(os.path.dirname(f"artifacts/epic-tasks/{sid}-E001.md"),
+                    exist_ok=True)
+        with open(f"artifacts/epic-tasks/{sid}-E001.md", "w") as f:
+            f.write("# epic\n")
+    with open("tmp/pipeline-active-ids.txt", "w") as f:
+        f.write(SID + "\n" + OTHER + "\n")
+    with open("tmp/pipeline-all-ids.txt", "w") as f:
+        f.write(SID + "\n" + OTHER + "\n")
+    pipeline_state.advance({"phase": "DECOMPOSE", "total_batches": 1})
+
+
+def _cap_cleanup(remove_set, rerecord=True):
+    """The cap block in next-action: stub, quarantine, re-record (if bool)."""
+    for sid in remove_set:
+        pipeline_state._record_cap_stub(sid, "DECOMPOSE")
+    if rerecord:
+        pipeline_state._record_manifest(remove_set)
+
+
+def test_cap_cleanup_rerecord_keeps_done_green(tmp_dir, monkeypatch):
+    monkeypatch.setattr(pipeline_state, "_verify_run_report", lambda state: None)
+    _consume_both(tmp_dir)
+    _cap_cleanup({OTHER}, rerecord=True)
+    # Only SID advances past REVIEW; OTHER was capped and removed.
+    with open("tmp/pipeline-active-ids.txt", "w") as f:
+        f.write(SID + "\n")
+    assert pipeline_state.advance(
+        {"phase": "REPORT", "announce_complete": False})[0] == "DONE"
+
+
+def test_cap_cleanup_without_rerecord_blocks_done(tmp_dir, monkeypatch, capsys):
+    monkeypatch.setattr(pipeline_state, "_verify_run_report", lambda state: None)
+    _consume_both(tmp_dir)
+    _cap_cleanup({OTHER}, rerecord=False)
+    with open("tmp/pipeline-active-ids.txt", "w") as f:
+        f.write(SID + "\n")
+    with pytest.raises(SystemExit) as exc:
+        pipeline_state.advance({"phase": "REPORT", "announce_complete": False})
+    assert exc.value.code == 1
+    assert "late writer detected" in capsys.readouterr().err
+
+
+def test_init_removes_previous_manifest(tmp_dir):
+    with open("tmp/pipeline-manifest.json", "w") as f:
+        f.write('{"stale": {}}')
+    with open("tmp/pipeline-manifest.json.tmp", "w") as f:
+        f.write("partial")
+    pipeline_state.cmd_init([])
+    assert not os.path.exists("tmp/pipeline-manifest.json")
+    assert not os.path.exists("tmp/pipeline-manifest.json.tmp")
 
 
 def test_drift_detected_after_consumption(tmp_dir):

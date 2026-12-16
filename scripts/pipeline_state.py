@@ -940,6 +940,13 @@ def cmd_init(args):
     # REPORT before discovery has run.
     if os.path.exists("tmp/pipeline-all-ids.txt"):
         os.remove("tmp/pipeline-all-ids.txt")
+    # A manifest from a previous run would keep this run's DONE drift
+    # check anchored to strategies this run never validated (IDs may differ
+    # and artifacts legitimately change between runs). The run re-creates
+    # one when its first agent phase is consumed.
+    for f in ("tmp/pipeline-manifest.json", "tmp/pipeline-manifest.json.tmp"):
+        if os.path.exists(f):
+            os.remove(f)
     if os.path.exists(DISPATCH_MARKER):
         os.remove(DISPATCH_MARKER)
     # Clear stale resolve-completion markers: preparation only runs for
@@ -1185,6 +1192,12 @@ def cmd_next_action(args):
                 # so running them for the already-capped set too is safe.
                 for strat_id in fresh_caps + already_capped:
                     _quarantine_and_invalidate_summary(strat_id, phase)
+                # The capped strategies are terminal: their stub reviews and
+                # quarantined/invalidated summaries are the settled state.
+                # Re-record their manifest baseline now, or the drift check
+                # at DONE flags these cap-time writes as late writers and
+                # strands every healthy strategy in the batch.
+                _record_manifest(remove_set)
                 _write_ids(ids_file,
                            [i for i in all_ids
                             if i not in remove_set])
