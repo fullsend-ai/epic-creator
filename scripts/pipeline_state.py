@@ -395,82 +395,41 @@ def manifest_mismatches(manifest, artifacts_dir=None):
     return problems
 
 
-def strategy_problems(strat_id, artifacts_dir=None, skip_keys=()):
-    """Problems for one strategy against the recorded baseline.
-
-    skip_keys: keys exempt from comparison (the file a caller is about to
-    rewrite deliberately — it is re-recorded separately).
-    """
+def verify_validated_state():
+    """Compare the validated artifact state; returns a list of problems."""
+    ids_file = "tmp/pipeline-all-ids.txt"
+    ids = _read_ids(ids_file) if os.path.exists(ids_file) else None
     if not os.path.exists(MANIFEST_FILE):
+        if ids == []:
+            return []  # zero-strategy run: discovery wrote an empty ids file
+        if ids is None:
+            return [f"{ids_file} is missing: discovery never produced "
+                    "this run's IDs file"]
         return [f"no validated-state manifest at {MANIFEST_FILE}"]
     try:
         with open(MANIFEST_FILE) as f:
             manifest = json.load(f)
     except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
         return [f"validated-state manifest is unreadable: {e}"]
-    recorded = manifest.get(strat_id)
-    if not isinstance(recorded, dict):
-        return [f"strategy {strat_id} is not in the validated-state manifest"]
-    current = _hash_ids([strat_id], artifacts_dir)[strat_id]
-    problems = []
-    for key in sorted(set(recorded) | set(current)):
-        if key in skip_keys:
-            continue
-        if key not in current:
-            problems.append(f"{key} was deleted")
-        elif key not in recorded:
-            problems.append(f"{key} was created")
-        elif current[key] != recorded[key]:
-            problems.append(f"{key} was modified")
-    return problems
-
-
-def update_manifest_files(strat_id, rel_keys, artifacts_dir=None):
-    """Refresh only `rel_keys` in a strategy's manifest entry.
-
-    Called after submit writes a jira_key (the only artifact write submit
-    makes): every other recorded file must still match the validated
-    baseline; only the named keys are re-hashed. Returns problems ([] on
-    success).
-    """
-    if not os.path.exists(MANIFEST_FILE):
-        return [f"no validated-state manifest at {MANIFEST_FILE}"]
-    with open(MANIFEST_FILE) as f:
-        manifest = json.load(f)
-    recorded = manifest.get(strat_id)
-    if not isinstance(recorded, dict):
-        return [f"strategy {strat_id} is not in the validated-state manifest"]
-    for key in rel_keys:
-        if key not in recorded:
-            return [f"{key} was not in the validated-state manifest"]
-    problems = strategy_problems(strat_id, artifacts_dir,
-                                  skip_keys=rel_keys)
-    if problems:
-        return problems
-    current = _hash_ids([strat_id], artifacts_dir)[strat_id]
-    for key in rel_keys:
-        if key not in current:
-            return [f"{key} is missing on disk"]
-    recorded = dict(recorded)
-    for key in rel_keys:
-        recorded[key] = current[key]
-    manifest[strat_id] = recorded
-    _write_manifest(manifest)
-    return []
-
-
-def verify_validated_state():
-    """Compare the validated artifact state; returns a list of problems."""
-    if not os.path.exists(MANIFEST_FILE):
-        ids_file = "tmp/pipeline-all-ids.txt"
-        if os.path.exists(ids_file) and not _read_ids(ids_file):
-            return []  # zero-strategy run: discovery wrote an empty ids file
-        if not os.path.exists(ids_file):
-            return [f"{ids_file} is missing: discovery never produced "
-                    "this run's IDs file"]
-        return [f"no validated-state manifest at {MANIFEST_FILE}"]
-    with open(MANIFEST_FILE) as f:
-        manifest = json.load(f)
+    if not isinstance(manifest, dict):
+        return ["validated-state manifest is malformed"]
+    # A malformed entry breaks mismatch checking outright — flag it for
+    # every manifest, regardless of the IDs file.
+    bad = [k for k, v in manifest.items() if not isinstance(v, dict)]
+    if bad:
+        return [f"validated-state manifest malformed at "
+                f"strategy(ies): {', '.join(sorted(bad))}"]
+    # A missing IDs file next to a manifest means discovery never ran —
+    # block on its own, independent of entry coverage.
+    if ids is None:
+        return [f"{ids_file} is missing: discovery never produced "
+                "this run's IDs file"]
+    # A missing ID entry means the strategy never entered a recorded
+    # phase — flag it even when the manifest covers others.
+    missing = [s for s in ids if s not in manifest]
+    if missing:
+        return [f"strategy(ies) missing from the validated-state "
+                f"manifest: {', '.join(sorted(missing))}"]
     return manifest_mismatches(manifest)
 
 

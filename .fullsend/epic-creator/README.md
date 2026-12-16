@@ -69,9 +69,8 @@ is useful for debugging.
 
 Before anything is copied, the post-script runs `publish-run-report.py` against
 the extracted checkout. It regenerates `artifacts/decompose-runs/<start>.yaml`
-from the settled artifacts and verifies it. The sandbox has exited by then, so a
-background agent that rewrote a summary or review after the pipeline reached
-`DONE` cannot leave a published report that contradicts them. The publisher reads
+from the settled artifacts and verifies it. The sandbox has exited by then, so
+the publisher sees only final artifact bytes. The publisher reads
 the checkout as data only and is never run from it. It rejects YAML aliases and
 merge keys before constructing anything, so a hostile document cannot expand
 while parsing. A run whose artifacts cannot yield a consistent report fails the
@@ -82,11 +81,12 @@ cannot leave a report next to a missing or partial summary or review.
 
 This guarantee is scoped to Fullsend runs (the production and eval variants both
 use this post-script). Outside Fullsend, such as the default eval or Claude Code
-path or a skill run directly, there is no settled-artifact publication step. The
-`REPORT` → `DONE` transition in `scripts/pipeline_state.py` re-checks the report
-and regenerates it if stale, but that narrows the window rather than closing it.
-A background agent that writes a summary or review after `DONE` can still leave a
-stale report there. Once all writers have finished, run
+path or a skill run directly, there is no settled-artifact publication step.
+Wave agents dispatch as blocking Agent calls — one message per wave — so a writer
+cannot write after its wave's results are consumed. The `REPORT` → `DONE`
+transition in `scripts/pipeline_state.py` re-checks the report (regenerating a
+stale one) and blocks DONE on any artifact that changed after the pipeline's last
+consumption. Once all writers have finished, run
 `python3 scripts/generate_run_report.py --start-time <start> [<IDs...>]` to
 regenerate the report, or add `--check` to validate the existing one without
 rewriting it. The IDs are optional and default to `tmp/pipeline-all-ids.txt`.

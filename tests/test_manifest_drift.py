@@ -141,6 +141,32 @@ def test_done_blocked_when_all_ids_file_missing_and_no_manifest(
     assert "IDs file" in capsys.readouterr().err
 
 
+def test_done_blocked_when_manifest_lacks_all_ids_entry(
+        tmp_dir, monkeypatch, capsys):
+    """Manifest exists but lacks a strategy from all-ids: that strategy
+    would go entirely unchecked through DONE."""
+    monkeypatch.setattr(pipeline_state, "_verify_run_report", lambda state: None)
+    with open("tmp/pipeline-manifest.json", "w") as f:
+        f.write(json.dumps({OTHER: {}}))
+    with pytest.raises(SystemExit) as exc:
+        pipeline_state.advance(
+            {"phase": "REPORT", "announce_complete": False})
+    assert exc.value.code == 1
+    assert SID in capsys.readouterr().err
+
+
+def test_done_blocked_when_manifest_empty_for_non_empty_run(
+        tmp_dir, monkeypatch, capsys):
+    monkeypatch.setattr(pipeline_state, "_verify_run_report", lambda state: None)
+    with open("tmp/pipeline-manifest.json", "w") as f:
+        f.write("{}")
+    with pytest.raises(SystemExit) as exc:
+        pipeline_state.advance(
+            {"phase": "REPORT", "announce_complete": False})
+    assert exc.value.code == 1
+    assert "missing" in capsys.readouterr().err
+
+
 def test_dry_run_records_nothing(tmp_dir):
     _epic()
     pipeline_state.advance({"phase": "DECOMPOSE", "total_batches": 1}, dry_run=True)
