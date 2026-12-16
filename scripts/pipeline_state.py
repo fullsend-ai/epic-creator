@@ -524,6 +524,14 @@ def _compute_dag_metrics(ids_file):
 
 # ---------- Validated-state drift check ----------
 #
+# Known limit, accepted deliberately: an edit made after a wave's blocking
+# calls return but before next-action runs is absorbed into the consumption
+# baseline — from this gate's point of view it is indistinguishable from the
+# agent's own output. A dispatcher that hand-authors an artifact instead of
+# launching an agent does not trip this check; it trips the artifact judges
+# instead (they grade content, not authorship). This gate exists to catch
+# late writes, not to attribute authorship.
+#
 # Completion is a process exit, not a marker file, so a subagent cannot
 # outlive its consumption — the one writer left that could quietly change a
 # consumed artifact is the dispatcher's shell. This is the deterministic
