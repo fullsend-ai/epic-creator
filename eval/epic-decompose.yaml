@@ -19,6 +19,8 @@ execution:
   env:
     EPIC_SKIP_BOOTSTRAP: "1"   # scripts/fetch-architecture-context.sh exits 0 without cloning
     EPIC_SKIP_COMPONENT_FETCH: "1"  # Preserve the case-provided component list
+    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"  # waves are blocking; no background agents
+    CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: "20"
 
 runner:
   type: claude-code

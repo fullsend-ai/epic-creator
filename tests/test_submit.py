@@ -106,6 +106,12 @@ def _setup_strategy(strat_id="RHAISTRAT-9999", epic_count=2, review_pass=True,
             fm_args.append(deps)
         _run_fm(*fm_args)
 
+    # Record the validated-state manifest for the strategy, mirroring what
+    # the pipeline does at consumption so the submit boundary's verification
+    # passes.
+    import pipeline_state
+    pipeline_state._record_manifest([strat_id])
+
 
 @pytest.fixture
 def tmp_dir(tmp_path):
@@ -1050,6 +1056,8 @@ class TestDryRun:
         _setup_strategy()
         _run_fm("set", "artifacts/epic-tasks/RHAISTRAT-9999-E001.md",
                 "jira_key=RHAI-100")
+        import pipeline_state
+        pipeline_state._record_manifest(["RHAISTRAT-9999"])
         result = _run_submit("--dry-run", "RHAISTRAT-9999")
         assert "Already created" in result.stdout
         assert "RHAI-100" in result.stdout

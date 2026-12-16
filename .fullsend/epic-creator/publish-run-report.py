@@ -8,8 +8,8 @@ decompose/revise write), which leaves the report contradicting them.  This
 script runs from the post-script, after the sandbox has exited and no
 writer can still be running.  It regenerates the report from the settled
 artifacts and verifies it, so the published report always agrees with the
-published artifacts, including when the dispatcher reached DONE with
-``set-phase DONE`` and never ran REPORT.
+published artifacts, even if DONE was forced out-of-tree (e.g. a launcher
+wrote DONE directly) and REPORT never ran.
 
 Trust model: this runs on the host with the runner environment in scope, and
 the checkout is agent-writable.  It therefore only READS files from the

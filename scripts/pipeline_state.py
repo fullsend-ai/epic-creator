@@ -7,7 +7,7 @@ Usage:
     python3 scripts/pipeline_state.py init [--batch-size N] [--headless]
                                                [--workload <id>]
     python3 scripts/pipeline_state.py get-phase
-    python3 scripts/pipeline_state.py set-phase <PHASE>
+    python3 scripts/pipeline_state.py set-phase BATCH_START|REPORT
     python3 scripts/pipeline_state.py get-phase-config
     python3 scripts/pipeline_state.py run-phase
     python3 scripts/pipeline_state.py advance [--dry-run]
@@ -21,6 +21,7 @@ Usage:
 import argparse
 import glob
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -320,6 +321,80 @@ def _compute_dag_metrics(ids_file):
               file=sys.stderr)
 
 
+# ---------- Validated-state drift check ----------
+
+STATE_MANIFEST_FILE = "tmp/pipeline-manifest.json"
+_VALIDATED_DOMAINS = ("artifacts/strat-tasks", "artifacts/epic-tasks",
+                      "artifacts/epic-reviews", "artifacts/repo-resolution")
+
+
+def _hash_ids(ids, artifacts_dir=None):
+    """Return {ID: {domain/file: sha256}} for each ID's files.
+
+    Keys are relative to the artifacts root so the same content hashes to
+    the same keys whether it lives under artifacts/ or a --artifacts-dir
+    tree; absolute-looking prefixes are submit-side business.
+    """
+    root = artifacts_dir or "artifacts"
+    hashes = {}
+    for strat_id in ids:
+        sid = glob.escape(strat_id)
+        entry = {}
+        for domain in _VALIDATED_DOMAINS:
+            rel = os.path.basename(domain)
+            for pattern in (f"{sid}.*", f"{sid}-*"):
+                for path in glob.glob(os.path.join(root, rel, pattern)):
+                    try:
+                        with open(path, "rb") as f:
+                            # Key relative to the artifacts root, not the root itself.
+                            entry[os.path.join(rel, os.path.basename(path))] = \
+                                hashlib.sha256(f.read()).hexdigest()
+                    except (FileNotFoundError, IsADirectoryError):
+                        pass  # deleted mid-scan: absent, like any deletion
+        hashes[strat_id] = entry
+    return hashes
+
+
+def _record_manifest(ids, artifacts_dir=None):
+    """Record the consumed IDs' validated state, replacing their old entries."""
+    manifest = {}
+    if os.path.exists(STATE_MANIFEST_FILE):
+        with open(STATE_MANIFEST_FILE) as f:
+            manifest = json.load(f)
+    manifest.update(_hash_ids(ids, artifacts_dir))
+    os.makedirs(os.path.dirname(STATE_MANIFEST_FILE), exist_ok=True)
+    tmp = STATE_MANIFEST_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(manifest, f, indent=1, sort_keys=True)
+    os.replace(tmp, STATE_MANIFEST_FILE)
+
+
+def _manifest_mismatches(manifest, artifacts_dir=None):
+    current = _hash_ids(manifest, artifacts_dir)
+    problems = []
+    for strat_id, recorded in sorted(manifest.items()):
+        now = current[strat_id]
+        for path in sorted(set(recorded) | set(now)):
+            if path not in now:
+                problems.append(f"{path} was deleted")
+            elif path not in recorded:
+                problems.append(f"{path} was created")
+            elif now[path] != recorded[path]:
+                problems.append(f"{path} was modified")
+    return problems
+
+
+def _verify_validated_state():
+    """Compare the validated artifact state; returns a list of problems."""
+    if not os.path.exists(STATE_MANIFEST_FILE):
+        if not _read_ids("tmp/pipeline-all-ids.txt"):
+            return []  # zero-strategy run: no agent phase, nothing consumed
+        return [f"no validated-state manifest at {STATE_MANIFEST_FILE}"]
+    with open(STATE_MANIFEST_FILE) as f:
+        manifest = json.load(f)
+    return _manifest_mismatches(manifest)
+
+
 # ---------- Transition logic ----------
 
 MAIN_SEQUENCE = ["FETCH", "DECOMPOSE", "REVIEW_DECOMP"]
@@ -608,6 +683,12 @@ def advance(state, dry_run=False):
     """Compute and apply the next phase transition.
 
     Returns (next_phase, summary_line).
+
+    Leaving an agent phase is the moment the pipeline consumes that
+    phase's artifacts. After the transition's own writes (scoring,
+    revised-flag resets), the validated-state manifest is re-recorded for
+    every ID the phase covered, so the check before DONE compares against
+    exactly what the pipeline validated.
     """
     # FETCH is the phase that produces the source binding: refresh the
     # digests it just wrote before the boundary check, so a retry that
@@ -617,6 +698,20 @@ def advance(state, dry_run=False):
         _record_source_digests(state)
     if not check_binding(state, dry_run):
         raise SystemExit("binding changed — resume rejected; re-fetch and re-plan")
+    phase = state["phase"]
+    config = PHASE_CONFIG.get(phase, {})
+    consumed = None
+    if config.get("type") == "agent" and not dry_run:
+        if config.get("ids_file"):
+            consumed = _read_ids(config["ids_file"])
+    next_phase, summary = _advance_inner(state, dry_run=dry_run)
+    if consumed is not None and consumed:
+        _record_manifest(consumed)
+    return next_phase, summary
+
+
+def _advance_inner(state, dry_run=False):
+    """The phase transition itself; called through advance()."""
     phase = state["phase"]
 
     # --- BATCH_START: reset counters, populate active IDs ---
@@ -812,6 +907,18 @@ def advance(state, dry_run=False):
     if phase == "REPORT":
         if not dry_run:
             _verify_run_report(state)
+            problems = _verify_validated_state()
+            if problems:
+                print("ERROR: late writer detected: the artifacts no longer"
+                      " match the state the pipeline validated. DONE is"
+                      " blocked.", file=sys.stderr)
+                for problem in problems:
+                    print(f"  {problem}", file=sys.stderr)
+                print("A writer modified validated artifacts after the last"
+                      " phase was consumed, or the manifest is stale. Stop"
+                      " the run and report it. Do not restore, re-run or"
+                      " skip this phase.", file=sys.stderr)
+                sys.exit(1)
         if not dry_run and state.get("announce_complete"):
             _run_script("python3 scripts/finish.py")
         return "DONE", "REPORT → DONE"
@@ -905,6 +1012,13 @@ def cmd_init(args):
     os.makedirs("tmp", exist_ok=True)
     for f in glob.glob("tmp/pipeline-batch-*-ids.txt"):
         os.remove(f)
+    # A manifest from a previous run would keep this run's DONE drift
+    # check anchored to strategies this run never validated (IDs may
+    # differ and artifacts legitimately change between runs). The run
+    # re-creates one when its first agent phase is consumed.
+    for f in ("tmp/pipeline-manifest.json", "tmp/pipeline-manifest.json.tmp"):
+        if os.path.exists(f):
+            os.remove(f)
     # An empty ids file is a valid zero-strategy run only when discovery
     # wrote it in this run; a stale one from a previous run must not satisfy
     # REPORT before discovery has run.
@@ -952,11 +1066,36 @@ def cmd_get_phase(args):
 
 
 def cmd_set_phase(args):
-    if not args or args[0] not in PHASES:
-        print(f"Usage: set-phase <PHASE>\nValid phases: {', '.join(PHASES)}",
+    # Only BATCH_START (the normal start) and REPORT (the zero-strategy
+    # shortcut straight after init, with discovery having written an empty
+    # IDs file this run). Every other phase is reached through next-action
+    # and wait-for-wave, so the checks before DONE cannot be skipped.
+    state = _load_state()
+    if args in (["BATCH_START"], ["REPORT"]):
+        if state.get("phase") != "INIT":
+            print(f"set-phase {args[0]} is only valid straight after init,"
+                  f" not from phase {state.get('phase')}.", file=sys.stderr)
+            sys.exit(1)
+    else:
+        print("Usage: set-phase BATCH_START | set-phase REPORT\n"
+              "set-phase only starts the pipeline (BATCH_START), or, for a\n"
+              " zero-strategy run with discovery having written an empty\n"
+              " IDs file this run, jumps to REPORT. Every other phase is\n"
+              " reached through next-action; phases cannot be skipped.",
               file=sys.stderr)
         sys.exit(1)
-    state = _load_state()
+    if args == ["REPORT"]:
+        ids_file = "tmp/pipeline-all-ids.txt"
+        # Discovery must have produced an empty (or no) all-ids file this
+        # run; a non-empty leftover means strategies are present and the
+        # REPORT zero-strategy shortcut must not be used to skip past
+        # them. init discards any stale file at start of run, so an
+        # absent file is zero-strategy, not data loss.
+        if os.path.exists(ids_file) and _read_ids(ids_file):
+            print(f"set-phase REPORT is only valid for a zero-strategy run:"
+                  f" {ids_file} must exist and be empty or be absent.",
+                  file=sys.stderr)
+            sys.exit(1)
     state["phase"] = args[0]
     _save_state(state)
     print(args[0])
@@ -1292,6 +1431,10 @@ def cmd_set(args):
             v = int(v)
         elif v.lower() in ("true", "false"):
             v = v.lower() == "true"
+        if k == "phase":
+            print("set: the phase key cannot be set directly; use "
+                  "next-action or set-phase BATCH_START", file=sys.stderr)
+            sys.exit(1)
         state[k] = v
     _save_state(state)
 
@@ -1370,7 +1513,7 @@ Resume the dispatch loop:
   2. If action == done: exit loop, run teardown
   3. If action == run_script: python3 scripts/pipeline_state.py run-phase, then go to 1
   4. If action == launch_wave:
-     a. For each agent in agents: launch background Agent(prompt=vars + "\\n\\nRead " + prompt_file + " and follow all instructions exactly.", subagent_type if present)
+     a. For each agent in agents: launch blocking Agent in one message (prompt=vars + "\\n\\nRead " + prompt_file + " and follow all instructions exactly.", subagent_type if present)
      b. python3 scripts/pipeline_state.py wait-for-wave (re-run on exit 3), then go to 1"""
 
 

@@ -24,6 +24,7 @@ import argparse
 import json
 import glob
 import http.client
+import json
 import os
 import re
 import sys
@@ -119,6 +120,45 @@ def _load_valid_components():
         return None
     with open(path) as f:
         return {line.strip() for line in f if line.strip()}
+
+
+def _verify_manifest(artifacts_dir, ids):
+    """Fail closed unless the tree matches what the pipeline validated.
+
+    Returns an error message, or None when unset/empty and clean.
+    """
+    if not ids:
+        return None
+    import pipeline_state
+    manifest_path = pipeline_state.STATE_MANIFEST_FILE
+    if not os.path.isfile(manifest_path) or os.path.islink(manifest_path):
+        return (f"no validated-state manifest at {manifest_path}. "
+                "The pipeline records it whenever a phase consumes its "
+                "artifacts, so there is no proof the tree on disk is what "
+                "the pipeline produced.")
+    try:
+        with open(manifest_path) as f:
+            manifest = json.load(f)
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
+        return f"validated-state manifest is unreadable: {e}"
+    if not isinstance(manifest, dict) or not manifest:
+        return "validated-state manifest is empty or malformed"
+    missing = [s for s in ids if s not in manifest]
+    if missing:
+        return (f"strategy(ies) not in the validated-state manifest: "
+                f"{', '.join(sorted(missing))}")
+    try:
+        import pipeline_state
+        problems = pipeline_state._manifest_mismatches(manifest,
+                                                        artifacts_dir)
+    except ImportError:
+        return "cannot load pipeline_state to verify the manifest"
+    if problems:
+        joined = "\n".join(f"  {p}" for p in problems)
+        return ("artifacts do not match the state the pipeline validated; "
+                "publishing would ship content nothing has signed off on:\n"
+                + joined)
+    return None
 
 
 def validate_component(component, valid_components):
@@ -670,6 +710,8 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None, artifac
         try:
             update_frontmatter(entry["path"],
                                {"jira_key": jira_key}, "epic-task")
+            import pipeline_state
+            pipeline_state._record_manifest([strat_id], artifacts_dir)
         except Exception as e:
             print(f"  ERROR persisting jira_key {jira_key} for "
                   f"{epic_id}: {e}", file=sys.stderr)

@@ -3,6 +3,7 @@ name: epic-decompose
 description: Decompose batches of strategies into implementation epic DAGs. Accepts explicit IDs or a JQL query. Non-interactive.
 user-invocable: true
 allowed-tools: Glob, Bash, Agent
+disallowed-tools: Write, Edit, NotebookEdit
 ---
 
 You are a non-interactive epic decomposition pipeline. Do not ask questions or wait for confirmation. Make all decisions autonomously.
@@ -125,10 +126,12 @@ Parse the YAML output for: `action`, `phase`, `message`, `agents`.
 
 **run_script**: Run `python3 scripts/pipeline_state.py run-phase`. Go to step 1.
 
-**launch_wave**: For each agent in the `agents` list:
+**launch_wave**: Launch **every** agent in the `agents` list in **one message** — one blocking Agent call per entry, all in the same assistant message:
 - Build prompt: `"<vars>\n\nRead <prompt_file> and follow all instructions exactly."`
 - `vars` are pre-rendered KEY=VALUE lines with `{ID}` already substituted.
-- Launch as background Agent (with `subagent_type` if present).
+- Launch each as a **blocking** Agent call (with `subagent_type` if present). **Never set `run_in_background`**, and never split a wave across messages.
+
+**Wave Dispatch (critical)** — Wave work is never executed inline. Every agent in a `launch_wave` list is launched as its own blocking Agent call, even when the wave contains a single agent. The orchestrator is the dispatcher, not a worker; it does not read a wave's prompt file, it does not perform the wave's work itself, and it does not write or edit wave artifacts — it launches agents and reads their results. The dispatcher blocks until every launched agent's process has exited; a wave that completed means agents have already finished, so consuming the results is always safe. If an agent fails to produce valid artifacts, recovery goes through the pipeline's own paths (relaunch, revise, or ERROR_COLLECT), not through a direct edit of the artifacts.
 
 Immediately wait for completion. **Do not end your turn or emit any text after launching — your next tool call MUST be `wait-for-wave`:**
 
