@@ -81,10 +81,15 @@ cannot leave a report next to a missing or partial summary or review.
 This guarantee is scoped to Fullsend runs (the production and eval variants both
 use this post-script). Outside Fullsend, such as the default eval or Claude Code
 path or a skill run directly, there is no settled-artifact publication step. The
-`REPORT` → `DONE` transition in `scripts/pipeline_state.py` re-checks the report
-and regenerates it if stale, but that narrows the window rather than closing it.
-A background agent that writes a summary or review after `DONE` can still leave a
-stale report there. Once all writers have finished, run
+`REPORT` → `DONE` transition in `scripts/pipeline_state.py` goes further than
+re-checking the report: the dispatcher stops each wave's agents when their wave
+is consumed (SKILL.md), the transition compares every validated artifact
+against a hash manifest recorded at consumption and blocks `DONE` with
+"late writer detected" on any mismatch, and it then seals the validated
+artifact directories (`strat-tasks`, `epic-tasks`, `epic-reviews`,
+`repo-resolution`) read-only. This is a backstop against accidental late
+writes, not a security boundary — a same-user writer can make the files
+writable again. Once all writers have finished, run
 `python3 scripts/generate_run_report.py --start-time <start> [<IDs...>]` to
 regenerate the report, or add `--check` to validate the existing one without
 rewriting it. The IDs are optional and default to `tmp/pipeline-all-ids.txt`.

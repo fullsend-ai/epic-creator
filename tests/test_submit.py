@@ -855,6 +855,38 @@ class TestSubmissionSafety:
         data, _ = read_frontmatter(plan[0]["path"])
         assert data["jira_key"] == "RHAI-9003"
 
+    def test_sealed_epic_file_is_unsealed_before_jira_writes(
+            self, tmp_dir, submission_boundaries):
+        """pipeline_state.py seals the artifacts at DONE; jira_key must still land."""
+        plan = self._plan()
+        os.chmod(plan[0]["path"], 0o444)
+        with patch("jira_utils.api_call_with_retry", side_effect=[
+            {"accountId": "test-account", "active": True},
+            {"issues": [{"key": "RHAISTRAT-9999"}], "isLast": True},
+        ]):
+            assert submit_module._submit_strategy(
+                "s", "u", "t", "RHAISTRAT-9999", plan, False) == (1, 0)
+
+        assert os.stat(plan[0]["path"]).st_mode & 0o200
+        data, _ = read_frontmatter(plan[0]["path"])
+        assert data["jira_key"] == "RHAI-9003"
+
+    def test_unsealable_epic_file_refuses_strategy(
+            self, tmp_dir, submission_boundaries, monkeypatch, capsys):
+        plan = self._plan()
+        monkeypatch.setattr(submit_module.os, "access", lambda *a: False)
+        with patch("submit.verify_jira_auth") as auth, \
+                patch("submit.has_existing_epics", return_value=False):
+            assert submit_module._submit_strategy(
+                "s", "u", "t", "RHAISTRAT-9999", plan, False) == (0, 1)
+        # Gates (auth, linked-epics, field checks) may read before the
+        # refusal; the safety contract is that no Jira write happens.
+        auth.assert_called_once_with("s", "u", "t")
+        self._assert_no_writes(submission_boundaries)
+        output = capsys.readouterr().err
+        assert "Submission blocked for RHAISTRAT-9999" in output
+        assert "could not be unsealed" in output
+
     @pytest.mark.parametrize("issue_type,created", [("Epic", 0), ("Outcome", 1)])
     def test_fresh_submission_uses_actual_type_of_incorporated_issue(
             self, tmp_dir, submission_boundaries, issue_type, created):

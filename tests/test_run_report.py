@@ -55,6 +55,15 @@ def _review(workdir, **data):
               {"strat_id": SID, **data})
 
 
+def _record(workdir):
+    """Record the validated state, as consuming the last agent wave does.
+
+    REPORT -> DONE refuses to finish without it (issue #85), so tests that
+    take that transition directly record it once the artifacts are final.
+    """
+    pipeline_state._record_manifest([SID])
+
+
 def _run(monkeypatch, *args):
     monkeypatch.setattr(sys, "argv",
                         ["generate_run_report.py", "--start-time", START, *args])
@@ -189,6 +198,7 @@ class TestConsistencyCheck:
         current = {"strat_id": SID, "status": "failed", "epic_count": 7,
                    "score": 12}
         self._write_report_rows(workdir, [stale, current])
+        _record(workdir)
         ran = []
         monkeypatch.setattr(pipeline_state, "_run_script", ran.append)
         nxt, _ = pipeline_state.advance(
@@ -244,6 +254,7 @@ class TestReportPhaseVerifies:
         _summary(workdir, 7)
         _review(workdir, score=12, **{"pass": False})
         _run(monkeypatch)
+        _record(workdir)
         ran = []
         monkeypatch.setattr(pipeline_state, "_run_script", ran.append)
         nxt, _ = pipeline_state.advance(dict(self.STATE))
@@ -257,6 +268,7 @@ class TestReportPhaseVerifies:
         _run(monkeypatch)
         _summary(workdir, 7)
         _review(workdir, score=12, **{"pass": False})
+        _record(workdir)
         ran = []
         monkeypatch.setattr(pipeline_state, "_run_script", ran.append)
         nxt, _ = pipeline_state.advance(dict(self.STATE))
@@ -484,6 +496,7 @@ class TestLateWriterAfterDone:
     def _reach_done(self, workdir):
         _summary(workdir, 12)
         _review(workdir, score=13, **{"pass": True})
+        _record(workdir)
         assert "run_script" in _pipeline(workdir, "next-action").stdout
         assert _pipeline(workdir, "run-phase").returncode == 0
         assert _pipeline(workdir, "next-action").returncode == 0
@@ -492,7 +505,19 @@ class TestLateWriterAfterDone:
         assert (row["epic_count"], row["status"], row["score"]) == (
             12, "passed", 13)
 
+    def _force_done(self, workdir):
+        # set-phase refuses DONE (issue #85), so a state that skipped REPORT
+        # is simulated by editing the state file directly.
+        path = workdir / "tmp/pipeline-state.yaml"
+        state = yaml.safe_load(path.read_text())
+        state["phase"] = "DONE"
+        path.write_text(yaml.dump(state))
+
     def _late_writes(self, workdir):
+        # DONE sealed the artifacts read-only. The seal is a backstop against
+        # accidental writes, so a writer that ignores it is simulated by
+        # restoring owner write first.
+        pipeline_state._set_sealed(False)
         _summary(workdir, 7)
         _review(workdir, score=12, **{"pass": False})
 
@@ -521,7 +546,7 @@ class TestLateWriterAfterDone:
         """
         _summary(pipeline_dir, 12)
         _review(pipeline_dir, score=13, **{"pass": True})
-        assert _pipeline(pipeline_dir, "set-phase", "DONE").returncode == 0
+        self._force_done(pipeline_dir)
         assert not (pipeline_dir / REPORT).exists()
         self._late_writes(pipeline_dir)
         target, result = _publish_with_post_script(tmp_path, pipeline_dir)
@@ -535,7 +560,7 @@ class TestLateWriterAfterDone:
         """The real gate: a DONE state with no report fails validation."""
         _summary(pipeline_dir, 12)
         _review(pipeline_dir, score=13, **{"pass": True})
-        assert _pipeline(pipeline_dir, "set-phase", "DONE").returncode == 0
+        self._force_done(pipeline_dir)
         result = _validate(tmp_path, pipeline_dir)
         assert result.returncode != 0
         assert "run report is missing" in result.stdout
@@ -557,6 +582,7 @@ class TestLateWriterAfterDone:
     def test_unpublishable_artifacts_fail_the_post_script(
             self, pipeline_dir, tmp_path):
         self._reach_done(pipeline_dir)
+        pipeline_state._set_sealed(False)  # as in _late_writes
         _review(pipeline_dir, score="x", **{"pass": True})
         target, result = _publish_with_post_script(tmp_path, pipeline_dir)
         assert result.returncode != 0
@@ -566,6 +592,7 @@ class TestLateWriterAfterDone:
             self, pipeline_dir, tmp_path):
         """Verify-then-copy: a failed publisher must not replace the target."""
         self._reach_done(pipeline_dir)
+        pipeline_state._set_sealed(False)  # as in _late_writes
         _review(pipeline_dir, score="x", **{"pass": True})
         target = tmp_path / "target"
         (target / "tmp").mkdir(parents=True)
@@ -633,6 +660,51 @@ class TestLateWriterAfterDone:
             "old summary")
         assert not (target / "tmp/pipeline-state.yaml").exists()
         assert not list(target.glob(".epic-creator-stage.*"))
+
+    @pytest.mark.parametrize("name", ["tmp", "artifacts"])
+    def test_symlinked_extracted_root_is_rejected(
+            self, pipeline_dir, tmp_path, name):
+        """An agent-made symlink root must not reach the host-side chmod."""
+        self._reach_done(pipeline_dir)
+        pipeline_state._set_sealed(False)  # as in _late_writes
+        victim = tmp_path / "victim"
+        victim.mkdir()
+        (victim / "f").write_text("x")
+        victim.chmod(0o500)
+        (victim / "f").chmod(0o400)
+        shutil.rmtree(pipeline_dir / name, ignore_errors=True)
+        (pipeline_dir / name).symlink_to(victim)
+        target = self._previous_target(tmp_path)
+        try:
+            _, result = _publish_with_post_script(tmp_path, pipeline_dir)
+            assert result.returncode != 0
+            assert "symlink" in result.stderr
+            assert (victim.stat().st_mode & 0o200) == 0
+            assert ((victim / "f").stat().st_mode & 0o200) == 0
+            assert (target / "tmp/marker").read_text() == "previous tmp"
+        finally:
+            victim.chmod(0o700)
+
+    def test_symlinked_target_tree_is_not_chmodded(
+            self, pipeline_dir, tmp_path):
+        """A symlink left in the target is replaced, not followed."""
+        self._reach_done(pipeline_dir)
+        victim = tmp_path / "victim"
+        victim.mkdir()
+        (victim / "f").write_text("x")
+        victim.chmod(0o500)
+        (victim / "f").chmod(0o400)
+        target = tmp_path / "target"
+        target.mkdir()
+        (target / "tmp").symlink_to(victim)
+        try:
+            _, result = _publish_with_post_script(tmp_path, pipeline_dir)
+            assert result.returncode == 0, result.stderr + result.stdout
+            assert (victim.stat().st_mode & 0o200) == 0
+            assert ((victim / "f").stat().st_mode & 0o200) == 0
+            assert not (target / "tmp").is_symlink()
+        finally:
+            victim.chmod(0o700)
 
     def _signalling_mv(self, tmp_path, fail_restore=False):
         """A mv that signals the hook right after the first tree moves aside.
@@ -745,6 +817,7 @@ class TestLateWriterAfterDone:
 
     def test_symlinked_artifact_is_refused(self, pipeline_dir, tmp_path):
         self._reach_done(pipeline_dir)
+        pipeline_state._set_sealed(False)  # as in _late_writes
         review = pipeline_dir / f"artifacts/epic-reviews/{SID}-decomp-review.md"
         secret = tmp_path / "secret.md"
         secret.write_text("---\nscore: 1\npass: true\n---\n")
@@ -1169,25 +1242,49 @@ class TestZeroStrategyRun:
         result = self._init(pipeline_dir)
         assert result.returncode == 0, result.stderr
         assert not ids.exists()
-        assert _pipeline(pipeline_dir, "set-phase", "REPORT").returncode == 0
-        result = _pipeline(pipeline_dir, "run-phase")
-        assert result.returncode != 0
-        assert "No IDs to report on" in result.stderr
+        result = _pipeline(pipeline_dir, "set-phase", "REPORT")
+        assert result.returncode == 1
+        assert "zero-strategy" in result.stderr
+        assert _pipeline(pipeline_dir, "get-phase").stdout.strip() == "INIT"
         assert not (pipeline_dir / "artifacts/decompose-runs").exists() or \
             not list((pipeline_dir / "artifacts/decompose-runs").glob("*"))
 
-    def test_empty_ids_file_written_after_init_is_accepted(
-            self, pipeline_dir):
+    def test_set_phase_report_rejects_non_empty_ids_file(self, pipeline_dir):
+        assert self._init(pipeline_dir).returncode == 0
+        (pipeline_dir / "tmp/pipeline-all-ids.txt").write_text(f"{SID}\n")
+        result = _pipeline(pipeline_dir, "set-phase", "REPORT")
+        assert result.returncode == 1
+        assert _pipeline(pipeline_dir, "get-phase").stdout.strip() == "INIT"
+
+    def test_set_phase_report_rejected_after_init_phase(self, pipeline_dir):
+        """Only the zero-strategy shortcut straight after init is allowed."""
+        (pipeline_dir / "tmp/pipeline-all-ids.txt").write_text("")
+        # pipeline_dir starts in REPORT, not INIT.
+        result = _pipeline(pipeline_dir, "set-phase", "REPORT")
+        assert result.returncode == 1
+        assert "straight after init" in result.stderr
+
+    def test_zero_strategy_cli_sequence_reaches_done(self, pipeline_dir):
+        """init, empty discovery, set-phase REPORT, run-phase, next-action."""
         result = self._init(pipeline_dir)
         assert result.returncode == 0, result.stderr
         (pipeline_dir / "tmp/pipeline-all-ids.txt").write_text("")
-        assert _pipeline(pipeline_dir, "set-phase", "REPORT").returncode == 0
+        result = _pipeline(pipeline_dir, "set-phase", "REPORT")
+        assert result.returncode == 0, result.stderr
+        result = _pipeline(pipeline_dir, "next-action")
+        assert result.returncode == 0, result.stderr
+        assert yaml.safe_load(result.stdout)["action"] == "run_script"
         result = _pipeline(pipeline_dir, "run-phase")
         assert result.returncode == 0, result.stderr
         report = list(
             (pipeline_dir / "artifacts/decompose-runs").glob("*.yaml"))
         assert len(report) == 1
         assert yaml.safe_load(report[0].read_text())["total"] == 0
+        result = _pipeline(pipeline_dir, "next-action")
+        assert result.returncode == 0, result.stderr
+        assert _pipeline(pipeline_dir, "get-phase").stdout.strip() == "DONE"
+        result = _pipeline(pipeline_dir, "next-action")
+        assert yaml.safe_load(result.stdout)["action"] == "done"
 
     def test_post_script_publishes_empty_report(self, pipeline_dir, tmp_path):
         (pipeline_dir / "tmp/pipeline-all-ids.txt").write_text("")
