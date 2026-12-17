@@ -6,7 +6,8 @@ Usage:
     python3 lookup.py details --manifest <manifest.json> --keys <key1>,<key2>
 
 `hints` is Phase 1: tracker components -> repository keys, from the
-mapping source. It prints `{"skipped": "no-components"}` or
+mapping source; mapping keys missing from the repository data are dropped
+(the source loader reports them at load). It prints `{"skipped": "no-components"}` or
 `{"skipped": "no-mapping"}` when Phase 1 does not apply.
 
 `details` resolves repository keys to namespace path, name, and the canonical
@@ -134,11 +135,11 @@ def _mapping_source(manifest):
     return None
 
 
-def load_mapping(manifest, root, components_map=None):
-    """Return {tracker component: [repository keys]}, or None when no mapping.
+def read_mapping(manifest, root):
+    """Return the mapping as written, or None when no mapping source is declared.
 
-    Every key in the mapping must exist in the repository data: a stale key
-    is a hard configuration failure, not a silent miss.
+    The mapping is {tracker component: [repository keys]}. A malformed file is
+    a hard configuration failure.
     """
     source = _mapping_source(manifest)
     if source is None:
@@ -159,14 +160,49 @@ def load_mapping(manifest, root, components_map=None):
                 not keys or not all(isinstance(k, str) and k for k in keys):
             raise ResolutionError(
                 f"mapping entry {component!r} must list one or more repository keys")
+    return mapping
 
+
+def split_stale_keys(mapping, known):
+    """(mapping without unknown keys, sorted unknown keys).
+
+    A component whose keys are all unknown leaves the mapping, so it is
+    reported as unmapped rather than mapped to nothing.
+    """
+    stale = sorted({k for keys in mapping.values() for k in keys if k not in known})
+    kept = {}
+    for component, keys in mapping.items():
+        live = [k for k in keys if k in known]
+        if live:
+            kept[component] = live
+    return kept, stale
+
+
+def load_mapping(manifest, root, components_map=None):
+    """Return {tracker component: [repository keys]}, or None when no mapping.
+
+    The mapping holds hints, and Phase 2 confirms or overrides every hint
+    with evidence: a key missing from the selected repository data (it left
+    the component map in a newer release) is dropped, not a failure. The
+    source loader reports dropped keys once, at load (stale_mapping_keys).
+    """
+    mapping = read_mapping(manifest, root)
+    if mapping is None:
+        return None
     known = components_map if components_map is not None else \
         load_component_map(manifest, root)
-    stale = sorted({k for keys in mapping.values() for k in keys if k not in known})
-    if stale:
-        raise ResolutionError(
-            f"mapping lists keys missing from the repository data: {', '.join(stale)}")
-    return mapping
+    return split_stale_keys(mapping, known)[0]
+
+
+def stale_mapping_keys(manifest, root):
+    """Mapping keys missing from the repository data, sorted.
+
+    Returns None without a mapping source.
+    """
+    mapping = read_mapping(manifest, root)
+    if mapping is None:
+        return None
+    return split_stale_keys(mapping, load_component_map(manifest, root))[1]
 
 
 def phase1_hints(manifest, root, components):
