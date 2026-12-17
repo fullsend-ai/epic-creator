@@ -1307,7 +1307,8 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
     # Phase 1: Create epic issues as children of strategy (idempotent)
     print("  Phase 1: Creating epics...")
     id_to_jira_key, errors = _create_epics(server, user, token, plan,
-                                           strat_id, assignee_id)
+                                           strat_id, assignee_id,
+                                           artifacts_dir=artifacts_dir)
     created = len(id_to_jira_key) - sum(
         1 for e in plan if e["jira_key"])
 

@@ -24,8 +24,7 @@ DIRS = ("artifacts/strat-tasks", "artifacts/epic-tasks",
 
 @pytest.fixture
 def tmp_dir(tmp_path, monkeypatch):
-    orig = os.getcwd()
-    os.chdir(tmp_path)
+    monkeypatch.chdir(tmp_path)
     for d in DIRS:
         os.makedirs(d)
     os.makedirs("tmp")
@@ -36,7 +35,6 @@ def tmp_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline_state, "_compute_ai_scores", lambda *a, **k: None)
     monkeypatch.setattr(pipeline_state, "_compute_dag_metrics", lambda *a, **k: None)
     yield tmp_path
-    os.chdir(orig)
 
 
 def _epic(name="E001", body="# epic\n"):

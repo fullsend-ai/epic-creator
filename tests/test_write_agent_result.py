@@ -4,8 +4,8 @@ import os
 import subprocess
 import sys
 
-SCRATCH = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SCRIPT = os.path.join(SCRATCH, "scripts", "write_agent_result.py")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPT = os.path.join(ROOT, "scripts", "write_agent_result.py")
 
 
 def _run(cwd, args=(), env=None):
@@ -74,8 +74,7 @@ def test_output_conforms_to_result_schema(tmp_path):
     result = _run(tmp_path, env={"FULLSEND_OUTPUT_DIR": str(tmp_path / "out")})
     assert result.returncode == 0, result.stderr
     out = _out(tmp_path)
-    schema_path = os.path.join(os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__))), ".fullsend/epic-creator/result.schema.json")
+    schema_path = os.path.join(ROOT, ".fullsend/epic-creator/result.schema.json")
     schema = json.load(open(schema_path))
     import jsonschema
     jsonschema.validate(out, schema)

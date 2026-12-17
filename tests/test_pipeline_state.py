@@ -688,3 +688,25 @@ class TestArtifactTemplateVar:
         out = yaml.safe_load(buf.getvalue())
         assert ("ARTIFACT_TEMPLATE=workloads/policies/rhai/v1/artifacts.md"
                 in out["agents"][0]["vars"])
+
+
+class TestWaveSizeCap:
+    def test_unset_env_is_uncapped(self, monkeypatch):
+        monkeypatch.delenv("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", raising=False)
+        assert pipeline_state._wave_size(25, 0) == 25
+
+    def test_small_batch_unchanged(self, monkeypatch):
+        monkeypatch.delenv("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", raising=False)
+        assert pipeline_state._wave_size(10, 0) == 10
+
+    def test_parallel_tracks_divide_within_cap(self, monkeypatch):
+        monkeypatch.setenv("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "20")
+        assert pipeline_state._wave_size(25, 4) == 4
+
+    def test_env_overrides_default_cap(self, monkeypatch):
+        monkeypatch.setenv("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "8")
+        assert pipeline_state._wave_size(25, 0) == 8
+
+    def test_invalid_env_is_uncapped(self, monkeypatch):
+        monkeypatch.setenv("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "nonsense")
+        assert pipeline_state._wave_size(25, 0) == 25

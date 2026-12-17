@@ -30,6 +30,9 @@ from datetime import datetime, timezone
 
 import yaml
 
+DEFAULT_BATCH_SIZE = 25
+
+
 # Resolver paths come from the module that owns them, so a change to the
 # manifest or artifact location is one edit, not three.
 from repository_paths import MANIFEST_PATH, marker_path, request_path, result_path
@@ -1006,7 +1009,7 @@ def bind_workload(wid):
 
 def cmd_init(args):
     parser = argparse.ArgumentParser(prog="pipeline_state.py init")
-    parser.add_argument("--batch-size", type=int, default=25)
+    parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE)
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--announce-complete", action="store_true")
     parser.add_argument("--workload", help="workload descriptor ID (ADR 0166)")
@@ -1137,6 +1140,16 @@ def cmd_set_phase(args):
     print(args[0])
 
 
+def _wave_size(size, n_parallel):
+    try:
+        max_concurrent = int(os.environ.get("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"))
+        size = min(size, max_concurrent)
+    except (TypeError, ValueError):
+        pass
+
+    return max(1, size // (1 + n_parallel))
+
+
 def cmd_get_phase_config(args):
     state = _load_state()
     phase = state["phase"]
@@ -1148,9 +1161,9 @@ def cmd_get_phase_config(args):
     if config.get("type") == "script":
         config.pop("ids_file", None)
     if config.get("type") == "agent":
-        max_concurrent = int(state.get("batch_size", 25))
+        batch_size = int(state.get("batch_size", DEFAULT_BATCH_SIZE))
         n_parallel = len(config.get("parallel", []))
-        config["wave_size"] = max(1, max_concurrent // (1 + n_parallel))
+        config["wave_size"] = _wave_size(batch_size, n_parallel)
     print(yaml.dump(config, default_flow_style=False, sort_keys=False),
           end="")
 
@@ -1284,9 +1297,9 @@ def cmd_next_action(args):
                 print(summary, file=sys.stderr)
                 continue
 
-            max_concurrent = int(state.get("batch_size", 25))
+            batch_size = int(state.get("batch_size", DEFAULT_BATCH_SIZE))
             n_parallel = len(config.get("parallel", []))
-            wave_size = max(1, max_concurrent // (1 + n_parallel))
+            wave_size = _wave_size(batch_size, n_parallel)
 
             wave_ids = remaining[:wave_size]
             wave_num = 1 + (len(all_ids) - len(remaining)) // wave_size
