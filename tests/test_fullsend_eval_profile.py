@@ -331,3 +331,53 @@ def test_dispatcher_turn_discipline_fails_resumed_agent_launch():
     )
 
     assert not passed
+
+
+def test_dispatcher_turn_discipline_allows_heredoc_write_of_result_file():
+    passed, rationale = _run_dispatcher_turn_discipline(
+        [
+            _init_event(),
+            _init_event(),
+            _tool_event(
+                "Bash",
+                {"command": "cat > /tmp/output/agent-result.json << 'EOF'\n{}\nEOF"},
+            ),
+            _tool_event(
+                "Bash",
+                {"command": "fullsend-check-output agent-result.json"},
+            ),
+        ]
+    )
+
+    assert passed
+    assert "output-only recovery" in rationale
+
+
+def test_dispatcher_turn_discipline_fails_heredoc_write_of_other_file():
+    passed, _ = _run_dispatcher_turn_discipline(
+        [
+            _init_event(),
+            _init_event(),
+            _tool_event(
+                "Bash",
+                {"command": "cat > tmp/pipeline-state.yaml << 'EOF'\n{}\nEOF"},
+            ),
+        ]
+    )
+
+    assert not passed
+
+
+def test_dispatcher_turn_discipline_fails_python_tee_style_write_of_result_file():
+    passed, _ = _run_dispatcher_turn_discipline(
+        [
+            _init_event(),
+            _init_event(),
+            _tool_event(
+                "Bash",
+                {"command": "python3 -c \"import json; open('agent-result.json','w').write('{}')\""},
+            ),
+        ]
+    )
+
+    assert not passed

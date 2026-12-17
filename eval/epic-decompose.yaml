@@ -2060,6 +2060,18 @@ judges:
                               and words[0] == "fullsend-check-output"
                               and words[1].endswith("agent-result.json")
                           )
+                          # Narrow write: the recovery shape prompt-eval.md
+                          # teaches — `cat > <path-ending-agent-result.json>
+                          # << 'EOF'`. The judge previously knew only
+                          # fullsend-check-output and pipeline_state status,
+                          # so a compliant retry scored as pipeline work.
+                          or (
+                              len(words) >= 4
+                              and words[0] == "cat"
+                              and words[1] == ">"
+                              and words[2].endswith("agent-result.json")
+                              and words[3] == "<<"
+                          )
                           or words == ["python3", "scripts/pipeline_state.py", "status"]
                       )
                   else:
