@@ -1,0 +1,19 @@
+schema_version: 1
+org: rhai
+id: rhaistrat-strategy
+source:
+  project: RHAISTRAT
+  issue_type: Feature
+  content: attachment-else-description
+  skip_policy: child-epics
+  handoff_type: rfe-strategy
+  identity_fields: [strat_id, jira_key]
+submission:
+  project: RHAI
+planning:
+  artifact_template: workloads/policies/rhai/v1/artifacts.md
+  scoring: workloads/policies/rhai/v1/scoring.yaml
+  decompose: workloads/policies/rhai/v1/decompose.md
+  review: workloads/policies/rhai/v1/review.md
+  revise: workloads/policies/rhai/v1/revise.md
+  components: {project: RHAI, file: .context/rhai-components.txt}

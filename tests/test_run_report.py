@@ -1199,3 +1199,46 @@ class TestZeroStrategyRun:
         report = yaml.safe_load((target / REPORT).read_text())
         assert report["total"] == 0
         assert report["results"] == []
+
+
+class TestRunContext:
+    """E8 (jctanner): the report carries the run's workload and its
+    skip accounting — a batch where every strategy skipped must not
+    read as a green `total: 0` forever."""
+
+    def test_report_carries_workload_and_skips(self, workdir, monkeypatch):
+        _summary(workdir, 2)
+        _review(workdir, score=12, **{"pass": True})
+        (workdir / "tmp/pipeline-state.yaml").write_text(
+            yaml.dump({"workload_id": "rhai-initiative"}))
+        (workdir / "tmp/fetch-skips.yaml").write_text(yaml.dump(
+            {"processed_label": 0, "existing_epics": 2,
+             "uncheckable_epics": 0, "missing_attachment": 1}))
+        _run(monkeypatch)
+        report = yaml.safe_load((workdir / REPORT).read_text())
+        assert report["workload_id"] == "rhai-initiative"
+        assert report["skipped"]["existing_epics"] == 2
+        assert report["skipped"]["missing_attachment"] == 1
+
+    def test_report_without_context_keeps_legacy_shape(self, workdir,
+                                                       monkeypatch):
+        _summary(workdir, 1)
+        _review(workdir, score=11, **{"pass": True})
+        _run(monkeypatch)
+        report = yaml.safe_load((workdir / REPORT).read_text())
+        assert "workload_id" not in report
+        assert "skipped" not in report
+        assert report["total"] == 1
+
+    def test_check_still_passes_with_context(self, workdir, monkeypatch):
+        """Consistency validation ignores the context fields — but they
+        must survive a re-check, not trip it."""
+        _summary(workdir, 1)
+        _review(workdir, score=11, **{"pass": True})
+        (workdir / "tmp/pipeline-state.yaml").write_text(
+            yaml.dump({"workload_id": "rhai-initiative"}))
+        _run(monkeypatch)
+        monkeypatch.setattr(sys, "argv",
+                            ["generate_run_report.py", "--start-time",
+                             START, "--check"])
+        grr.main()  # exits nonzero on failure

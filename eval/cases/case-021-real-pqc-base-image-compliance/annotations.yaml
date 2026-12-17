@@ -44,7 +44,7 @@ notes: "Tier: real. This is a verbatim snapshot of a real, human-signed-off RHAI
 # .context/rhai-components.txt. Mirrored here because check judges only
 # receive outputs + annotations, and .context is provisioned input rather
 # than a collected output. Epic frontmatter 'component' must be one of these
-# (decompose-agent.md:61; submit.py validate_component strips anything else).
+# (workloads/policies/rhai/v1/decompose.md — Component name constraint; submit.py validate_component strips anything else).
 valid_components:
   - AI Core Dashboard
   - AI Core Platform

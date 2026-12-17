@@ -32,6 +32,7 @@ Usage:
 import argparse
 import json
 import os
+import yaml
 import sys
 
 from artifact_utils import (
@@ -120,14 +121,69 @@ def _detect_schema_type(path):
     return None
 
 
+def _workload_contract(workload_id):
+    """The workload's producer contract (ADR 0166): the exact rubric
+    criterion names and canonical component names, so the writing agent
+    can self-check what it types. Enforcement is not here — it lives in
+    scripts/check_components.py (review criterion 3) and submit's
+    validate_component before any Jira write."""
+    try:
+        from workload import load_registry
+        wl = load_registry().get(workload_id)
+    except Exception as e:
+        print(f"Error: workload registry unavailable: {e}", file=sys.stderr)
+        sys.exit(1)
+    if wl is None:
+        print(f"Error: unknown workload: {workload_id}", file=sys.stderr)
+        sys.exit(1)
+    scoring = wl.get("_scoring") or {}
+    components_file = (((wl.get("planning") or {}).get("components") or {})
+                       .get("file"))
+    components = []
+    if components_file and os.path.exists(components_file):
+        with open(components_file) as f:
+            components = [line.strip() for line in f if line.strip()]
+    elif components_file:
+        # An empty list means "everything validates" to a consumer that
+        # only checks membership; a declared-but-missing file must be
+        # visible, not silently permissive.
+        print(f"Error: workload {workload_id} declares components file "
+              f"{components_file} but it does not exist", file=sys.stderr)
+        sys.exit(1)
+    return {
+        "workload_id": wl["id"],
+        "version": wl["version"],
+        "rubric": {
+            "criteria": list((scoring.get("criteria") or {}).keys()),
+            "points_per_criterion": {
+                k: v.get("points") for k, v in
+                (scoring.get("criteria") or {}).items()},
+            "pass_score": scoring.get("pass_score"),
+            "zero_fails": scoring.get("zero_fails"),
+        },
+        "canonical_components": components,
+        "components_source": components_file,
+    }
+
+
 def cmd_schema(args):
-    """Print the schema for a file type."""
+    """Print the schema for a file type.
+
+    With --workload, append that workload's producer contract (ADR
+    0166): the exact rubric criterion names and canonical component
+    names the typed writes are held to.
+    """
     try:
         yaml_str = get_schema_yaml(args.schema_type)
-        print(yaml_str)
+        print(yaml_str, end="")
     except ValueError as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
+    if args.workload:
+        contract = _workload_contract(args.workload)
+        print("---")
+        print(yaml.dump({"workload_contract": contract},
+                        default_flow_style=False, sort_keys=False), end="")
 
 
 def cmd_read(args):
@@ -260,6 +316,10 @@ def main():
     p_schema.add_argument("schema_type",
                           choices=list(SCHEMAS.keys()),
                           help="Schema type to display")
+    p_schema.add_argument("--workload", default=None,
+                          help="Append the workload's producer contract: "
+                               "exact rubric criterion names and canonical "
+                               "component names (ADR 0166)")
     p_schema.set_defaults(func=cmd_schema)
 
     # read

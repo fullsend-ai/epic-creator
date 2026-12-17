@@ -44,8 +44,28 @@ STATUS_CONFLICT = "conflict"
 STATUS_BAD_FLAG = "bad_flag"
 
 
-def load_components(path=COMPONENTS_PATH):
-    """Return the set of canonical component names, or None if missing."""
+def load_components(path=None):
+    """Return the set of canonical component names, or None if missing.
+
+    The bound workload's planning.components.file wins (qodo #18): the
+    review-side check must grade against the same list submit validates
+    with, or a valid component gets flagged and then stripped. Absent a
+    bound workload the station default stands.
+    """
+    if path is None:
+        try:
+            from workload import current_workload
+            declared = ((((current_workload() or {})
+                          .get("planning") or {})
+                         .get("components") or {}).get("file"))
+            if declared:
+                path = declared
+        except SystemExit:
+            raise
+        except Exception:
+            pass
+        if path is None:
+            path = COMPONENTS_PATH
     if not os.path.exists(path):
         return None
     with open(path, encoding="utf-8") as f:

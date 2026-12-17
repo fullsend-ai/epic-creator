@@ -158,7 +158,7 @@ class TestValidate:
             validate({}, "nonexistent")
 
     def test_parent_strat_pattern(self):
-        data = {**VALID_EPIC_FM, "parent_strat": "INVALID-123"}
+        data = {**VALID_EPIC_FM, "parent_strat": "invalid_key"}
         errors = validate(data, "epic-task")
         assert any("does not match" in e for e in errors)
 
@@ -291,3 +291,22 @@ class TestUpdateFrontmatter:
         assert len(result["issues"]) == 1
         assert result["issues"][0]["severity"] == "minor"
         assert result["issues"][0]["criterion"] == "DAG Coherence"
+
+
+class TestGenericIssueKeys:
+    """ADR 0166: a new project is one more descriptor, not a schema
+    change — the station schemas accept any issue-key shape; the
+    workload's exact id_pattern is enforced at the door checks."""
+
+    def test_non_rhaistrat_strategy_validates(self):
+        data = {"strat_id": "AISDLC-42", "title": "T"}
+        assert validate(data, "strat-task") == []
+
+    def test_non_rhaistrat_epic_validates(self):
+        data = {**VALID_EPIC_FM, "epic_id": "AISDLC-42-E001",
+                "parent_strat": "AISDLC-42"}
+        assert validate(data, "epic-task") == []
+
+    def test_malformed_key_still_rejected(self):
+        data = {"strat_id": "not a key", "title": "T"}
+        assert any("does not match" in e for e in validate(data, "strat-task"))

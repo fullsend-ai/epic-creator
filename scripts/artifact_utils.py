@@ -32,7 +32,12 @@ SCHEMAS = {
         "strat_id": {
             "type": "string",
             "required": True,
-            "pattern": r"^RHAISTRAT-\d+$",
+            # Deliberately widened from RHAISTRAT-\d+ with ADR 0166: the
+            # station accepts any tracker-shaped key because projects are
+            # a workload choice. The concrete validation lives at the
+            # workloads' intake door checks (the descriptor's stricter
+            # id_pattern) — the schema pattern only rejects non-keys.
+            "pattern": r"^[A-Z][A-Z0-9]*-\d+$",
         },
         "title": {
             "type": "string",
@@ -68,6 +73,23 @@ SCHEMAS = {
             "required": False,
             "default": "",
         },
+        "workload_id": {
+            "type": "string",
+            "required": False,
+            "default": "",
+        },
+        "source_fingerprint": {
+            "type": "string",
+            "required": False,
+            "pattern": "^[0-9a-f]{64}$",
+        },
+        # Repository mode the fetch ran under: the fingerprint's
+        # components payload exists only in repository mode, so submit
+        # compares the flag to explain (not misread) a mismatch.
+        "source_repository_mode": {
+            "type": "bool",
+            "required": False,
+        },
     },
     "epic-task": {
         "epic_id": {
@@ -81,7 +103,7 @@ SCHEMAS = {
         "parent_strat": {
             "type": "string",
             "required": True,
-            "pattern": r"^RHAISTRAT-\d+$",
+            "pattern": r"^[A-Z][A-Z0-9]*-\d+$",
         },
         "component": {
             "type": "string",
@@ -187,7 +209,7 @@ SCHEMAS = {
         "repository_resolution": {
             "type": "string",
             "required": False,
-            "pattern": rf"^{RESOLUTION_DIR}/RHAISTRAT-\d+(-BRANCH-[A-Z]+)?(-E\d{{3}})?-result\.json$",
+            "pattern": rf"^{RESOLUTION_DIR}/[A-Z][A-Z0-9]*-\d+(-BRANCH-[A-Z]+)?(-E\d{{3}})?-result\.json$",
             "default": None,
         },
         "branch": {
@@ -223,7 +245,7 @@ SCHEMAS = {
         "parent_strat": {
             "type": "string",
             "required": True,
-            "pattern": r"^RHAISTRAT-\d+$",
+            "pattern": r"^[A-Z][A-Z0-9]*-\d+$",
         },
         "epic_count": {
             "type": "int",
@@ -259,7 +281,7 @@ SCHEMAS = {
         "strat_id": {
             "type": "string",
             "required": True,
-            "pattern": r"^RHAISTRAT-\d+$",
+            "pattern": r"^[A-Z][A-Z0-9]*-\d+$",
         },
         "score": {
             "type": "int",

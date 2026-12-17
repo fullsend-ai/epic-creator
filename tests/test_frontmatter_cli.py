@@ -312,7 +312,7 @@ class TestSetValidation:
             "set", "artifacts/epic-tasks/RHAISTRAT-1234-E001.md",
             "epic_id=RHAISTRAT-1234-E001",
             "title=Test Epic",
-            "parent_strat=INVALID-123",
+            "parent_strat=invalid_key",
             "component=dashboard",
             "team=UI Team",
             "type=Implementation",
@@ -392,3 +392,50 @@ class TestCoerceNullAndFallbacks:
         from frontmatter import _coerce_value
         with pytest.raises(ValueError, match="null"):
             _coerce_value("abc", {"type": "int"})
+
+
+class TestSchemaWorkloadContract:
+    """ADR 0166: the producer contract is exposed per workload through
+    the frontmatter CLI — exact rubric criteria and canonical
+    components."""
+
+    def test_schema_with_workload(self, tmp_path, monkeypatch, capsys):
+        import shutil
+        import subprocess
+        import sys
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        (tmp_path / ".context").mkdir()
+        (tmp_path / ".context/components.txt").write_text("Comp A\nComp B\n")
+        # point the workload at the local components file
+        d = tmp_path / "workloads/rhai-initiative.yaml"
+        d.write_text(d.read_text().replace(
+            ".context/rhai-components.txt", ".context/components.txt"))
+        script = os.path.join(repo, "scripts", "frontmatter.py")
+        r = subprocess.run(
+            [sys.executable, script, "schema", "epic-task",
+             "--workload", "rhai-initiative"],
+            capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        import yaml
+        docs = [d for d in yaml.safe_load_all(r.stdout) if d]
+        doc = next(d for d in docs if "workload_contract" in d)
+        contract = doc["workload_contract"]
+        assert contract["workload_id"] == "rhai-initiative"
+        assert "HLR Coverage" in contract["rubric"]["criteria"]
+        assert contract["rubric"]["pass_score"] == 10
+        assert contract["canonical_components"] == ["Comp A", "Comp B"]
+
+    def test_unknown_workload_errors(self):
+        import subprocess
+        import sys
+        script = os.path.join(os.path.dirname(__file__), "..",
+                              "scripts", "frontmatter.py")
+        r = subprocess.run(
+            [sys.executable, script, "schema", "epic-task",
+             "--workload", "no-such"],
+            capture_output=True, text=True,
+            cwd=os.path.join(os.path.dirname(__file__), ".."))
+        assert r.returncode == 1
+        assert "unknown workload" in r.stderr

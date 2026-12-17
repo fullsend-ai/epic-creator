@@ -37,7 +37,9 @@ CLOUD_ML_REGION=global
 GOOGLE_APPLICATION_CREDENTIALS=<absolute-path-to-gcp-json-key>
 
 # Required variables
-# `FULLSEND_TASK` accepts `/epic-decompose` with RHAISTRAT issue IDs or `--jql`.
+# `FULLSEND_TASK` accepts `/epic-decompose` with source issue IDs or `--jql`,
+# plus `--workload <id>` (ADR 0166) and `--reprocess` (skip-policy override).
+# The skill's --workload flag binds the workload into pipeline state.
 FULLSEND_TASK="/epic-decompose RHAISTRAT-1234"
 JIRA_SERVER=https://redhat.atlassian.net
 JIRA_USER="<email@example.com>"

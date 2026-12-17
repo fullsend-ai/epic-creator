@@ -305,9 +305,12 @@ def test_revise_agent_writes_summary_frontmatter_once_with_revised():
 def test_revise_agent_creates_new_epic_files_body_first():
     """pipeline_protocol Requirement 4 forbids hand-authored YAML frontmatter. Revisions
     that create epics must write a body-only file and set frontmatter only via
-    `frontmatter.py set`, and every epic-creating correction must point at that rule."""
-    prompt = REPO / "skills" / "epic-decompose" / "prompts" / "revise-agent.md"
-    text = prompt.read_text()
+    `frontmatter.py set`, and every epic-creating correction must point at that rule.
+    ADR 0166 moved the revise procedure into the workload policy, so the rule
+    lives in workloads/policies/rhai/v1/revise.md (same convention as
+    tests/test_prompt_rule_ranges.py)."""
+    policy = REPO / "workloads" / "policies" / "rhai" / "v1" / "revise.md"
+    text = policy.read_text()
     normalized = " ".join(text.split())
     assert "### Creating a new epic file" in text
     assert "Never write YAML frontmatter yourself" in normalized

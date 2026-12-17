@@ -21,6 +21,7 @@ Environment variables:
 """
 
 import argparse
+import json
 import glob
 import http.client
 import os
@@ -85,19 +86,38 @@ COMPONENTS_PATH = os.path.join(".context", "rhai-components.txt")
 
 
 def _load_valid_components():
-    """Load the canonical RHAI component list from disk.
+    """Load the canonical component list from disk.
 
     Returns a set of valid component names, or None if the file
     is missing (with a warning). The distinction matters: None means
     validation is unavailable (component passthrough), whereas an
     empty set would mean no valid components exist.
     """
-    if not os.path.exists(COMPONENTS_PATH):
-        print(f"  WARNING: {COMPONENTS_PATH} not found — "
+    # The descriptor-controlled path is read as the component allowlist:
+    # keep it repo-relative and traversal-free. The legacy constant is
+    # trusted (and test-patchable with absolute paths).
+    wl = _current_workload()
+    desc_path = (((wl or {}).get("planning") or {})
+                 .get("components") or {}).get("file")
+    if desc_path:
+        if os.path.isabs(desc_path) or ".." in desc_path.split(os.sep):
+            raise SystemExit(
+                f"workload components path {desc_path!r} must be relative")
+        path = desc_path
+    else:
+        path = COMPONENTS_PATH
+    if not os.path.exists(path):
+        if desc_path:
+            # Declared by the descriptor but absent: falling back to
+            # None would silently disable the allowlist under a bound
+            # workload (round-10 review). Fail the submit instead.
+            raise SystemExit(
+                f"workload components file {desc_path!r} does not exist")
+        print(f"  WARNING: {path} not found — "
               f"run scripts/fetch_components.py to populate",
               file=sys.stderr)
         return None
-    with open(COMPONENTS_PATH) as f:
+    with open(path) as f:
         return {line.strip() for line in f if line.strip()}
 
 
@@ -190,14 +210,28 @@ def _find_submittable_strats(artifacts_dir):
     - A decomposition summary file
     - A passing review
     - Epic artifact files
+
+    Discovery scope (qodo #6): the bound workload's id_pattern decides
+    whose decompositions even exist for --all; a legacy run keeps
+    main's RHAISTRAT-only discovery — widening it for descriptor runs
+    must not make legacy bulk submission sweep another project's
+    leftover files into Jira.
     """
+    workload = _current_workload()
+    if workload:
+        id_pattern = ((workload.get("source") or {})
+                      .get("id_pattern")
+                      or r"[A-Z][A-Z0-9]*-\d+")
+    else:
+        id_pattern = r"RHAISTRAT-\d+"
+    scope = re.compile(id_pattern)
     pattern = os.path.join(artifacts_dir, "epic-tasks",
                            "*-decomposition.md")
     strat_ids = []
     for path in sorted(glob.glob(pattern)):
         basename = os.path.basename(path)
-        match = re.match(r'^(RHAISTRAT-\d+)-decomposition\.md$', basename)
-        if match:
+        match = re.match(r'^(.+)-decomposition\.md$', basename)
+        if match and scope.fullmatch(match.group(1)):
             strat_ids.append(match.group(1))
     return strat_ids
 
@@ -208,6 +242,21 @@ def _build_plan(epics, valid_components):
     Returns list of plan entries with all fields needed for submission.
     """
     plan = []
+    # Submission label conventions resolve from the bound workload
+    # (ADR 0166); the literals are the legacy fallback.
+    label_created = _from_workload(("submission", "labels", "created"),
+                                   "epic-creator-auto-created")
+    label_investigation = _from_workload(
+        ("submission", "labels", "investigation"),
+        "epic-creator-investigation")
+    label_impl_prefix = _from_workload(
+        ("submission", "labels", "implementation_prefix"),
+        "epic-creator-impl-")
+    label_ai_prefix = _from_workload(("submission", "labels", "ai_prefix"),
+                                     "epic-creator-ai-impl-")
+    label_needs_component = _from_workload(
+        ("submission", "labels", "needs_component"),
+        "epic-creator-needs-component")
     for path, data, body in epics:
         epic_id = data["epic_id"]
         title = data["title"]
@@ -239,23 +288,23 @@ def _build_plan(epics, valid_components):
         jira_key = data.get("jira_key")
 
         # Labels — all prefixed with epic-creator- for namespace clarity
-        labels = ["epic-creator-auto-created"]
+        labels = [label_created]
         if epic_type == "Investigation":
-            labels.append("epic-creator-investigation")
+            labels.append(label_investigation)
         impl_type = data.get("implementation_type")
         if impl_type:
-            labels.append(f"epic-creator-impl-{impl_type}")
+            labels.append(f"{label_impl_prefix}{impl_type}")
         ai_impl = data.get("ai_implementability")
         if ai_impl:
             labels.append(
-                f"epic-creator-ai-impl-{ai_impl.lower()}")
+                f"{label_ai_prefix}{ai_impl.lower()}")
         if needs_component:
-            labels.append("epic-creator-needs-component")
+            labels.append(label_needs_component)
             print(f"  NOTE: {epic_id} flagged needs_component "
                   f"({raw_component!r}) — component left unset for "
                   f"human review", file=sys.stderr)
         elif valid_components is not None and not component:
-            labels.append("epic-creator-needs-component")
+            labels.append(label_needs_component)
             print(f"  WARNING: {epic_id} component "
                   f"{raw_component!r} not in RHAI component list",
                   file=sys.stderr)
@@ -321,7 +370,146 @@ def _get_strat_assignee(server, user, token, strat_id):
         return None
 
 
-def _create_epics(server, user, token, plan, strat_id, assignee_id=None):
+# ---------- Pipeline-local intent journal (ADR 0166, ADR 0165 shape) ----
+# "backed by an atomically persisted, locally locked intent journal —
+# the recovery-journal shape defined in ADR 0165, used pipeline-locally
+# rather than repo-owned". Contract kept: intent is saved BEFORE the
+# external create and confirmed by a receipt after verified acceptance;
+# an ambiguous outcome (crash between intent and receipt) is reconciled
+# before any retry, and an equally-empty search is not treated as proof
+# of failure — a found issue is adopted, a provably-obsent one is
+# superseded and the create proceeds with retry_ambiguous=False.
+
+
+def _journal_path(strat_id, artifacts_dir="artifacts"):
+    if not re.fullmatch(r"[A-Z][A-Z0-9]*-\d+", strat_id):
+        raise ValueError(f"journal: invalid strategy id {strat_id!r}")
+    return os.path.join(artifacts_dir, "submission-journal",
+                        f"{strat_id}.jsonl")
+
+
+def _journal_append(strat_id, record, artifacts_dir="artifacts"):
+    path = _journal_path(strat_id, artifacts_dir)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    line = json.dumps(record, sort_keys=True, default=str) + "\n"
+    # Locally locked + line-atomic: one fsync'd append under flock.
+    import fcntl
+    with open(path, "a", encoding="utf-8") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            f.write(line)
+            f.flush()
+            os.fsync(f.fileno())
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def _journal_read(strat_id, artifacts_dir="artifacts"):
+    path = _journal_path(strat_id, artifacts_dir)
+    records = []
+    if not os.path.exists(path):
+        return records
+    import fcntl
+    with open(path, "r", encoding="utf-8") as f:
+        fcntl.flock(f, fcntl.LOCK_SH)
+        try:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    records.append(json.loads(line))
+                except ValueError:
+                    # A torn tail line after a crash is skipped: the
+                    # ADR's fsync'd receipt is authoritative, a torn
+                    # line was never confirmed.
+                    continue
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+    return records
+
+
+def _reconcile_ambiguous_intent(server, user, token, strat_id, epic_id,
+                                intent, artifacts_dir="artifacts",
+                                project=None):
+    """ADR 0165: reconcile an ambiguous outcome BEFORE retrying.
+
+    Returns the adopted jira_key, or None when the search proves no
+    matching issue is visible (the intent is superseded and the caller
+    may create fresh — create_issue's retry_ambiguous=False keeps that
+    create non-blind)."""
+    import urllib.parse
+    from jira_utils import search_issues_page
+    # JQL text fields don't support '=' — search by parent/project (supported),
+    # then filter exact summary in Python. Escape project for JQL.
+    jql_project = intent["project"].replace("\\", "\\\\").replace('"', '\\"')
+    # Use the paginated helper: a single maxResults=20 page is not proof of absence
+    # for a batch of 25 with 19 Initiative epics. Paginate until isLast.
+    jql_raw = f'parent = {strat_id} AND project = {jql_project}'
+    try:
+        all_issues = []
+        next_token = None
+        while True:
+            page_issues, next_token = search_issues_page(
+                server, user, token, jql_raw,
+                fields="summary,parent,project", max_results=50,
+                next_page_token=next_token)
+            all_issues.extend(page_issues)
+            if next_token is None:
+                break
+    except Exception as e:
+        # The search itself failed: reconciling is impossible, do not
+        # create blind. Fail closed; the rerun reconciles again.
+        raise JiraReadError(
+            f"journal reconcile for {epic_id} could not search Jira: "
+            f"{safe_error_message(e)}") from None
+    # Filter in Python: exact summary + not the source strategy itself.
+    # Parent and project are scoped by the JQL itself; this filter adds
+    # only the exact-summary match (comment corrected, jctanner round-3).
+    expected_title = intent["title"]
+    issues = [i for i in all_issues
+              if i.get("key") != strat_id
+              and i.get("fields", {}).get("summary") == expected_title]
+    if issues:
+        # Prefer the one whose parent is the strategy; take first exact match.
+        adopted = issues[0]["key"]
+        _journal_append(strat_id, {"stage": "adopt", "epic_id": epic_id,
+                                   "jira_key": adopted,
+                                   "title": intent.get("title"),
+                                   "ts": _now_iso()}, artifacts_dir)
+        return adopted
+    # Deviation recorded (jctanner round-3): an exhausted paginated
+    # search is treated as proof of absence. Jira's search index can
+    # lag a create by seconds, so a just-created issue may be briefly
+    # invisible here and the intent is superseded — the fresh create
+    # then risks a duplicate the rerun's reconcile will adopt. Accepted
+    # trade-off: superseding keeps the strategy moving; never
+    # superseding would stall it forever on an unconfirmable search.
+    _journal_append(strat_id, {"stage": "supersede", "epic_id": epic_id,
+                               "ts": _now_iso()}, artifacts_dir)
+    return None
+
+
+def _unconfirmed_intent(strat_id, epic_id, artifacts_dir="artifacts"):
+    """The last intent record for an epic with no receipt/adopt after it."""
+    last_intent = None
+    for rec in _journal_read(strat_id, artifacts_dir):
+        if rec.get("epic_id") != epic_id:
+            continue
+        stage = rec.get("stage")
+        if stage == "intent":
+            last_intent = rec
+        elif stage in ("receipt", "adopt", "supersede"):
+            last_intent = None
+    return last_intent
+
+
+def _now_iso():
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _create_epics(server, user, token, plan, strat_id, assignee_id=None, artifacts_dir="artifacts"):
     """Create epic issues in Jira. Writes jira_key to frontmatter on success.
 
     Stops on first failure — already-created epics (jira_key in frontmatter)
@@ -329,6 +517,11 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None):
     """
     id_to_jira_key = {}
     errors = 0
+    # Submission destination resolves from the bound workload (ADR 0166);
+    # the constants are the legacy fallback.
+    project = _from_workload(("submission", "project"), TARGET_PROJECT)
+    issue_type = _from_workload(("submission", "issue_type"),
+                                TARGET_ISSUE_TYPE)
 
     # Seed with already-created epics from prior runs
     for entry in plan:
@@ -343,6 +536,85 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None):
             print(f"  SKIP {entry['jira_key']} <- {epic_id} "
                   f"(already created)")
             continue
+
+        # Recover from a confirmed receipt/adopt that never made it to
+        # frontmatter (crash between receipt and frontmatter update).
+        # The journal is authoritative; restore the key before deciding
+        # to create. Plan identity (E2): the NEWEST receipt/adopt for
+        # this epic must carry this plan's title, and a later
+        # unconfirmed intent defers to the reconcile step below — an old
+        # plan's receipt (regenerated E00N ids after a re-decomposition)
+        # is never adopted onto a new plan. Records without a title
+        # (journals predating E2) keep the unconditional recovery.
+        # (finding f_0a2ccbfd07ce51bf)
+        if not entry["jira_key"]:
+            for rec in reversed(_journal_read(strat_id, artifacts_dir)):
+                if rec.get("epic_id") != epic_id:
+                    continue
+                stage = rec.get("stage")
+                if stage == "intent":
+                    # A later unconfirmed intent exists: recovery must
+                    # not adopt an older receipt — reconcile decides.
+                    break
+                if stage in ("receipt", "adopt"):
+                    if rec.get("title") and rec.get("title") != entry["title"]:
+                        # Another plan's confirmed create: not ours.
+                        break
+                    last_key = rec.get("jira_key")
+                    if last_key:
+                        print(f"  Recovered {last_key} <- {epic_id} "
+                              f"(from journal receipt, before frontmatter)")
+                        try:
+                            update_frontmatter(entry["path"],
+                                               {"jira_key": last_key}, "epic-task")
+                        except Exception as e:
+                            print(f"  ERROR persisting recovered key {last_key} "
+                                  f"for {epic_id}: {e}", file=sys.stderr)
+                        entry["jira_key"] = last_key
+                        id_to_jira_key[epic_id] = last_key
+                    break
+            if entry["jira_key"]:
+                print(f"  SKIP {entry['jira_key']} <- {epic_id} "
+                      f"(recovered from journal)")
+                continue
+
+        # Reconcile any ambiguous PRIOR outcome (ADR 0165) before
+        # the create — checked before this iteration's own intent is
+        # written, or it would detect itself:
+        # a prior intent without a receipt means the run died between
+        # "decided to create" and "confirmed created". Search; adopt a
+        # found issue, supersede a provably-absent one.
+        prior = _unconfirmed_intent(strat_id, epic_id, artifacts_dir)
+        if prior is not None:
+            try:
+                adopted = _reconcile_ambiguous_intent(
+                    server, user, token, strat_id, epic_id, prior,
+                    project=project, artifacts_dir=artifacts_dir)
+            except JiraReadError as e:
+                print(f"  ERROR reconciling {epic_id}: {e}", file=sys.stderr)
+                errors += 1
+                break
+            if adopted:
+                print(f"  Adopted {adopted} <- {epic_id} "
+                      f"(recovered from the intent journal)")
+                try:
+                    update_frontmatter(entry["path"],
+                                       {"jira_key": adopted}, "epic-task")
+                except Exception as e:
+                    print(f"  ERROR persisting adopted key {adopted} "
+                          f"for {epic_id}: {e}", file=sys.stderr)
+                    print("  Re-run reconciles it from the journal.",
+                          file=sys.stderr)
+                id_to_jira_key[epic_id] = adopted
+                continue
+        # Then this create's intent (ADR 0166/0165): the journal entry
+        # is fsync'd before the external create; a crash here is
+        # recoverable instead of duplicate-prone.
+        _journal_append(strat_id, {
+            "stage": "intent", "strat_id": strat_id, "epic_id": epic_id,
+            "title": entry["title"], "project": project,
+            "issue_type": issue_type, "parent": strat_id,
+            "ts": _now_iso()}, artifacts_dir)
 
         try:
             # Build description ADF
@@ -362,8 +634,8 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None):
 
             jira_key = create_issue(
                 server, user, token,
-                project=TARGET_PROJECT,
-                issue_type=TARGET_ISSUE_TYPE,
+                project=project,
+                issue_type=issue_type,
                 summary=entry["title"],
                 description_adf=desc_adf,
                 priority=entry["priority"],
@@ -380,6 +652,16 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None):
                   f"Re-run to resume.", file=sys.stderr)
             errors += 1
             break  # Stop on first failure — don't create orphans
+
+        # Receipt (ADR 0165): confirmed acceptance of the create. The
+        # title records which plan's create was confirmed (E2): after a
+        # re-decomposition regenerates the same E00N ids, an old plan's
+        # receipt must not be recovered onto the new plan.
+        _journal_append(strat_id, {"stage": "receipt",
+                                   "epic_id": epic_id,
+                                   "jira_key": jira_key,
+                                   "title": entry["title"],
+                                   "ts": _now_iso()}, artifacts_dir)
 
         # Persist jira_key to frontmatter immediately — this is the
         # durable marker that makes re-runs safe.  Separated from the
@@ -433,7 +715,9 @@ def _create_dependency_links(server, user, token, plan, id_to_jira_key):
                 # outward = blocked (shows "is blocked by X")
                 create_issue_link(
                     server, user, token,
-                    type_name=DEPENDENCY_LINK_TYPE,
+                    type_name=_from_workload(
+                        ("submission", "dependency_link_type"),
+                        DEPENDENCY_LINK_TYPE),
                     inward_key=blocker_key,
                     outward_key=blocked_key,
                 )
@@ -446,14 +730,21 @@ def _create_dependency_links(server, user, token, plan, id_to_jira_key):
 
 
 
-def _label_strategy(server, user, token, strat_id):
-    """Apply the auto-decomposed label to the source strategy.
+def _label_strategy(server, user, token, strat_id, artifacts_dir="artifacts"):
+    """Apply the processed label to the source strategy.
 
-    Returns True on success, False on failure.
+    The label is the bound workload's processed_label (ADR 0166); the
+    constant is the legacy fallback. Returns True on success, False on
+    failure.
     """
+    label = _from_workload(("source", "processed_label"), STRAT_LABEL)
     try:
-        add_labels(server, user, token, strat_id, [STRAT_LABEL])
-        print(f"  Labeled {strat_id} with {STRAT_LABEL}")
+        add_labels(server, user, token, strat_id, [label])
+        print(f"  Labeled {strat_id} with {label}")
+        # No post-label bookkeeping: freshness is a CONTENT fingerprint
+        # that excludes this station's own labels (strat-creator S1
+        # pattern), so our label write cannot trip it and nothing needs
+        # re-anchoring.
         return True
     except Exception as e:
         print(f"  ERROR labeling {strat_id}: {e}", file=sys.stderr)
@@ -634,16 +925,19 @@ def _check_repository_field(server, user, token, field_id):
                     f"after {pages} pages.")
 
     epic = None
+    project = _from_workload(("submission", "project"), TARGET_PROJECT)
+    issue_type = _from_workload(("submission", "issue_type"),
+                                TARGET_ISSUE_TYPE)
     for entry in _createmeta_entries(
-            f"/issue/createmeta/{TARGET_PROJECT}/issuetypes"):
-        if entry.get("name") == TARGET_ISSUE_TYPE:
+            f"/issue/createmeta/{project}/issuetypes"):
+        if entry.get("name") == issue_type:
             epic = entry
             break
     if not epic:
-        raise JiraReadError(f"{TARGET_ISSUE_TYPE} is not creatable in "
-                            f"{TARGET_PROJECT}.")
+        raise JiraReadError(f"{issue_type} is not creatable in "
+                            f"{project}.")
     for field in _createmeta_entries(
-            f"/issue/createmeta/{TARGET_PROJECT}/issuetypes/{epic['id']}"):
+            f"/issue/createmeta/{project}/issuetypes/{epic['id']}"):
         if field.get("fieldId") == field_id:
             custom = (field.get("schema") or {}).get("custom", "")
             if not custom.endswith(":url"):
@@ -651,7 +945,7 @@ def _check_repository_field(server, user, token, field_id):
                     f"Repository field {field_id} is not a URL field.")
             return
     raise JiraReadError(f"Repository field {field_id} is not on the "
-                        f"{TARGET_PROJECT} {TARGET_ISSUE_TYPE} create screen.")
+                        f"{project} {issue_type} create screen.")
 
 
 def _attach_repositories(strat_id, epics, plan, artifacts_dir="artifacts"):
@@ -776,6 +1070,164 @@ def _publish_repository_info(server, user, token, plan, id_to_jira_key):
     return errors
 
 
+def _current_workload():
+    """The run's selected workload descriptor, or None (legacy flow).
+
+    Fail-closed (ADR 0166): a workload that is requested but cannot be
+    resolved stops the run — delegates to workload.current_workload.
+    Kept as a seam so tests can patch workload resolution at the call
+    site; current_workload is imported at call time for the same
+    reason artifact loading defers its import in fetch_strategy.
+    """
+    from workload import current_workload
+    return current_workload()
+
+
+def _recheck_live_source(server, user, token, strat_id, workload,
+                         artifacts_dir="artifacts"):
+    """Recheck live source approval and content freshness (ADR 0166).
+
+    Returns None when the source is still approved and unchanged since
+    fetch, or a string describing the problem.
+    """
+    # Fields the fetch read, plus components when repository mode may
+    # have recorded them: the fingerprint digests exactly these.
+    from fetch_strategy import (_jira_fields, content_fingerprint,
+                                 resolve_source_body)
+    from repository_resolution import repository_mode
+    try:
+        live = get_issue(server, user, token, strat_id,
+                         fields=_jira_fields())
+    except Exception as e:
+        # Transport/credential failures are ERRORS, not skips (qodo
+        # #12): a batch that submitted nothing must exit nonzero when
+        # the reason is that Jira could not be read, so callers know to
+        # retry instead of reading "0 submitted, 0 errors" as success.
+        raise JiraReadError(
+            f"cannot read {strat_id}: {safe_error_message(e)}")
+    live_labels = set((live.get("fields") or {}).get("labels") or [])
+    missing = [label for label in
+               (workload.get("source") or {}).get("ready_labels") or []
+               if label not in live_labels]
+    if missing:
+        return (f"{strat_id} no longer carries approval labels: "
+                f"{', '.join(missing)}")
+    # Content freshness (ADR 0166, strat-creator S1 pattern): recompute
+    # the fingerprint from the live issue with the same body resolver
+    # fetch used and compare with the recorded one. Our own label is
+    # excluded from the digest, so the label this run is about to add
+    # cannot mask a human edit — qodo #13's window does not exist here.
+    strat_path = os.path.join(artifacts_dir, "strat-tasks",
+                              f"{strat_id}.md")
+    try:
+        source_fm, _ = read_frontmatter(strat_path)
+    except Exception:
+        source_fm = None
+    recorded = (source_fm or {}).get("source_fingerprint") or ""
+    if not recorded:
+        return (f"{strat_id}: no source_fingerprint under a bound "
+                f"workload ({workload.get('id')}); re-fetch and re-plan")
+    # The fingerprint's components payload exists only in repository
+    # mode, so a fetch/submit flag mismatch would read as a content
+    # change. Say what actually happened (jctanner E8) — the artifacts
+    # record the flag the fetch ran with.
+    recorded_repo_mode = (source_fm or {}).get("source_repository_mode")
+    if recorded_repo_mode is not None and \
+            bool(recorded_repo_mode) != repository_mode():
+        return (f"{strat_id}: repository mode differs between fetch "
+                f"({bool(recorded_repo_mode)}) and submit "
+                f"({repository_mode()}) — the components payload is "
+                f"part of the fingerprint; re-run submit with "
+                f"EPIC_CREATOR_REPOSITORY_MODE matching fetch")
+    body, _ = resolve_source_body(live, workload,
+                                  server=server, user=user, token=token)
+    components = None
+    if repository_mode():
+        # Same derivation and order as _write_strategy, or the digests
+        # would differ on identical content.
+        components = [c.get("name") for c in
+                      (live.get("fields") or {}).get("components") or []
+                      if isinstance(c, dict)]
+    if content_fingerprint(live.get("fields") or {}, body, components,
+                           workload) != recorded:
+        return (f"{strat_id}: content changed since fetch "
+                f"(fingerprint mismatch); re-fetch and re-plan")
+    return None
+
+
+def _verify_binding(artifacts_dir="artifacts"):
+    """A bound run submits under the rules it was planned with (ADR 0166):
+    re-check the state's binding digests before any Jira write. An
+    existing but unreadable state file fails closed — including for a
+    legacy (no-workload) invocation sharing the workspace: a corrupt
+    state may be a bound run in trouble, and submitting past it blind
+    is worse than stopping to look."""
+    state_file = "tmp/pipeline-state.yaml"
+    if not os.path.exists(state_file):
+        return
+    try:
+        with open(state_file) as f:
+            state = yaml.safe_load(f) or {}
+    except Exception as e:
+        raise SystemExit(
+            f"submit: cannot read pipeline state {state_file}: {e}")
+    if not isinstance(state, dict):
+        raise SystemExit(
+            f"submit: pipeline state {state_file} is not a mapping — "
+            f"refusing to submit without verifying the workload binding")
+    if not state.get("workload_id"):
+        return
+    from pipeline_state import check_binding
+    if not check_binding(
+            state, artifacts_dir=artifacts_dir):
+        raise SystemExit(
+            "binding changed — submission refused; re-fetch and re-plan")
+
+
+def _from_workload(path, legacy):
+    """Resolve a value from the bound workload descriptor (ADR 0166).
+
+    path is a tuple of nested keys into the descriptor; the legacy
+    constant is the fallback, so a run without a bound workload keeps
+    today's exact behavior (flow guarantee).
+    """
+    node = _current_workload() or {}
+    for key in path:
+        if not isinstance(node, dict):
+            node = None
+            break
+        node = node.get(key)
+    return node if node is not None else legacy
+
+
+def _enforce_review_gate(review_data, workload):
+    """ADR 0166 review gate: only plans that clear the workload's
+    configured thresholds reach Jira; a failing review routes to revise.
+
+    Returns None when the plan may be submitted, or a string describing
+    the failed check. Enforced from the artifact: the aggregate score
+    against the descriptor's pass_score, the recommendation, and a
+    consistent pass flag (the reviewer's zero_fails ruling is folded
+    into that flag by the review policy). A run without a bound
+    workload keeps today's behavior — the review's own pass boolean
+    decides.
+    """
+    if not workload:
+        return None
+    gate = workload.get("_scoring") or {}
+    # Default 10, matching review routing: a missing or misspelled
+    # pass_score must not loosen the gate.
+    pass_score = gate.get("pass_score", 10)
+    score = review_data.get("score")
+    if not isinstance(score, int) or score < pass_score:
+        return f"score {score!r} is below the workload's pass_score {pass_score}"
+    if review_data.get("recommendation") != "accept":
+        return (f"recommendation {review_data.get('recommendation')!r} "
+                f"is not accept")
+    if review_data.get("pass") is not True:
+        return "review is not marked pass"
+    return None
+
 def _submit_strategy(server, user, token, strat_id, plan, dry_run,
                      artifacts_dir="artifacts", repo_mode=False,
                      checked_fields=None):
@@ -808,7 +1260,8 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
                     "unresolved (empty field + warning comment)"
                 print(f"        repository: {target}")
         print("  [DRY RUN] Would attach frontmatter to each epic")
-        print(f"  [DRY RUN] Would label {strat_id} with {STRAT_LABEL}")
+        print(f"  [DRY RUN] Would label {strat_id} with "
+              f"{_from_workload(('source', 'processed_label'), STRAT_LABEL)}")
         return len(pending), 0
 
     failure = None
@@ -854,7 +1307,8 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
     # Phase 1: Create epic issues as children of strategy (idempotent)
     print("  Phase 1: Creating epics...")
     id_to_jira_key, errors = _create_epics(server, user, token, plan,
-                                           strat_id, assignee_id)
+                                           strat_id, assignee_id,
+                                           artifacts_dir=artifacts_dir)
     created = len(id_to_jira_key) - sum(
         1 for e in plan if e["jira_key"])
 
@@ -884,15 +1338,20 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
     errors += _attach_branch_plans(
         server, user, token, artifacts_dir, strat_id, id_to_jira_key)
 
-    # Phase 5: Label source strategy (only when ALL epics are created)
-    all_created = len(id_to_jira_key) == len(plan)
+    # Phase 5: Label source strategy (only when ALL epics are created AND no link/attachment failures)
+    # E3: processed label must count link and attachment failures (not just keys)
+    all_created = len(id_to_jira_key) == len(plan) and errors == 0
     if all_created:
         print("  Phase 5: Labeling source strategy...")
-        if not _label_strategy(server, user, token, strat_id):
+        if not _label_strategy(server, user, token, strat_id,
+                               artifacts_dir):
             errors += 1
     else:
-        print(f"  Phase 5: SKIP labeling — "
-              f"{len(plan) - len(id_to_jira_key)} epics not yet created")
+        if len(id_to_jira_key) != len(plan):
+            print(f"  Phase 5: SKIP labeling — "
+                  f"{len(plan) - len(id_to_jira_key)} epics not yet created")
+        else:
+            print(f"  Phase 5: SKIP labeling — {errors} link/attachment failures")
 
     return created, errors
 
@@ -914,6 +1373,12 @@ def main():
 
     if not args.strat_ids and not args.all:
         parser.error("Provide RHAISTRAT IDs or use --all")
+
+    # Before any Jira write: a bound run must still be bound to the
+    # same workload, policies, and sources it was planned with (ADR 0166).
+    _verify_binding(args.artifacts_dir)
+    # And its workload must resolve — fail closed, not legacy fallback.
+    _current_workload()
 
     server, user, token = require_env()
     if not args.dry_run and not all([server, user, token]):
@@ -952,6 +1417,9 @@ def main():
     else:
         strat_ids = args.strat_ids
 
+    # Per-ticket content failures (jctanner round-3 F2) skip one strategy.
+    from fetch_strategy import SourceContentError
+
     total_created = 0
     total_skipped = 0
     total_errors = 0
@@ -969,6 +1437,100 @@ def main():
                                                    strat_id)
         if not passed:
             print(f"  SKIP: Review did not pass (or not found)")
+            total_skipped += 1
+            continue
+        # Workload identity (ADR 0166): under a bound workload, only
+        # strategies fetched under that workload may be submitted — a
+        # decomposition from a legacy run or another workload is not
+        # ours to publish. E4: refuse stateless submission of workload-tagged
+        # plans when state file is missing (legacy fallback would bypass all gates).
+        workload = _current_workload()
+        # strat_id reaches a JQL clause on the reconcile path; validate
+        # it against the bound workload's id_pattern (jctanner E8). A
+        # legacy run keeps main's RHAISTRAT-only scope, mirroring
+        # _find_submittable_strats.
+        id_pattern = (((workload or {}).get("source") or {})
+                      .get("id_pattern") or r"RHAISTRAT-\d+")
+        if not re.fullmatch(id_pattern, strat_id):
+            print(f"  ERROR: {strat_id!r} does not match the "
+                  f"id_pattern {id_pattern}; refusing to submit",
+                  file=sys.stderr)
+            total_errors += 1
+            continue
+        # Check stateless workload-tagged plan before workload branch
+        strat_path = os.path.join(args.artifacts_dir, "strat-tasks",
+                                  f"{strat_id}.md")
+        try:
+            source_fm, _ = read_frontmatter(strat_path)
+        except Exception:
+            source_fm = None
+        fetched_under = (source_fm or {}).get("workload_id")
+        if fetched_under and not workload:
+            print(f"  ERROR: {strat_id} is workload-tagged ({fetched_under}) "
+                  f"but no workload is bound (missing tmp/pipeline-state.yaml) — refusing",
+                  file=sys.stderr)
+            total_errors += 1
+            continue
+        if workload:
+            if fetched_under != workload["id"]:
+                print(f"  SKIP: {strat_id} was fetched under "
+                      f"{fetched_under or 'no bound workload'}, not "
+                      f"{workload['id']}")
+                total_skipped += 1
+                continue
+            # Run membership (qodo #2): same-workload is not enough —
+            # a leftover decomposition from an EARLIER run of this
+            # workload was never bound by this run's FETCH, so its
+            # source was never verified against this run. Only what
+            # the run actually fetched may be published. Stateless
+            # A stateless submission (no pipeline state) has no run
+            # to be a member of: identity and freshness checks still
+            # gate it, membership cannot.
+            try:
+                with open("tmp/pipeline-state.yaml") as f:
+                    run_state = yaml.safe_load(f) or {}
+            except Exception:
+                run_state = {}
+            in_bound_run = (isinstance(run_state, dict)
+                            and run_state.get("workload_id")
+                            == workload["id"])
+            if in_bound_run and strat_id not in (
+                    run_state.get("source_digests") or {}):
+                print(f"  SKIP: {strat_id} is not part of this bound "
+                      "run (not in its fetched sources); re-fetch it "
+                      "into a run to submit it")
+                total_skipped += 1
+                continue
+        # Live source recheck (ADR 0166): before any Jira write, the
+        # source must still carry its approval labels and must not have
+        # changed since fetch. Dry runs are credential-free by design.
+        if workload and not args.dry_run:
+            try:
+                problem = _recheck_live_source(server, user, token,
+                                               strat_id, workload,
+                                               args.artifacts_dir)
+            except JiraReadError as e:
+                print(f"  ERROR: Live source recheck: {e}",
+                      file=sys.stderr)
+                total_errors += 1
+                continue
+            except SourceContentError as e:
+                # Per-ticket content failure (jctanner round-3 F2): one
+                # unhealthy source skips this ONE strategy — the batch
+                # continues, the error is counted, the operator re-runs.
+                print(f"  ERROR: Live source recheck: {e}",
+                      file=sys.stderr)
+                total_errors += 1
+                continue
+            if problem:
+                print(f"  SKIP: Live source recheck: {problem}")
+                total_skipped += 1
+                continue
+        # Workload review gate (ADR 0166): configured thresholds decide
+        # admission to submission; a failing gate routes to revise.
+        gate_problem = _enforce_review_gate(review_data, workload)
+        if gate_problem:
+            print(f"  SKIP: Review gate: {gate_problem}")
             total_skipped += 1
             continue
 

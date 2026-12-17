@@ -32,7 +32,9 @@ from datetime import datetime, timezone
 
 import yaml
 
-STRAT_ID_RE = re.compile(r"^RHAISTRAT-\d+$")
+STRAT_ID_RE = re.compile(r"^[A-Z][A-Z0-9]*-\d+$")
+# Widened with ADR 0166 (qodo #4): aligned with the report generator —
+# workloads choose the project, the publisher accepts the pipeline's keys.
 START_FMT = "%Y-%m-%dT%H:%M:%SZ"
 # Delimiter whitespace is horizontal only: `\s*` also matches newlines, which
 # lets a long blank-line run backtrack quadratically when no closing

@@ -112,8 +112,11 @@ review. For a strategy whose review passed, it:
   attached as a plan to its gating Investigation epic
 - Adds `Blocks` links for the DAG's dependencies
 - Labels the source RHAISTRAT `epic-creator-auto-decomposed`, only when all
-  of its epics that passed `epic-task` validation were created; a file that
-  fails validation is skipped with a warning and does not block the label
+  of its epics that passed `epic-task` validation were created AND no
+  dependency-link or attachment phase failed (E3: a premature label is a
+  permanent silent skip of a partial publish under processed-label skip
+  policy); a file that fails validation is skipped with a warning and does
+  not block the label
 
 `scripts/cleanup_epics.py` undoes a submission so the strategy can be
 decomposed again: it closes the auto-created epics as Obsolete, unlinks them
@@ -144,11 +147,47 @@ JIRA_TOKEN=your-api-token
 
 ## Jira Field Mappings
 
-### RHAISTRAT Project
-- **Project**: `RHAISTRAT`
-- **Issue Type**: `Feature`
-- **Labels applied by this pipeline**: `epic-creator-auto-decomposed` (the
-  labels set on the created epics are listed in `docs/human-review-guide.md`)
+Accepted source issue types are per workload (ADR 0166): see the
+descriptors in `workloads/` — today `rhaistrat-strategy` (RHAISTRAT
+`Feature`) and `rhai-initiative` (RHAISTRAT `Initiative`).
+
+- **Projects read**: `RHAISTRAT` (per workload `source.project`)
+- **Project written**: `RHAI` Epics (per workload `submission.*`)
+- **Labels applied by this pipeline**: the workload's
+  `source.processed_label` (`epic-creator-auto-decomposed` by default)
+  on processed strategies, and `submission.labels.*`
+  (`epic-creator-*`) on generated epics
+
+## Workload Descriptors (ADR 0166)
+
+The pipeline's workload rules are data, not code. A run selects one
+workload at entry, one of two ways (ADR 0166): explicitly —
+`python3 scripts/pipeline_state.py init --workload <ID>`; from the
+ticket — with no flag, the first fetched issue's `(project, issue_type)`
+selects the descriptor that declares that pair (a Feature selects
+`rhaistrat-strategy`, today's flow now through its descriptor; an
+unclaimed pair refuses loudly. Every stage resolves from the
+selection: intake door checks (`id_pattern`, project,
+issue type, approval labels, `source.content` — the content mode:
+combined / description / attachment / attachment-else-description), planning
+policies (`POLICY_FILE` bound from `planning.<stage>` into the agent
+vars), the review gate (the scoring policy's `pass_score`), and submission
+(destination, labels, link type, processed label).
+
+The registry is the `workloads/` folder, loaded whole and validated
+against `workloads/_schema/workload.schema.json` (duplicate IDs and
+duplicate `(project, issue_type)` bindings are rejected). Station
+conventions — the `Epic` issue type, `Blocks` links, the
+`epic-creator-*` label vocabulary, the processed marker, and the
+upstream approval labels — default from `workloads/_defaults.yaml`
+(template values; `{name}` refers to the descriptor's own field, so
+`id_pattern` derives from `project`). What a workload genuinely
+chooses stays explicit in its descriptor. The workload version,
+descriptor digest, every policy digest, and the fetched sources are
+bound into pipeline state and re-checked at each stage boundary: a
+changed input refuses resume and submission (re-fetch and re-plan).
+Resolution is fail-closed — a workload that is requested but cannot
+be loaded stops the run rather than silently running unchecked.
 
 ## Pipeline Execution Constraint
 
