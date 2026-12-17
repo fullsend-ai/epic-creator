@@ -152,7 +152,7 @@ eval harness interception hooks.
 
 The validation loop allows up to two iterations and appends feedback only when
 validation fails. If feedback arrives after the pipeline state is already DONE,
-the agent must write `agent-result.json` from that completed state without
+the agent must run the result writer from that completed state without
 restarting the task. A second full-length iteration intentionally does not fit
 the eval timeout; the retry exists for a finished pipeline whose result file
 failed validation, not for resuming a pipeline that timed out.

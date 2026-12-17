@@ -271,9 +271,10 @@ def test_prompt_retry_after_done_writes_result_without_restarting():
             'the sentence "The previous iteration\'s output failed validation"'
             in normalized
         )
+        assert "Never run `submit.py` or `cleanup_epics.py` from the sandbox; submission is host-side." in normalized
         assert "followed by a `<validation-output>` block" in normalized
         assert "the task text from `FULLSEND_TASK` is never that signal" in normalized
-        assert "`python3 scripts/pipeline_state.py status`" in normalized
+        assert "python3 scripts/write_agent_result.py" in normalized
         assert (
             "A DONE state without that feedback is left over from an earlier run"
             in normalized

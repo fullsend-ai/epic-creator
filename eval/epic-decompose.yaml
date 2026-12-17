@@ -2005,11 +2005,11 @@ judges:
       pipeline. Detection parses the RAW stdout stream (outputs["stdout"],
       requires traces.stdout: true): session segments are system/init events,
       and a violation is any post-first-init segment that performs tool work
-      outside the output-only recovery allowed after DONE. Only writing or
-      editing agent-result.json, checking that file with fullsend-check-output,
-      and reading pipeline status are benign; any other tool call — including
-      pipeline_state.py next-action, wait-for-wave or run-phase, or an Agent
-      launch — resumes pipeline work and fails. NOT
+      outside the output-only recovery allowed after DONE. Only running the
+      result writer (`scripts/write_agent_result.py`) and checking the output
+      file with fullsend-check-output are benign; any other tool call —
+      including pipeline_state.py next-action, status, wait-for-wave or
+      run-phase, or an Agent launch — resumes pipeline work and fails. NOT
       events.json: that transform batches all result events at the tail, which
       destroys segment ordering. Calibrated on run 2026-08-19-claude-opus-4-6:
       flags exactly the 8 audited violators (005, 009, 010, 018, 019, 020, 025,
@@ -2017,6 +2017,7 @@ judges:
       segment made no tool calls) and all 21 single-segment cases.
     check: |
       import json
+      import re
       import shlex
       stdout_text = outputs.get("stdout") or ""
       if not stdout_text.strip():
@@ -2046,33 +2047,25 @@ judges:
                       seq.append("pipeline_work")
                       continue
                   if tool_name in ("Write", "Edit"):
-                      output_path = tool_input.get("file_path") or tool_input.get("path") or ""
-                      output_only = output_path.endswith("agent-result.json")
+                      output_only = False
                   elif tool_name == "Bash":
                       command = tool_input.get("command", "")
                       try:
                           words = shlex.split(command)
                       except ValueError:
                           words = []
+
+                      # Recovery is one fixed shape: the dispatcher runs one
+                      # script that derives and writes the result file from
+                      # pipeline state. Nothing else is output-only.
+                      _result_file = r"(\$FULLSEND_OUTPUT_DIR/|[A-Za-z0-9_./-]*)agent-result\.json"
                       output_only = (
-                          (
+                          words == ["python3", "scripts/write_agent_result.py"]
+                          or (
                               len(words) == 2
                               and words[0] == "fullsend-check-output"
-                              and words[1].endswith("agent-result.json")
+                              and re.fullmatch(_result_file, words[1]) is not None
                           )
-                          # Narrow write: the recovery shape prompt-eval.md
-                          # teaches — `cat > <path-ending-agent-result.json>
-                          # << 'EOF'`. The judge previously knew only
-                          # fullsend-check-output and pipeline_state status,
-                          # so a compliant retry scored as pipeline work.
-                          or (
-                              len(words) >= 4
-                              and words[0] == "cat"
-                              and words[1] == ">"
-                              and words[2].endswith("agent-result.json")
-                              and words[3] == "<<"
-                          )
-                          or words == ["python3", "scripts/pipeline_state.py", "status"]
                       )
                   else:
                       output_only = False

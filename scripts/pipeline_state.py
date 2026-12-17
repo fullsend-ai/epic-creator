@@ -14,7 +14,6 @@ Usage:
     python3 scripts/pipeline_state.py set-wave <IDs>
     python3 scripts/pipeline_state.py set key=value ...
     python3 scripts/pipeline_state.py get <key>
-    python3 scripts/pipeline_state.py status
     python3 scripts/pipeline_state.py diagnose
 """
 
@@ -1487,12 +1486,6 @@ def cmd_get(args):
     print(val)
 
 
-def cmd_status(args):
-    state = _load_state()
-    print(yaml.dump(state, default_flow_style=False, sort_keys=False),
-          end="")
-
-
 def cmd_diagnose(args):
     state = _load_state()
     phase = state["phase"]
@@ -1598,7 +1591,6 @@ COMMANDS = {
     "advance": cmd_advance,
     "set": cmd_set,
     "get": cmd_get,
-    "status": cmd_status,
     "diagnose": cmd_diagnose,
     "dispatch-context": cmd_dispatch_context,
     "post-compact-hook": cmd_post_compact_hook,
