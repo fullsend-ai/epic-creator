@@ -23,6 +23,15 @@ Epic files: artifacts/epic-tasks/{ID}-E*.md
 
 If the review passed all criteria with no issues to fix, skip to Step 4.
 
+### Creating a new epic file
+
+Every correction below that adds, splits out, or re-splits an epic creates a new `artifacts/epic-tasks/{ID}-ENNN.md` file. Never write YAML frontmatter yourself, on a new or an existing file, not even a placeholder: no `---` block in a heredoc, `python3 -c`, or file-write tool. Create each new epic file in two steps, the same as decompose-agent.md Step 8b:
+
+1. Write the body only — Title, Description, Scope, Acceptance Criteria, HLR Traceability — with no `---` delimiters and no `epic_id:`/`title:` keys at the top. Signal rationales go in the separate `{ID}-ENNN-ai-signals.md` file, as for existing epics.
+2. Set all frontmatter with `python3 scripts/frontmatter.py set` on that file (e.g. `python3 scripts/frontmatter.py set artifacts/epic-tasks/{ID}-E008.md epic_id="{ID}-E008" title="<epic title>" parent_strat="{ID}" component="<canonical name>" team="<owner team>" type=Implementation priority=P0 dependencies="..." ai_signals.<signal>=<value> ...`; an Investigation epic sets `type=Investigation` and `investigation_signals.<signal>=<value>` instead). Run `python3 scripts/frontmatter.py schema epic-task` for the full field list. The script adds the frontmatter and keeps the body you wrote.
+
+**Conditional branch epics keep their `-BRANCH-<letter>-` infix** — a correction creating a branch epic writes `{ID}-BRANCH-<letter>-ENNN.md`, never `{ID}-ENNN.md` — and additionally sets `branch=<letter>` and `gated_by={ID}-<gate-Investigation>` (which must also be in its `dependencies`) plus `gate_failure_impact` as described in the "Conditional decomposition (when applicable)" section of decompose-agent.md. The same body-first-then-`frontmatter.py set` flow applies; a branch epic written without those fields is silently dropped instead of being created as a branch. Never rename a branch file to the main-plan shape: `submit.py` treats non-branch files as standalone Jira issues.
+
 For each issue in the review's `issues` list, apply the appropriate correction:
 
 ### HLR Coverage issues
@@ -56,7 +65,7 @@ For each issue in the review's `issues` list, apply the appropriate correction:
 - **Vague/untestable AC**: Rewrite to be specific and measurable, derived from the strategy's acceptance criteria.
 
 ### Completeness issues
-- **Missing strategy scope**: Create new epic(s) to cover the gap. Follow the same frontmatter schema and body structure as existing epics. Assign new epic IDs continuing the sequence.
+- **Missing strategy scope**: Create new epic(s) to cover the gap, following **Creating a new epic file** above (body first, then `frontmatter.py set` with the same frontmatter schema as existing epics). Assign new epic IDs continuing the sequence.
 
 ### Repository issues (repository mode only)
 

@@ -300,3 +300,19 @@ def test_revise_agent_writes_summary_frontmatter_once_with_revised():
     assert len(commands) == 1, commands
     assert "revised=" in commands[0]
     assert "epic_count=" in commands[0] and "critical_path_length=" in commands[0]
+
+
+def test_revise_agent_creates_new_epic_files_body_first():
+    """pipeline_protocol Requirement 4 forbids hand-authored YAML frontmatter. Revisions
+    that create epics must write a body-only file and set frontmatter only via
+    `frontmatter.py set`, and every epic-creating correction must point at that rule."""
+    prompt = REPO / "skills" / "epic-decompose" / "prompts" / "revise-agent.md"
+    text = prompt.read_text()
+    normalized = " ".join(text.split())
+    assert "### Creating a new epic file" in text
+    assert "Never write YAML frontmatter yourself" in normalized
+    assert "with no `---` delimiters" in normalized
+    assert "`python3 scripts/frontmatter.py set` on that file" in normalized
+    assert "following **Creating a new epic file** above" in normalized
+    rule = text.index("### Creating a new epic file")
+    assert rule < text.index("### HLR Coverage issues")
