@@ -30,6 +30,8 @@ Every correction below that adds, splits out, or re-splits an epic creates a new
 1. Write the body only — Title, Description, Scope, Acceptance Criteria, HLR Traceability — with no `---` delimiters and no `epic_id:`/`title:` keys at the top. Signal rationales go in the separate `{ID}-ENNN-ai-signals.md` file, as for existing epics.
 2. Set all frontmatter with `python3 scripts/frontmatter.py set` on that file (e.g. `python3 scripts/frontmatter.py set artifacts/epic-tasks/{ID}-E008.md epic_id="{ID}-E008" title="<epic title>" parent_strat="{ID}" component="<canonical name>" team="<owner team>" type=Implementation priority=P0 dependencies="..." ai_signals.<signal>=<value> ...`; an Investigation epic sets `type=Investigation` and `investigation_signals.<signal>=<value>` instead). Run `python3 scripts/frontmatter.py schema epic-task` for the full field list. The script adds the frontmatter and keeps the body you wrote.
 
+**Conditional branch epics keep their `-BRANCH-<letter>-` infix** — a correction creating a branch epic writes `{ID}-BRANCH-<letter>-ENNN.md`, never `{ID}-ENNN.md` — and additionally sets `branch=<letter>` and `gated_by={ID}-<gate-Investigation>` (which must also be in its `dependencies`) plus `gate_failure_impact` as described in the "Conditional decomposition (when applicable)" section of decompose-agent.md. The same body-first-then-`frontmatter.py set` flow applies; a branch epic written without those fields is silently dropped instead of being created as a branch. Never rename a branch file to the main-plan shape: `submit.py` treats non-branch files as standalone Jira issues.
+
 For each issue in the review's `issues` list, apply the appropriate correction:
 
 ### HLR Coverage issues
