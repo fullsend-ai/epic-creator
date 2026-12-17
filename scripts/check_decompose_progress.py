@@ -28,13 +28,16 @@ PHASE_CHECKS = {
 
 
 def _decompose_complete(strat_id, data):
-    """Whether the decompose agent has finished writing for this strategy.
+    """Whether decompose has finished and passed the structural checks.
 
-    The agent sets ``decompose_complete`` as its final action (Step 8c), so
-    that field is authoritative.  When the field is absent (agent died or
-    older prompt), returns False — the pipeline's --max-wait timeout will
-    report the strategy as stuck rather than silently proceeding with
-    incomplete output.
+    On the normal path ``decompose_complete=true`` is written by
+    ``check_decomposition.py --set-complete``, the agent's final action
+    (Step 8c), and only after every structural check passes; the triage path
+    (Step 0) still sets it directly.  The field is therefore authoritative.
+    When it is absent or false (agent died, older prompt, or a decomposition
+    whose checks never pass), returns False: the strategy stays pending, and
+    the pipeline's --max-wait timeout reports it as stuck rather than
+    silently proceeding with incomplete or defective output.
     """
     return bool(data.get("decompose_complete"))
 
