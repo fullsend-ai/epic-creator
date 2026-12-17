@@ -9,7 +9,7 @@ Read the strategy file. Run these checks in order; first match terminates the fl
 
 If neither escape condition applies: produce a single epic file `artifacts/epic-tasks/{ID}-E001.md` (with full frontmatter and body per Step 8) and a decomposition summary. Then stop — no DAG, no multi-step decomposition. Do not proceed to Steps 1-8. In particular, Step 4's priority-split logic does not apply: a below-threshold strategy stays as one epic even if its HLRs span multiple priority levels.
 
-**Check 2 — Documentation only**: If all affected components have "No code changes" or "reference only": produce a single epic file with `implementation_type: docs-authoring`, content outline, and mandatory accuracy validation against architecture context. Write the decomposition summary. Then stop.
+**Check 2 — Documentation only**: If all affected components have "No code changes" or "reference only": produce a single epic file with `implementation_type: docs-authoring`, a content outline under its `## Scope` section, and mandatory accuracy validation against architecture context. Write the decomposition summary. Then stop.
 
 For either triage path, write the epic file per Step 8b, then set summary frontmatter and the completion sentinel:
 
@@ -275,6 +275,7 @@ For each epic, write in two steps:
    - **Scope** (specific changes in this epic)
    - **Acceptance Criteria** (derived from strategy)
    - **HLR Traceability** (which strategy HLRs this epic covers)
+   Every epic file — Implementation, Investigation, `docs-authoring` and branch epics alike — uses `## Description`, `## Scope`, `## Acceptance Criteria` and `## HLR Traceability` as headings with exactly these names. Do not rename or replace them: a `docs-authoring` epic's content outline goes under `## Scope` (e.g. as `### Content Outline`), and an Investigation's questions and deliverable go under `## Scope`.
    Signal rationales go in a separate file (see Step 6) — do not include them in the epic body.
 
    **No cross-references to sibling epics.** Do not reference other epics by draft ID (e.g., "E001", "E003") anywhere in the body — not in descriptions, scope, acceptance criteria, or HLR traceability. Draft IDs are internal to the decomposition and meaningless once epics are created in Jira. Dependency relationships are captured by frontmatter `dependencies` and Jira Blocks links. Each epic body must be self-contained: describe what it delivers and depends on in plain terms (e.g., "the OTEL env var injection capability" not "E003") without naming sibling epics.

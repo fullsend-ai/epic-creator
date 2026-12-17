@@ -93,7 +93,11 @@ def load_sources(config=None, out=None):
     out = out or SOURCES_DIR
     if os.path.exists(out):
         shutil.rmtree(out)
-    sources.load(config, out, repo_root=str(ROOT))
+    manifest = sources.load(config, out, repo_root=str(ROOT))
+    # The selected release and any load warnings (mapping keys dropped from
+    # Phase 1) go to the run log, so a run is attributable.
+    for line in sources.report_lines(manifest):
+        print(line, file=sys.stderr)
     return f"{out}/manifest.json"
 
 
@@ -129,9 +133,16 @@ def ensure_sources(config=None, out=None):
                     and manifest.get("config_digest") == digest
                     and _manifest_snapshots_present(manifest, root)
                     and _self_sources_are_current(manifest))
+                # Built inside the guard: a manifest whose release or
+                # warnings records are malformed is a cache miss too.
+                lines = sources.report_lines(manifest) if reusable else []
             except (KeyError, TypeError, AttributeError):
                 reusable = False
             if reusable:
+                # Same run-log lines as a fresh load: bootstrap reuses the
+                # host's snapshot, so this is where a run shows its release.
+                for line in lines:
+                    print(line, file=sys.stderr)
                 return manifest_path
     return load_sources(config, out)
 

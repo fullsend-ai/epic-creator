@@ -35,7 +35,7 @@ artifacts/
 ### Repository mode (ADR-0176)
 
 Off by default. `EPIC_CREATOR_REPOSITORY_MODE=true` enables it: `config/resolver.yaml`
-(declares the pinned architecture source and the component mapping in
+(declares the architecture source, its release selection, and the component mapping in
 `config/rhai/component-repositories.yaml`) is loaded once per run into
 `tmp/repo-resolution/sources/`, and the pipeline runs a `RESOLVE_REPOSITORIES` phase
 between FETCH and DECOMPOSE. Epic frontmatter gains `repository_key` and
@@ -271,7 +271,7 @@ strategies:
 
 ## Architecture Context
 
-The pipeline fetches architecture context from [opendatahub-io/architecture-context](https://github.com/opendatahub-io/architecture-context) into `.context/architecture-context/` at bootstrap. In repository mode, no second fetch happens: `.context/architecture-context` is a symlink to the resolver's already-loaded snapshot (`tmp/repo-resolution/sources/architecture`), so decomposition and resolution read the same commit. With the flag off, it clones the repo and auto-detects the newest `rhoai-*` folder — main's behavior. A component is "in the platform" if it has an architecture context file.
+The pipeline fetches architecture context from [opendatahub-io/architecture-context](https://github.com/opendatahub-io/architecture-context) into `.context/architecture-context/` at bootstrap. In repository mode, no second fetch happens: `.context/architecture-context` is a symlink to the resolver's already-loaded snapshot (`tmp/repo-resolution/sources/architecture`), so decomposition and resolution read the same commit. The loader selects the release at that commit (the newest `rhoai-X.Y` directory: versions compared numerically, a bare `rhoai-X.Y` above its own `-ea.N` siblings, suffix numbers compared numerically), unless `config/resolver.yaml` pins `release.version`; the manifest records `release.selected` and `selected_by`, the load prints them, a selected release without `component-map.json` fails the load, and mapping keys missing from its component map are reported at load and dropped from Phase 1 hints. With the flag off, it clones the repo and auto-detects the newest `rhoai-*` folder — main's behavior. A component is "in the platform" if it has an architecture context file.
 
 Architecture context is used during decomposition to:
 - Validate component existence and dependencies
