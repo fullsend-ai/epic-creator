@@ -308,9 +308,12 @@ def resolve_source_body(issue_data, workload, server=None, user=None,
         # ticket is content — no template scoping (the downstream agents
         # already treat the strategy file, attachments included, as
         # untrusted Jira data they never take instructions from). A
-        # failed download is fatal rather than warned: combined means
-        # the whole ticket is the content, and silently planning on a
-        # subset of it is worse than refusing to fetch.
+        # failed download is fatal rather than warned — fatal for the
+        # TICKET (jctanner round-3 F2 shape): SourceContentError lets the
+        # batch loop skip this one issue, where a bare SystemExit would
+        # abort the whole batch. Combined means the whole ticket is the
+        # content, and silently planning on a subset of it is worse than
+        # refusing to fetch.
         parts = []
         if description:
             parts.append(description)
@@ -330,7 +333,7 @@ def resolve_source_body(issue_data, workload, server=None, user=None,
                     attachment_names.append(fn)
                 except (urllib.error.HTTPError, urllib.error.URLError,
                         ValueError, UnicodeDecodeError) as e:
-                    raise SystemExit(
+                    raise SourceContentError(
                         f"{key}: failed to download attachment {fn} "
                         f"(content mode is combined for workload {wid}): "
                         f"{e}")

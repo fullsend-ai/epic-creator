@@ -1339,6 +1339,80 @@ class TestContentModes:
         with pytest.raises(SourceContentError, match="requires Jira"):
             _write_strategy(issue)  # no creds
 
+    def _combined_run_setup(self, tmp_path, monkeypatch):
+        """Bind a workload whose content mode is combined (none of the
+        shipped descriptors uses it — WI-01's path is the default mode)."""
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        d = tmp_path / "workloads/rhai-initiative.yaml"
+        d.write_text(d.read_text().replace(
+            "content: attachment", "content: combined"))
+        _bind_workload(tmp_path, "rhai-initiative")
+        return tmp_path
+
+    def _issue_initiative(self, key, attachments=None):
+        return {"key": key,
+                "fields": {"summary": key, "description": "owner's desc",
+                           "labels": ["strat-creator-human-sign-off",
+                                      "strat-creator-rubric-pass"],
+                           "issuelinks": [], "status": {}, "priority": {},
+                           "attachment": attachments or [],
+                           "project": {"key": "RHAISTRAT"},
+                           "issuetype": {"name": "Initiative"}}}
+
+    def test_combined_download_failure_skips_ticket_not_batch(self, tmp_path,
+                                                              monkeypatch,
+                                                              capsys):
+        """AISDLC-991 WI-01: a failed attachment download in combined mode
+        skips ONE ticket (SourceContentError), never aborts the batch —
+        same shape as the F2 attachment-mode batch-skip tests."""
+        self._combined_run_setup(tmp_path, monkeypatch)
+        issues = [self._issue_initiative("RHAISTRAT-1", [
+                      self._attach("RHAISTRAT-1-strategy.md", b"healthy body")]),
+                  self._issue_initiative("RHAISTRAT-2", [
+                      self._attach("RHAISTRAT-2-strategy.md", b"unreachable")])]
+        ids_file = str(tmp_path / "ids.txt")
+        boom = urllib.error.HTTPError(None, 500, "boom", None, None)
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy.verify_jira_auth"), \
+             patch("fetch_strategy._search_issues", return_value=issues), \
+             patch("fetch_strategy.download_attachment",
+                   side_effect=[b"healthy body", boom]):
+            cmd_fetch(["jql", "--ids-file", ids_file])
+        healthy = tmp_path / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        assert healthy.exists()          # healthy ticket fetched
+        assert not (tmp_path / "artifacts/strat-tasks/RHAISTRAT-2.md"
+                    ).exists()  # skipped, not written
+        err = capsys.readouterr().err
+        # The skip line prefixes "Skipped {key}:" onto the error message,
+        # which itself starts with the key (SourceContentError convention).
+        assert "Skipped RHAISTRAT-2" in err
+        assert "failed to download attachment RHAISTRAT-2-strategy.md" in err
+        with open(ids_file) as f:
+            assert f.read().split() == ["RHAISTRAT-1"]  # only healthy ID published
+
+    def test_combined_download_failure_fetch_one_refuses_terminal(self, tmp_path,
+                                                                  monkeypatch):
+        """AISDLC-991 WI-01: fetch-one under combined mode converts the
+        per-ticket SourceContentError to a refusal marker + exit — the
+        batch-skip path's sibling (F2 semantics)."""
+        self._combined_run_setup(tmp_path, monkeypatch)
+        issue = self._issue_initiative("RHAISTRAT-9", [
+            self._attach("RHAISTRAT-9-strategy.md", b"unreachable")])
+        boom = urllib.error.HTTPError(None, 500, "boom", None, None)
+        with patch("fetch_strategy.require_env",
+                   return_value=("s", "u", "t")), \
+             patch("fetch_strategy._fetch_issue", return_value=issue), \
+             patch("fetch_strategy.download_attachment", side_effect=boom):
+            with pytest.raises(SystemExit,
+                               match="failed to download attachment"):
+                cmd_fetch_one(["RHAISTRAT-9"])
+        marker = (tmp_path / "artifacts/strat-tasks/RHAISTRAT-9.fetch-refused")
+        assert marker.exists()
+
     def test_legacy_flow_keeps_attachment_else_description(self, tmp_path,
                                                            monkeypatch):
         """No bound workload: today's behavior, unchanged."""
