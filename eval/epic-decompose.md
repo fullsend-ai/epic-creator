@@ -60,7 +60,10 @@ parameterized by the selected workload descriptor's `$POLICY_FILE` and
 
 Phase completion is detected purely from **artifact sentinels on disk**
 (`check_decompose_progress.py`): strat file existence, `decompose_complete: true`, review
-`score`, `revised` non-None. Between decompose/revise and review,
+`score`, `revised` non-None. On the normal decompose path `decompose_complete` is written only by
+`scripts/check_decomposition.py --set-complete`, the agent's final action, and only when every
+structural check and `check_components.py` pass; the triage path (Step 0) sets it directly with
+`frontmatter.py`. Between decompose/revise and review,
 `scripts/compute_ai_scores.py` deterministically derives `ai_implementability` /
 `ai_implementability_score` from agent-scored signals (agents must not set these), and
 `scripts/compute_dag_metrics.py` derives the summary's `epic_count` and `critical_path_length`

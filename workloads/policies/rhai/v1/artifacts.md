@@ -42,6 +42,9 @@ fails validation rather than surfacing at submission.
 Each stage has its own completion signal, and the poller reads only
 these: FETCH completes when the strategy file exists; DECOMPOSE
 completes via the `decompose_complete=true` sentinel on the
-decomposition summary; REVISE via `revised=true` on the summary,
-written exactly once as the final action. Sentinels go through the
-frontmatter CLI, never by hand.
+decomposition summary, which `scripts/check_decomposition.py
+--set-complete` writes only on a fully passing run (the triage path,
+decompose Step 0, sets it with the frontmatter CLI); REVISE via
+`revised=true` on the summary, written exactly once as the final
+action. Sentinels go through the frontmatter CLI or that script, never
+by hand.

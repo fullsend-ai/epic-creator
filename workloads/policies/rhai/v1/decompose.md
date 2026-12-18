@@ -46,6 +46,15 @@ If the strategy contains a Staff Engineer Input section that is non-empty (beyon
 - When Staff Engineer Input diverges from AI-generated Technical Approach, use the Staff Engineer Input
 - Log each override for traceability in the decomposition summary
 
+**Component exclusions (checked deterministically before completion).** When the Staff Engineer Input rules out changing a component — phrasings like "rules out changing X", "no changes to X", "X must not be modified", "we will not patch X", "out of scope: changes to X" — then:
+
+- **No Implementation epic may be assigned that component.** The excluded component stays passive. The implementing epic MUST carry the component whose code actually changes — the mechanism the staff input names (e.g. if KServe changes are ruled out and scale-to-zero is done with KEDA ScaledObjects managed by the platform, the implementing epic carries the canonical component that manages those ScaledObjects, not the one that owns KServe).
+- **Investigation epics about the excluded component are allowed** — an investigation changes nothing, it only answers a question (e.g. "does KServe raw deployment mode already accept zero replicas?" is a legitimate Investigation on the component that owns KServe).
+- The excluded component's required behavior (keep working, already supports the scenario) becomes **acceptance criteria** on the implementing epic, not a standalone epic.
+- Worked example: staff input says *"changing the KServe controller is ruled out; scale-to-zero via KEDA ScaledObjects per InferenceService"*. Wrong: `E002: component=<the component that owns KServe>, "KEDA-based scale-to-zero"` (an Implementation that changes KServe). Right: `E002: component=<the component that owns the scaling mechanism the staff input names>`, with an AC "InferenceServices continue to be served; no KServe controller changes are made". Both are canonical names from `.context/rhai-components.txt` (Step 2).
+
+`scripts/check_decomposition.py` (Step 8c) enforces this: it re-reads the Staff Engineer Input section, detects excluded components, and fails if any main-plan Implementation epic carries one. If you deliberately judge an exclusion phrasing not to apply (e.g. it excludes only part of a component's surface and the strategy's HLRs explicitly require changing the rest), say so in the decomposition summary and re-run the check with `--sme-scope-confirmed`. Your ultimate goal is a correct, highest-scoring decomposition — use that judgment rather than mechanically mis-assigning a component.
+
 ## Step 2: Build Component Graph
 
 **Component name constraint:** Read `.context/rhai-components.txt` for the canonical list of RHAI Jira components. When assigning a component to an epic, you MUST use a name from this list. Match the strategy's Affected Components to the closest canonical name. If no reasonable match exists, use the closest parent-level component (e.g. "Model Runtimes" for a new runtime not yet in the list). Log any non-obvious mappings in the decomposition summary. Only if no canonical component — not even a parent-level one — genuinely fits, set `needs_component=true` on the epic and keep the most descriptive name in `component`; the epic is then created without a Jira component and labeled for human review. Do not use `needs_component` to avoid choosing between plausible canonical names, and do not force a misleading mapping just to avoid it. Record a one-line justification for every `needs_component` epic in the decomposition summary (epic, descriptive name, why no canonical component fits).
@@ -55,7 +64,7 @@ For each (component, change, owner team) tuple from the Affected Components tabl
 **Active vs. Passive classification:**
 - **Active component**: Code changes needed → generates epic(s)
 - **Passive component**: No code changes, keep working → validation becomes acceptance criterion on nearest active component's epic
-- **Exception**: If a different team validates the passive component → generate a separate validation Implementation epic owned by that team
+- **Exception**: If a different team validates the passive component → generate a separate validation Implementation epic owned by that team — unless Step 1.5 excludes that component, in which case the validation stays an acceptance criterion
 
 **New component detection:**
 - Check `.context/architecture-context/` for component existence
@@ -75,7 +84,7 @@ Collect the full list of unknowns before creating any Investigation epics. Then 
 - **YES** → Investigation epic. Determine which downstream epics depend on the outcome. Add as DAG edges. For bounded outcomes (≤3 possibilities): output conditional decomposition branches.
 - **NO** → Acceptance criterion on the relevant Implementation epic. Implementation proceeds the same way regardless; failure = fix-and-retry.
 
-Multiple independent unknowns can produce multiple Investigation epics, even for the same component and team. The component/team boundary rule applies to Implementations (bundling work for a team), not Investigations (resolving a specific unknown). However, if two qualifying unknowns would be resolved by the same experiment producing the same deliverable, combine them into one Investigation — don't split for the sake of splitting.
+Multiple independent unknowns can produce multiple Investigation epics, even for the same component and team. The component/team boundary rule applies to Implementations (bundling work for a team), not Investigations (resolving a specific unknown). However, if two qualifying unknowns would be resolved by the same experiment producing the same deliverable, combine them into one Investigation — don't split for the sake of splitting. The Rule 19 fail-mode and security Investigations are the exception: they stay two separate epics even when one experiment could answer both.
 
 ## Step 4: Map HLRs to Epics
 
@@ -106,7 +115,7 @@ Apply these rules to construct edges between epics:
 
 ### Implementation Type Ordering
 5. `repo-onboarding` → `konflux-onboarding` always serial (pipeline needs repo)
-6. `repo-onboarding` → general implementation of onboarded component always serial (code needs repo). Doesn't block other repos.
+6. `repo-onboarding` → general implementation of onboarded component always serial (code needs repo). Doesn't block other repos. Concretely: if component X has a `repo-onboarding` epic, then **every general implementation epic (no `implementation_type`) with `component: X` MUST list that repo-onboarding epic in its `dependencies`** — forgetting this edge is the single most common Rule 6 mistake, and `scripts/check_decomposition.py` (Step 8c) fails when it is missing. General implementations of *other* components get NO edge to it. `konflux-onboarding` and `license-validation` epics are governed by rules 7-10, not this one.
 7. `license-validation` ∥ `repo-onboarding` parallel (independent inputs)
 8. `license-validation` ∥ `konflux-onboarding` parallel (config doesn't depend on specific deps)
 9. `license-validation` → general implementation serial (if licenses fail, deps change, affects approach)
@@ -125,8 +134,8 @@ Apply these rules to construct edges between epics:
 18. External dependency with uncertain timing → always evaluate for tiered delivery (see Step 5.5)
 
 ### Epic Generation Rules
-19. Safety-critical strategy (guardrails, sandboxing, RBAC) → generate fail-mode Investigation + security Investigation, both blocking main Implementation
-20. New component not in architecture context → generate onboarding chain: `repo-onboarding` + `license-validation` (parallel start) → `konflux-onboarding` (after repo-onboarding) → general implementation (after license-validation; parallel with konflux-onboarding). For new container image in existing repo: skip repo-onboarding, start with image build Implementation + `konflux-onboarding` (parallel).
+19. Safety-critical strategy (guardrails, sandboxing, RBAC, authorization/isolation) → generate a fail-mode Investigation AND a security Investigation as two **separate** epics, and list **both** in the main Implementation's `dependencies`. `gated_by` is single-valued: set it on the main Implementation to **one** of the two Investigations (the primary gate). The other Investigation remains a valid blocking dependency — do not drop it, merge the two Investigations into one, or retype either as Implementation to "simplify" the gate shape. Rule 19 wiring is checked deterministically before the decomposition is accepted.
+20. New component not in architecture context → generate onboarding chain: `repo-onboarding` + `license-validation` (parallel start) → `konflux-onboarding` (after repo-onboarding) → general implementation (after repo-onboarding and license-validation; parallel with konflux-onboarding). For new container image in existing repo: skip repo-onboarding, start with image build Implementation + `konflux-onboarding` (parallel).
 21. External community dependency where team submits PR/RFC and acceptance gates downstream → generate upstream Implementation epic, evaluate tiered delivery. If viable fallback exists (cherry-pick, fork) → note as AC, not separate epic. If third party resolves → model as precondition with tiered delivery, no separate epic.
 22. Infrastructure not in platform inventory → generate validation Investigation (does it exist/work?) + provisioning Implementation
 
@@ -345,13 +354,17 @@ Fix every gap in both the epic file and the summary before continuing.
 
 Outside the pipeline, run `python3 scripts/compute_dag_metrics.py {ID}` here, before setting `decompose_complete`.
 
-Then, as your **final action** — after every epic file is written and any divergence is fixed — mark the decomposition complete:
+Then run the structural check as your **final action** — after every epic file is written and any divergence is fixed:
 
 ```
-python3 scripts/frontmatter.py set artifacts/epic-tasks/{ID}-decomposition.md decompose_complete=true
+python3 scripts/check_decomposition.py {ID} --set-complete
 ```
 
-The pipeline uses this field to detect that you have finished. Until it is set, the review agent is not launched. Do not set it earlier: anything you write or edit after setting it may be reviewed in a partially written state.
+The script (execute it — do not read its source) validates the decomposition: epic frontmatter against the schema, epic identity (each main-plan `epic_id` equals its file name, and every epic's `parent_strat` is {ID}), the `dependencies` format (a list of epic ids with no surrounding whitespace), dependency cycles, dependencies on nonexistent epics, main-plan dependencies on branch epics, branch `branch`/`gated_by` frontmatter, component names against `.context/rhai-components.txt` (the `check_components.py` check above), Rule 19 wiring for safety-critical strategies (fail-mode + security Investigations as separate epics both blocking the main Implementation), Rule 6 (every general implementation of a component with a `repo-onboarding` epic depends on that repo-onboarding epic), and Staff Engineer Input component exclusions (no main-plan Implementation epic may carry a component the Staff Engineer Input rules out changing — see Step 1.5). If it exits non-zero, fix every problem it lists and re-run it — it only sets `decompose_complete=true` on a fully passing run.
+
+If you deliberately judged a strategy that *looks* safety-critical to NOT be so, you may re-run with `--rule19-confirmed` (together with `--set-complete`) instead of adding investigations — use this only when adding them would misrepresent the strategy, and record that judgement in the decomposition summary before you re-run. If you deliberately judged a Staff Engineer Input exclusion not to apply (see Step 1.5), you may re-run with `--sme-scope-confirmed` (together with `--set-complete`) after logging the reasoning in the decomposition summary.
+
+The pipeline uses `decompose_complete` to detect that you have finished. Until it is set, the review agent is not launched. Do not set it earlier: anything you write or edit after setting it may be reviewed in a partially written state.
 
 ### Conditional decomposition (when applicable)
 
