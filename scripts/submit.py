@@ -509,6 +509,102 @@ def _now_iso():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _recover_journal_backed_keys(server, user, token, plan, strat_id,
+                                 artifacts_dir="artifacts"):
+    """Recover journal-backed creates into the plan (AISDLC-991 WI-05).
+
+    A crash between the Jira create and the frontmatter save leaves the
+    journal holding a confirmed receipt/adopt — or an unconfirmed intent —
+    while the plan carries no jira_key. Restoring the keys first turns the
+    re-run into a partial-submission resume: _submit_strategy runs this
+    BEFORE the existing-epics preflight, so recovered keys (not only
+    frontmatter-recorded ones) identify a resume instead of a refused
+    fresh breakdown (round-2 #3: reconcile-before-preflight when no
+    frontmatter key was persisted).
+
+    Plan identity (E2) applies unchanged: the NEWEST receipt/adopt for
+    this epic must carry this plan's title, and a later unconfirmed
+    intent defers to the reconcile step below — an old plan's receipt
+    (regenerated E00N ids after a re-decomposition) is never adopted
+    onto a new plan. Records without a title (journals predating E2)
+    keep the unconditional recovery. (finding f_0a2ccbfd07ce51bf)
+
+    Returns ({epic_id: jira_key} recovered here, failed_epic_id). The
+    second is non-None when the reconcile search failed — fail-closed:
+    callers must create nothing new past that point. Idempotent:
+    entries with a jira_key (from frontmatter or a prior pass) are
+    skipped, and superseded/adopted journal records make re-runs no-ops.
+    """
+    project = _from_workload(("submission", "project"), TARGET_PROJECT)
+    recovered: dict = {}
+    failed_epic = None
+    for entry in plan:
+        if entry["jira_key"]:
+            continue
+        epic_id = entry["epic_id"]
+        # Recover from a confirmed receipt/adopt that never made it to
+        # frontmatter (crash between receipt and frontmatter update).
+        # The journal is authoritative; restore the key before deciding
+        # to create.
+        for rec in reversed(_journal_read(strat_id, artifacts_dir)):
+            if rec.get("epic_id") != epic_id:
+                continue
+            stage = rec.get("stage")
+            if stage == "intent":
+                # A later unconfirmed intent exists: recovery must
+                # not adopt an older receipt — reconcile decides.
+                break
+            if stage in ("receipt", "adopt"):
+                if rec.get("title") and rec.get("title") != entry["title"]:
+                    # Another plan's confirmed create: not ours.
+                    break
+                last_key = rec.get("jira_key")
+                if last_key:
+                    print(f"  Recovered {last_key} <- {epic_id} "
+                          f"(from journal receipt, before frontmatter)")
+                    try:
+                        update_frontmatter(entry["path"],
+                                           {"jira_key": last_key}, "epic-task")
+                    except Exception as e:
+                        print(f"  ERROR persisting recovered key {last_key} "
+                              f"for {epic_id}: {e}", file=sys.stderr)
+                    entry["jira_key"] = last_key
+                break
+        if entry["jira_key"]:
+            recovered[epic_id] = entry["jira_key"]
+            continue
+        # Reconcile any ambiguous PRIOR outcome (ADR 0165) before the
+        # create — checked before this iteration's own intent is
+        # written, or it would detect itself: a prior intent without a
+        # receipt means the run died between "decided to create" and
+        # "confirmed created". Search; adopt a found issue, supersede a
+        # provably-absent one.
+        prior = _unconfirmed_intent(strat_id, epic_id, artifacts_dir)
+        if prior is not None:
+            try:
+                adopted = _reconcile_ambiguous_intent(
+                    server, user, token, strat_id, epic_id, prior,
+                    project=project, artifacts_dir=artifacts_dir)
+            except JiraReadError as e:
+                print(f"  ERROR reconciling {epic_id}: {e}", file=sys.stderr)
+                failed_epic = epic_id
+                break
+            if adopted:
+                print(f"  Adopted {adopted} <- {epic_id} "
+                      f"(recovered from the intent journal)")
+                try:
+                    update_frontmatter(entry["path"],
+                                       {"jira_key": adopted}, "epic-task")
+                except Exception as e:
+                    print(f"  ERROR persisting adopted key {adopted} "
+                          f"for {epic_id}: {e}", file=sys.stderr)
+                    print("  Re-run reconciles it from the journal.",
+                          file=sys.stderr)
+                entry["jira_key"] = adopted
+                recovered[epic_id] = adopted
+    return recovered, failed_epic
+
+
 def _create_epics(server, user, token, plan, strat_id, assignee_id=None, artifacts_dir="artifacts"):
     """Create epic issues in Jira. Writes jira_key to frontmatter on success.
 
@@ -528,6 +624,20 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None, artifac
         if entry["jira_key"]:
             id_to_jira_key[entry["epic_id"]] = entry["jira_key"]
 
+    # Recover journal-backed creates (AISDLC-991 WI-05) before any
+    # create: receipts/adopts that never reached frontmatter, plus
+    # adopt-or-supersede reconcile for unconfirmed intents. Shared with
+    # _submit_strategy, which runs the same idempotent recovery before
+    # the fresh-breakdown preflight.
+    recovered, reconcile_failed = _recover_journal_backed_keys(
+        server, user, token, plan, strat_id, artifacts_dir=artifacts_dir)
+    id_to_jira_key.update(recovered)
+    if reconcile_failed is not None:
+        # Fail closed (unchanged semantics): create nothing new past a
+        # reconcile that could not search.
+        errors += 1
+        return id_to_jira_key, errors
+
     for entry in plan:
         epic_id = entry["epic_id"]
 
@@ -537,76 +647,6 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None, artifac
                   f"(already created)")
             continue
 
-        # Recover from a confirmed receipt/adopt that never made it to
-        # frontmatter (crash between receipt and frontmatter update).
-        # The journal is authoritative; restore the key before deciding
-        # to create. Plan identity (E2): the NEWEST receipt/adopt for
-        # this epic must carry this plan's title, and a later
-        # unconfirmed intent defers to the reconcile step below — an old
-        # plan's receipt (regenerated E00N ids after a re-decomposition)
-        # is never adopted onto a new plan. Records without a title
-        # (journals predating E2) keep the unconditional recovery.
-        # (finding f_0a2ccbfd07ce51bf)
-        if not entry["jira_key"]:
-            for rec in reversed(_journal_read(strat_id, artifacts_dir)):
-                if rec.get("epic_id") != epic_id:
-                    continue
-                stage = rec.get("stage")
-                if stage == "intent":
-                    # A later unconfirmed intent exists: recovery must
-                    # not adopt an older receipt — reconcile decides.
-                    break
-                if stage in ("receipt", "adopt"):
-                    if rec.get("title") and rec.get("title") != entry["title"]:
-                        # Another plan's confirmed create: not ours.
-                        break
-                    last_key = rec.get("jira_key")
-                    if last_key:
-                        print(f"  Recovered {last_key} <- {epic_id} "
-                              f"(from journal receipt, before frontmatter)")
-                        try:
-                            update_frontmatter(entry["path"],
-                                               {"jira_key": last_key}, "epic-task")
-                        except Exception as e:
-                            print(f"  ERROR persisting recovered key {last_key} "
-                                  f"for {epic_id}: {e}", file=sys.stderr)
-                        entry["jira_key"] = last_key
-                        id_to_jira_key[epic_id] = last_key
-                    break
-            if entry["jira_key"]:
-                print(f"  SKIP {entry['jira_key']} <- {epic_id} "
-                      f"(recovered from journal)")
-                continue
-
-        # Reconcile any ambiguous PRIOR outcome (ADR 0165) before
-        # the create — checked before this iteration's own intent is
-        # written, or it would detect itself:
-        # a prior intent without a receipt means the run died between
-        # "decided to create" and "confirmed created". Search; adopt a
-        # found issue, supersede a provably-absent one.
-        prior = _unconfirmed_intent(strat_id, epic_id, artifacts_dir)
-        if prior is not None:
-            try:
-                adopted = _reconcile_ambiguous_intent(
-                    server, user, token, strat_id, epic_id, prior,
-                    project=project, artifacts_dir=artifacts_dir)
-            except JiraReadError as e:
-                print(f"  ERROR reconciling {epic_id}: {e}", file=sys.stderr)
-                errors += 1
-                break
-            if adopted:
-                print(f"  Adopted {adopted} <- {epic_id} "
-                      f"(recovered from the intent journal)")
-                try:
-                    update_frontmatter(entry["path"],
-                                       {"jira_key": adopted}, "epic-task")
-                except Exception as e:
-                    print(f"  ERROR persisting adopted key {adopted} "
-                          f"for {epic_id}: {e}", file=sys.stderr)
-                    print("  Re-run reconciles it from the journal.",
-                          file=sys.stderr)
-                id_to_jira_key[epic_id] = adopted
-                continue
         # Then this create's intent (ADR 0166/0165): the journal entry
         # is fsync'd before the external create; a crash here is
         # recoverable instead of duplicate-prone.
@@ -1271,6 +1311,14 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
         "jira_key values for partial resumes.")
     try:
         verify_jira_auth(server, user, token)
+        # Recover journal-backed creates BEFORE the fresh-breakdown guard
+        # (AISDLC-991 WI-05): a crash between create and frontmatter-save
+        # leaves receipts in the journal with no keys in the plan, and the
+        # strategy's linked epics would make the guard refuse the resume
+        # as a fresh breakdown — unrecoverable by re-running. The same
+        # idempotent recovery runs again inside _create_epics.
+        _recover_journal_backed_keys(server, user, token, plan, strat_id,
+                                     artifacts_dir=artifacts_dir)
         # A fresh breakdown must still be eligible at the actual write boundary.
         # Recorded keys identify partial submissions that this script can resume.
         if not any(entry["jira_key"] for entry in plan):
