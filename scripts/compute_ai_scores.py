@@ -11,11 +11,10 @@ Implementation thresholds:
     0 <= score <= 2 → Medium
     score <= -1 → Low
 
-Signal values are agent-typed, so they are checked against the epic-task
-schema (SCHEMAS in artifact_utils) before anything is summed: a value outside
-the declared enum (e.g. ai_signals.human_process_gates: -2) is reported with
-the epic, field and value, that strategy gets no scores, and the script exits
-1 so the pipeline fails the strategy instead of handing it to the judges.
+Signal values are agent-typed, so each epic's are checked against the
+epic-task schema before it is scored: an out-of-range value (e.g.
+ai_signals.human_process_gates: -2) is reported with the epic, field and
+value, and the script exits 1.
 
 Usage:
     python3 scripts/compute_ai_scores.py RHAISTRAT-1234 RHAISTRAT-1235
@@ -59,15 +58,7 @@ SIGNAL_BLOCKS = ("ai_signals", "investigation_signals")
 
 
 class InvalidSignalsError(ValueError):
-    """An epic carries signal values the epic-task schema does not allow.
-
-    ``errors`` lists one message per violation, each naming the epic, the
-    field and the value.
-    """
-
-    def __init__(self, errors):
-        self.errors = list(errors)
-        super().__init__("; ".join(self.errors))
+    """An epic carries signal values the epic-task schema does not allow."""
 
 
 def signal_errors(data):
@@ -140,7 +131,7 @@ def compute_for_epic(epic_path):
     epic_id = data.get("epic_id", os.path.basename(epic_path))
     errors = signal_errors(data)
     if errors:
-        raise InvalidSignalsError(f"{epic_id} {e}" for e in errors)
+        raise InvalidSignalsError("; ".join(f"{epic_id} {e}" for e in errors))
 
     # Dispatch on the epic type, not on which signal block happens to be
     # present — an epic carrying a stale/duplicated block must still be scored
@@ -192,6 +183,7 @@ def epic_files_for(strat_id):
         + glob.glob(f"artifacts/epic-tasks/{strat_id}-BRANCH-*-E*.md"))
 
 
+# ValueError covers InvalidSignalsError.
 UNREADABLE_ERRORS = (yaml.YAMLError, OSError, UnicodeDecodeError, ValueError)
 
 
@@ -220,23 +212,12 @@ def scan_strategy_signals(strat_id):
 
 
 def compute_for_strategy(strat_id):
-    """Compute scores for all epics of a strategy. Returns count of epics processed.
-
-    Raises:
-        InvalidSignalsError: some epic of the strategy carries a signal value
-            the schema does not allow; no epic of the strategy is scored.
-    """
+    """Compute scores for all epics of a strategy. Returns count of epics processed."""
     epic_files = epic_files_for(strat_id)
 
     if not epic_files:
         print(f"  {strat_id}: no epic files found", file=sys.stderr)
         return 0
-
-    errors, unreadable = scan_strategy_signals(strat_id)
-    if errors:
-        raise InvalidSignalsError(errors)
-    if unreadable:
-        raise unreadable[0][1]
 
     count = 0
     for path in epic_files:
@@ -272,31 +253,20 @@ def main():
         strat_ids = sys.argv[1:]
 
     total = 0
-    invalid = []
-    unreadable = []
+    failed = []
     for strat_id in strat_ids:
         print(f"Computing scores for {strat_id}:", file=sys.stderr)
         try:
             total += compute_for_strategy(strat_id)
-        except InvalidSignalsError as e:
-            invalid.append(strat_id)
-            for error in e.errors:
-                print(f"  ERROR: {error}", file=sys.stderr)
-            print(f"  {strat_id}: invalid signal values, not scored",
-                  file=sys.stderr)
         except UNREADABLE_ERRORS as e:
-            # One unreadable epic must not abort scoring of the strategies
-            # after it.
-            unreadable.append(strat_id)
-            print(f"  ERROR: {strat_id}: unreadable epic frontmatter "
-                  f"({type(e).__name__}: {e}); not scored", file=sys.stderr)
+            failed.append(strat_id)
+            print(f"  ERROR: {strat_id}: {type(e).__name__}: {e}; not scored",
+                  file=sys.stderr)
 
     print(f"Computed scores for {total} epics across "
           f"{len(strat_ids)} strategies", file=sys.stderr)
-    if invalid:
-        print(f"ERROR: invalid signal values in {len(invalid)} "
-              f"strategies: {' '.join(invalid)}", file=sys.stderr)
-    if invalid or unreadable:
+    if failed:
+        print(f"ERROR: not scored: {' '.join(failed)}", file=sys.stderr)
         sys.exit(1)
 
 

@@ -303,10 +303,9 @@ judges:
         allowed rather than len(epics), which the check does not use.
 
       Deliberately NOT here: any score arithmetic — that is semantic and
-      belongs to dag_valid. The +1/0/-1 domain of ai_signals
-      (workloads/policies/rhai/v1/decompose.md, Step 6) is now a schema enum,
-      so it is asserted here as well as in dag_valid. This judge asserts
-      exactly what artifact_utils.SCHEMAS enforces, i.e. what submit.py will accept.
+      belongs to dag_valid. This judge asserts exactly what
+      artifact_utils.SCHEMAS enforces (including the ai_signals +1/0/-1 enum),
+      i.e. what submit.py will accept.
 
       Key sets are derived, not copied: the allowed top-level keys of the epic,
       summary and review frontmatter, the ai_signals / investigation_signals
@@ -363,10 +362,9 @@ judges:
       EPIC_TOP = set(EPIC_S)
       EPIC_REQ_STR = [k for k, v in EPIC_S.items()
                       if v.get("required") and v.get("type") == "string"]
-      AI_F = list(EPIC_S["ai_signals"]["fields"])
       # field -> allowed values (None: the schema sets no enum)
-      AI_E = {k: v.get("enum") for k, v in EPIC_S["ai_signals"]["fields"].items()}
-      # field -> allowed values (None: the schema sets no enum)
+      AI_F = {k: v.get("enum")
+              for k, v in EPIC_S["ai_signals"]["fields"].items()}
       INV_F = {k: v.get("enum")
                for k, v in EPIC_S["investigation_signals"]["fields"].items()}
       GFI_F = set(EPIC_S["gate_failure_impact"]["fields"])
@@ -565,10 +563,10 @@ judges:
                   if k in ai and not isint(ai[k]):
                       probs.append("%s: ai_signals.%s is %r, expected int"
                                    % (name, k, ai[k]))
-                  elif (k in ai and AI_E[k] is not None
-                        and ai[k] not in AI_E[k]):
+                  elif (k in ai and AI_F[k] is not None
+                        and ai[k] not in AI_F[k]):
                       probs.append("%s: ai_signals.%s=%s not in %s"
-                                   % (name, k, ai[k], AI_E[k]))
+                                   % (name, k, ai[k], AI_F[k]))
           if isinstance(inv, dict):
               for k in sorted(set(inv) - set(INV_F)):
                   probs.append("%s: unknown investigation_signals field '%s'"

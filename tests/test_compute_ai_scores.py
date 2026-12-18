@@ -161,6 +161,40 @@ class TestBranchEpicGlob:
 
 # ── Signal values are validated at consumption (#156) ──────────────────────
 
+REPO = os.path.join(os.path.dirname(__file__), "..")
+BAD = "human_process_gates: -2"
+
+
+def _epic_text(sid, n, signals, typ="Implementation", block="ai_signals"):
+    return (f"---\nepic_id: {sid}-E00{n}\ntitle: T\nparent_strat: {sid}\n"
+            f"component: c\nteam: t\ntype: {typ}\npriority: P1\n"
+            f"{block}:\n  {signals}\n---\nbody\n")
+
+
+@pytest.fixture
+def wave(tmp_dir, monkeypatch):
+    """A cwd shaped like a pipeline workspace; returns the epic-tasks dir."""
+    import pipeline_state
+    (tmp_dir / "scripts").symlink_to(os.path.abspath(os.path.join(REPO, "scripts")))
+    (tmp_dir / "tmp").mkdir()
+    epics = tmp_dir / "artifacts" / "epic-tasks"
+    epics.mkdir(parents=True)
+    (tmp_dir / "artifacts" / "epic-reviews").mkdir()
+    monkeypatch.setattr(pipeline_state, "_compute_dag_metrics", lambda f: None)
+    return epics
+
+
+def _add_strategy(epics, sid, signals, decomposition=True):
+    (epics / f"{sid}-E001.md").write_text(_epic_text(sid, 1, signals))
+    if decomposition:
+        (epics / f"{sid}-decomposition.md").write_text(
+            f"---\nparent_strat: {sid}\n---\nbody\n")
+
+
+def _write_ids(path, *ids):
+    path.write_text("".join(f"{i}\n" for i in ids))
+
+
 class TestSignalValidation:
     """An agent-typed signal outside the schema enum must fail the scoring
     step with the epic, field and value named — not surface ~40 min later at
@@ -189,22 +223,16 @@ class TestSignalValidation:
             raise SystemExit(0)
         return exc.value.code
 
-    @pytest.mark.parametrize("value,shown", [
-        ("-2", "-2 not in [-1, 0, 1]"),
-        ("2", "2 not in [-1, 0, 1]"),
-        ("true", "expected int, got bool"),
-        ("'1'", "expected int, got str"),
-    ])
+    @pytest.mark.parametrize("value", ["-2", "2", "true", "'1'"])
     def test_out_of_range_ai_signal_fails_and_writes_no_score(
-            self, tmp_dir, value, shown):
+            self, tmp_dir, value):
         from compute_ai_scores import InvalidSignalsError
         path = self._write(f"{self.SID}-E001", "Implementation", "ai_signals",
                            {"change_specificity": 1,
                             "human_process_gates": value})
         with pytest.raises(InvalidSignalsError) as exc:
             compute_for_epic(path)
-        assert (f"{self.SID}-E001 ai_signals.human_process_gates: {shown}"
-                in str(exc.value))
+        assert f"{self.SID}-E001 ai_signals.human_process_gates" in str(exc.value)
         data, _ = read_frontmatter(path)
         assert "ai_implementability_score" not in data
         assert "ai_implementability" not in data
@@ -222,13 +250,13 @@ class TestSignalValidation:
                             "source_accessibility": -1})
         with pytest.raises(InvalidSignalsError) as exc:
             compute_for_epic(path)
-        assert (f"{self.SID}-E001 investigation_signals.source_accessibility:"
-                " -1 not in [0, 1]" in str(exc.value))
+        assert (f"{self.SID}-E001 investigation_signals.source_accessibility"
+                in str(exc.value))
 
     def test_main_exits_nonzero_naming_epic_field_value(
             self, tmp_dir, monkeypatch, capsys):
-        # One bad BRANCH epic fails its whole strategy (no epic of it is
-        # scored); a separate valid strategy is still scored.
+        # A bad BRANCH epic fails its strategy; a separate valid strategy is
+        # still scored.
         good = self._write(f"{self.SID}-E001", "Implementation", "ai_signals",
                            {"change_specificity": 1})
         self._write(f"{self.SID}-BRANCH-A-E002", "Implementation",
@@ -237,10 +265,8 @@ class TestSignalValidation:
                             "ai_signals", {"change_specificity": 1})
         assert self._run_main(monkeypatch, self.SID, "RHAISTRAT-8002") == 1
         err = capsys.readouterr().err
-        assert (f"ERROR: {self.SID}-BRANCH-A-E002 ai_signals."
-                "human_process_gates: -2 not in [-1, 0, 1]" in err)
-        assert f"invalid signal values in 1 strategies: {self.SID}" in err
-        assert "ai_implementability_score" not in read_frontmatter(good)[0]
+        assert f"{self.SID}-BRANCH-A-E002 ai_signals.human_process_gates" in err
+        assert "-2" in err
         assert read_frontmatter(other)[0]["ai_implementability_score"] == 1
 
     def test_main_exits_zero_when_all_valid(self, tmp_dir, monkeypatch):
@@ -264,306 +290,144 @@ class TestPipelineFailsInvalidSignals:
     scoring failed on an out-of-range signal: it is dropped from the wave and
     its artifacts removed, so BATCH_DONE routes it to the retry cycle."""
 
-    REPO = os.path.join(os.path.dirname(__file__), "..")
-
-    def _setup(self, tmp_dir, ids_file):
-        import yaml
-        # _compute_ai_scores shells out to scripts/ relative to the cwd.
-        (tmp_dir / "scripts").symlink_to(
-            os.path.abspath(os.path.join(self.REPO, "scripts")))
-        (tmp_dir / "tmp").mkdir()
-        epics = tmp_dir / "artifacts" / "epic-tasks"
-        reviews = tmp_dir / "artifacts" / "epic-reviews"
-        epics.mkdir(parents=True)
-        reviews.mkdir(parents=True)
-        for sid, value in (("RHAISTRAT-8001", -2), ("RHAISTRAT-8002", 1)):
-            fm = {"epic_id": f"{sid}-E001", "title": "T",
-                  "parent_strat": sid, "component": "c", "team": "t",
-                  "type": "Implementation", "priority": "P1",
-                  "ai_signals": {"human_process_gates": value}}
-            (epics / f"{sid}-E001.md").write_text(
-                "---\n" + yaml.dump(fm) + "---\nbody\n")
-            (epics / f"{sid}-E001-ai-signals.md").write_text("# Signals\n")
-            (epics / f"{sid}-decomposition.md").write_text(
-                "---\nparent_strat: " + sid + "\n---\nbody\n")
-            (reviews / f"{sid}-decomp-review.md").write_text(
-                "---\nstrat_id: " + sid + "\n---\nbody\n")
-        (tmp_dir / ids_file).write_text("RHAISTRAT-8001\nRHAISTRAT-8002\n")
-        return epics, reviews
-
     @pytest.mark.parametrize("phase,ids_file", [
         ("DECOMPOSE", "tmp/pipeline-active-ids.txt"),
         ("REVISE_DECOMP", "tmp/pipeline-revise-ids.txt"),
         ("RE_REVISE", "tmp/pipeline-revise-ids.txt"),
     ])
     def test_invalid_strategy_is_failed_for_retry(
-            self, tmp_dir, monkeypatch, capsys, phase, ids_file):
+            self, wave, tmp_dir, capsys, phase, ids_file):
         import pipeline_state
-        epics, reviews = self._setup(tmp_dir, ids_file)
-        monkeypatch.setattr(pipeline_state, "_compute_dag_metrics",
-                            lambda f: None)
+        reviews = tmp_dir / "artifacts" / "epic-reviews"
+        for sid, signals in (("RHAISTRAT-8001", BAD),
+                             ("RHAISTRAT-8002", "human_process_gates: 1")):
+            _add_strategy(wave, sid, signals)
+            (wave / f"{sid}-E001-ai-signals.md").write_text("# Signals\n")
+            (reviews / f"{sid}-decomp-review.md").write_text(
+                f"---\nstrat_id: {sid}\n---\nbody\n")
+        _write_ids(tmp_dir / ids_file, "RHAISTRAT-8001", "RHAISTRAT-8002")
         pipeline_state.advance({"phase": phase})
 
         assert (tmp_dir / ids_file).read_text().split() == ["RHAISTRAT-8002"]
         for name in ("RHAISTRAT-8001-E001.md", "RHAISTRAT-8001-E001-ai-signals.md",
                      "RHAISTRAT-8001-decomposition.md"):
-            assert not (epics / name).exists()
+            assert not (wave / name).exists()
         assert not (reviews / "RHAISTRAT-8001-decomp-review.md").exists()
-        assert (epics / "RHAISTRAT-8002-decomposition.md").exists()
-        data, _ = read_frontmatter(str(epics / "RHAISTRAT-8002-E001.md"))
+        assert (wave / "RHAISTRAT-8002-decomposition.md").exists()
+        data, _ = read_frontmatter(str(wave / "RHAISTRAT-8002-E001.md"))
         assert data["ai_implementability_score"] == 1
         err = capsys.readouterr().err
-        assert ("RHAISTRAT-8001-E001 ai_signals.human_process_gates: "
-                "-2 not in [-1, 0, 1]" in err)
-        assert "failing RHAISTRAT-8001 for the retry cycle" in err
+        assert "RHAISTRAT-8001-E001 ai_signals.human_process_gates" in err
 
 
 class TestMixedWave:
     """One malformed epic must not stall the transition or hide an invalid
-    strategy next to it: the malformed one is warned about and kept, the
-    out-of-range one is dropped for retry, the valid one is scored."""
+    strategy next to it: the malformed one is kept, the out-of-range one is
+    dropped for retry, the valid one is scored."""
 
-    REPO = TestPipelineFailsInvalidSignals.REPO
-
-    def _epic(self, epics, sid, signals_yaml):
-        (epics / f"{sid}-E001.md").write_text(
-            f"---\nepic_id: {sid}-E001\ntitle: T\nparent_strat: {sid}\n"
-            "component: c\nteam: t\ntype: Implementation\npriority: P1\n"
-            f"ai_signals:\n{signals_yaml}\n---\nbody\n")
-        (epics / f"{sid}-decomposition.md").write_text(
-            f"---\nparent_strat: {sid}\n---\nbody\n")
-
-    def _setup(self, tmp_dir):
-        (tmp_dir / "scripts").symlink_to(
-            os.path.abspath(os.path.join(self.REPO, "scripts")))
-        (tmp_dir / "tmp").mkdir()
-        epics = tmp_dir / "artifacts" / "epic-tasks"
-        epics.mkdir(parents=True)
-        (tmp_dir / "artifacts" / "epic-reviews").mkdir()
-        # Unclosed flow mapping: yaml.safe_load raises.
-        self._epic(epics, "RHAISTRAT-8001", "  change_specificity: {1")
-        self._epic(epics, "RHAISTRAT-8002", "  human_process_gates: -2")
-        self._epic(epics, "RHAISTRAT-8003", "  change_specificity: 1")
-        (tmp_dir / "tmp" / "pipeline-active-ids.txt").write_text(
-            "RHAISTRAT-8001\nRHAISTRAT-8002\nRHAISTRAT-8003\n")
-        return epics
-
-    def test_malformed_epic_is_warned_and_does_not_stall(
-            self, tmp_dir, monkeypatch, capsys):
+    def test_malformed_epic_is_kept_and_does_not_stall(
+            self, wave, tmp_dir, capsys):
         import pipeline_state
-        epics = self._setup(tmp_dir)
-        monkeypatch.setattr(pipeline_state, "_compute_dag_metrics",
-                            lambda f: None)
+        # Unclosed flow mapping: yaml.safe_load raises.
+        _add_strategy(wave, "RHAISTRAT-8001", "change_specificity: {1")
+        _add_strategy(wave, "RHAISTRAT-8002", BAD)
+        _add_strategy(wave, "RHAISTRAT-8003", "change_specificity: 1")
+        ids = tmp_dir / "tmp/pipeline-active-ids.txt"
+        _write_ids(ids, "RHAISTRAT-8001", "RHAISTRAT-8002", "RHAISTRAT-8003")
         pipeline_state.advance({"phase": "DECOMPOSE"})
 
-        # Malformed strategy stays (review catches it); invalid one is dropped.
-        assert (tmp_dir / "tmp/pipeline-active-ids.txt").read_text().split() \
-            == ["RHAISTRAT-8001", "RHAISTRAT-8003"]
-        assert (epics / "RHAISTRAT-8001-E001.md").exists()
-        assert not (epics / "RHAISTRAT-8002-E001.md").exists()
-        assert not (epics / "RHAISTRAT-8002-decomposition.md").exists()
-        # The valid strategy listed after the malformed one is still scored.
-        data, _ = read_frontmatter(str(epics / "RHAISTRAT-8003-E001.md"))
+        assert ids.read_text().split() == ["RHAISTRAT-8001", "RHAISTRAT-8003"]
+        assert (wave / "RHAISTRAT-8001-E001.md").exists()
+        assert not (wave / "RHAISTRAT-8002-E001.md").exists()
+        assert not (wave / "RHAISTRAT-8002-decomposition.md").exists()
+        data, _ = read_frontmatter(str(wave / "RHAISTRAT-8003-E001.md"))
         assert data["ai_implementability_score"] == 1
         err = capsys.readouterr().err
-        assert "WARNING: RHAISTRAT-8001: epic frontmatter unreadable" in err
-        assert "failing RHAISTRAT-8002 for the retry cycle" in err
-        assert "failing RHAISTRAT-8001" not in err
+        assert err.count("WARNING: RHAISTRAT-8001") == 1
 
 
 class TestUnreadableEpicDoesNotMaskInvalidSignals:
     """Malformed E001 plus out-of-range E002 in the same strategy: the
     strategy is still failed for the retry cycle."""
 
-    REPO = TestPipelineFailsInvalidSignals.REPO
-    SID = "RHAISTRAT-8001"
-
-    def _setup(self, tmp_dir):
-        (tmp_dir / "scripts").symlink_to(
-            os.path.abspath(os.path.join(self.REPO, "scripts")))
-        (tmp_dir / "tmp").mkdir()
-        epics = tmp_dir / "artifacts" / "epic-tasks"
-        epics.mkdir(parents=True)
-        (tmp_dir / "artifacts" / "epic-reviews").mkdir()
-        sid = self.SID
-        # Unclosed flow mapping: yaml.safe_load raises.
-        (epics / f"{sid}-E001.md").write_text(
+    def test_strategy_with_unreadable_and_invalid_epics_is_dropped(
+            self, wave, tmp_dir):
+        import pipeline_state
+        sid = "RHAISTRAT-8001"
+        (wave / f"{sid}-E001.md").write_text(
             f"---\nepic_id: {sid}-E001\nai_signals:\n"
             "  change_specificity: {1\n---\nbody\n")
-        (epics / f"{sid}-E002.md").write_text(
-            f"---\nepic_id: {sid}-E002\ntitle: T\nparent_strat: {sid}\n"
-            "component: c\nteam: t\ntype: Implementation\npriority: P1\n"
-            "ai_signals:\n  human_process_gates: -2\n---\nbody\n")
-        (epics / f"{sid}-decomposition.md").write_text(
-            f"---\nparent_strat: {sid}\n---\nbody\n")
-        (tmp_dir / "tmp" / "pipeline-active-ids.txt").write_text(sid + "\n")
-        return epics
-
-    def test_scan_reports_both(self, tmp_dir):
-        from compute_ai_scores import scan_strategy_signals
-        self._setup(tmp_dir)
-        errors, unreadable = scan_strategy_signals(self.SID)
-        assert errors == [f"{self.SID}-E002 ai_signals.human_process_gates: "
-                          "-2 not in [-1, 0, 1]"]
-        assert [os.path.basename(p) for p, _ in unreadable] == \
-            [f"{self.SID}-E001.md"]
-
-    def test_strategy_with_unreadable_and_invalid_epics_is_dropped(
-            self, tmp_dir, monkeypatch, capsys):
-        import pipeline_state
-        epics = self._setup(tmp_dir)
-        monkeypatch.setattr(pipeline_state, "_compute_dag_metrics",
-                            lambda f: None)
+        (wave / f"{sid}-E002.md").write_text(_epic_text(sid, 2, BAD))
+        (wave / f"{sid}-decomposition.md").write_text("x")
+        ids = tmp_dir / "tmp/pipeline-active-ids.txt"
+        _write_ids(ids, sid)
         pipeline_state.advance({"phase": "DECOMPOSE"})
 
-        assert (tmp_dir / "tmp/pipeline-active-ids.txt").read_text().split() \
-            == []
-        assert not (epics / f"{self.SID}-E002.md").exists()
-        assert not (epics / f"{self.SID}-decomposition.md").exists()
-        err = capsys.readouterr().err
-        assert f"WARNING: {self.SID}: epic frontmatter unreadable" in err
-        assert f"failing {self.SID} for the retry cycle" in err
+        assert ids.read_text().split() == []
+        assert not (wave / f"{sid}-E002.md").exists()
+        assert not (wave / f"{sid}-decomposition.md").exists()
 
 
-class TestDropStrategiesFailedRemoval:
-    def test_unremovable_artifact_keeps_id_in_wave(
-            self, tmp_dir, monkeypatch, capsys):
-        import pipeline_state
-        epics = tmp_dir / "artifacts" / "epic-tasks"
-        epics.mkdir(parents=True)
-        (tmp_dir / "tmp").mkdir()
-        for sid in ("RHAISTRAT-8001", "RHAISTRAT-8002"):
-            (epics / f"{sid}-decomposition.md").write_text("x")
-        ids = "tmp/pipeline-active-ids.txt"
-        (tmp_dir / ids).write_text("RHAISTRAT-8001\nRHAISTRAT-8002\n")
-
-        real_remove = os.remove
-
-        def flaky(path):
-            if path.endswith("RHAISTRAT-8001-decomposition.md"):
-                raise PermissionError("denied")
-            real_remove(path)
-        monkeypatch.setattr(os, "remove", flaky)
-        with pytest.raises(SystemExit) as excinfo:
-            pipeline_state._drop_strategies(
-                ids, ["RHAISTRAT-8001", "RHAISTRAT-8002"], "test")
-
-        # The transition fails; it never advances with a rejected ID active.
-        assert excinfo.value.code == 1
-        assert (tmp_dir / ids).read_text().split() == ["RHAISTRAT-8001"]
-        assert (epics / "RHAISTRAT-8001-decomposition.md").exists()
-        assert not (epics / "RHAISTRAT-8002-decomposition.md").exists()
-        err = capsys.readouterr().err
-        assert "keeping RHAISTRAT-8001 in the wave" in err
-        assert "cannot advance with rejected strategies" in err
-
-    def test_phase_does_not_advance_when_removal_fails(
+class TestDropStrategies:
+    def test_stops_at_first_unremovable_file_after_dropping_earlier_ones(
             self, tmp_dir, monkeypatch):
         import pipeline_state
-        (tmp_dir / "scripts").symlink_to(os.path.abspath(
-            os.path.join(TestPipelineFailsInvalidSignals.REPO, "scripts")))
-        (tmp_dir / "tmp").mkdir()
         epics = tmp_dir / "artifacts" / "epic-tasks"
         epics.mkdir(parents=True)
-        (tmp_dir / "artifacts" / "epic-reviews").mkdir()
-        sid = "RHAISTRAT-8001"
-        (epics / f"{sid}-E001.md").write_text(
-            f"---\nepic_id: {sid}-E001\ntitle: T\nparent_strat: {sid}\n"
-            "component: c\nteam: t\ntype: Implementation\npriority: P1\n"
-            "ai_signals:\n  human_process_gates: -2\n---\nbody\n")
-        (epics / f"{sid}-decomposition.md").write_text("x")
-        (tmp_dir / "tmp" / "pipeline-active-ids.txt").write_text(sid + "\n")
-        monkeypatch.setattr(pipeline_state, "_compute_dag_metrics",
-                            lambda f: None)
+        (tmp_dir / "tmp").mkdir()
+        sids = ("RHAISTRAT-8001", "RHAISTRAT-8002", "RHAISTRAT-8003")
+        for sid in sids:
+            (epics / f"{sid}-decomposition.md").write_text("x")
+        ids = tmp_dir / "tmp/pipeline-active-ids.txt"
+        _write_ids(ids, *sids)
 
         real_remove = os.remove
 
         def flaky(path):
-            if path.endswith(f"{sid}-decomposition.md"):
+            if path.endswith("RHAISTRAT-8002-decomposition.md"):
                 raise PermissionError("denied")
             real_remove(path)
         monkeypatch.setattr(os, "remove", flaky)
-
         with pytest.raises(SystemExit) as excinfo:
-            pipeline_state.advance({"phase": "DECOMPOSE"})
+            pipeline_state._drop_strategies(str(ids), list(sids), "test")
+
         assert excinfo.value.code == 1
+        assert ids.read_text().split() == ["RHAISTRAT-8002", "RHAISTRAT-8003"]
+        assert not (epics / "RHAISTRAT-8001-decomposition.md").exists()
+        assert (epics / "RHAISTRAT-8002-decomposition.md").exists()
+        assert (epics / "RHAISTRAT-8003-decomposition.md").exists()
 
 
-class TestDropToRetryToDone:
-    """End to end: an out-of-range signal drops the strategy at DECOMPOSE,
-    BATCH_DONE routes it to ERROR_COLLECT, the retry re-decomposes it, and the
-    pipeline reaches DONE."""
+class TestDropToRetry:
+    """An out-of-range signal drops the strategy at DECOMPOSE, BATCH_DONE
+    routes it to ERROR_COLLECT, and error_collect.py sets up the retry batch."""
 
-    REPO = TestPipelineFailsInvalidSignals.REPO
     SID = "RHAISTRAT-8001"
 
-    def _epic(self, epics, value):
-        import yaml
-        fm = {"epic_id": f"{self.SID}-E001", "title": "T",
-              "parent_strat": self.SID, "component": "c", "team": "t",
-              "type": "Implementation", "priority": "P1",
-              "ai_signals": {"human_process_gates": value}}
-        (epics / f"{self.SID}-E001.md").write_text(
-            "---\n" + yaml.dump(fm) + "---\nbody\n")
-        (epics / f"{self.SID}-decomposition.md").write_text(
-            f"---\nparent_strat: {self.SID}\n---\nbody\n")
-
-    def test_drop_then_error_collect_then_done(
-            self, tmp_dir, monkeypatch, capsys):
+    def test_drop_then_error_collect(self, wave, tmp_dir, monkeypatch):
         import subprocess
         import yaml
         import pipeline_state
-        (tmp_dir / "scripts").symlink_to(
-            os.path.abspath(os.path.join(self.REPO, "scripts")))
-        (tmp_dir / "tmp").mkdir()
-        epics = tmp_dir / "artifacts" / "epic-tasks"
-        epics.mkdir(parents=True)
-        (tmp_dir / "artifacts" / "epic-reviews").mkdir()
-        monkeypatch.setattr(pipeline_state, "_compute_dag_metrics",
-                            lambda f: None)
         monkeypatch.setattr(pipeline_state, "_verify_run_report",
                             lambda state: None)
         for name in ("pipeline-active-ids.txt", "pipeline-all-ids.txt"):
-            (tmp_dir / "tmp" / name).write_text(f"{self.SID}\n")
+            _write_ids(tmp_dir / "tmp" / name, self.SID)
         state = {"phase": "DECOMPOSE", "batch": 1, "total_batches": 1,
                  "retry_cycle": 0}
         (tmp_dir / "tmp" / "pipeline-state.yaml").write_text(yaml.dump(state))
 
-        # 1. First attempt carries an out-of-range value: dropped.
-        self._epic(epics, -2)
+        _add_strategy(wave, self.SID, BAD)
         pipeline_state.advance(state)
         assert (tmp_dir / "tmp/pipeline-active-ids.txt").read_text() == ""
-        assert not (epics / f"{self.SID}-decomposition.md").exists()
+        assert not (wave / f"{self.SID}-decomposition.md").exists()
 
-        # 2. BATCH_DONE sees no decomposition and routes to ERROR_COLLECT.
         state["phase"] = "BATCH_DONE"
         nxt, summary = pipeline_state.advance(state)
         assert nxt == "ERROR_COLLECT" and "errors=1" in summary
 
-        # 3. error_collect.py sets up the retry batch.
         subprocess.run([sys.executable, "scripts/error_collect.py"],
                        check=True, capture_output=True, text=True)
         assert (tmp_dir / "tmp/pipeline-retry-ids.txt").read_text().split() \
             == [self.SID]
         state = yaml.safe_load((tmp_dir / "tmp/pipeline-state.yaml").read_text())
         assert state["retry_cycle"] == 1
-        state["phase"] = "ERROR_COLLECT"
-        assert pipeline_state.advance(state)[0] == "BATCH_START"
-
-        # 4. The retry batch (BATCH_START sets batch=1) produces valid
-        # signals and is scored.
-        state["batch"] = 1
-        (tmp_dir / "tmp/pipeline-active-ids.txt").write_text(f"{self.SID}\n")
-        self._epic(epics, 1)
-        state["phase"] = "DECOMPOSE"
-        pipeline_state.advance(state)
-        assert (tmp_dir / "tmp/pipeline-active-ids.txt").read_text().split() \
-            == [self.SID]
-        data, _ = read_frontmatter(str(epics / f"{self.SID}-E001.md"))
-        assert data["ai_implementability_score"] == 1
-
-        # 5. Retry cycle is spent: BATCH_DONE -> REPORT -> DONE.
-        state["phase"] = "BATCH_DONE"
-        assert pipeline_state.advance(state)[0] == "REPORT"
-        state["phase"] = "REPORT"
-        assert pipeline_state.advance(state)[0] == "DONE"

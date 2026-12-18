@@ -119,15 +119,14 @@ def test_artifact_contract_key_sets_match_schemas(epic_creator_dir):
     assert ns["EPIC_TOP"] == set(epic)
     assert ns["SUM_TOP"] == set(SCHEMAS["decomp-summary"])
     assert ns["REV_TOP"] == set(SCHEMAS["decomp-review"])
-    assert ns["AI_F"] == list(epic["ai_signals"]["fields"])
-    assert ns["AI_E"] == {k: v["enum"]
+    assert ns["AI_F"] == {k: v["enum"]
                           for k, v in epic["ai_signals"]["fields"].items()}
     assert ns["INV_F"] == {k: v["enum"]
                            for k, v in epic["investigation_signals"]["fields"].items()}
     assert ns["GFI_F"] == set(epic["gate_failure_impact"]["fields"])
     assert ns["EPIC_REQ_STR"] == [k for k, v in epic.items()
                                   if v.get("required") and v["type"] == "string"]
-    for name in ("EPIC_TOP", "SUM_TOP", "REV_TOP", "AI_F", "AI_E", "INV_F", "GFI_F",
+    for name in ("EPIC_TOP", "SUM_TOP", "REV_TOP", "AI_F", "INV_F", "GFI_F",
                  "EPIC_REQ_STR"):
         assert ns[name], f"{name} derived empty"
     assert {"repository_key", "repository_resolution"} <= ns["EPIC_TOP"]

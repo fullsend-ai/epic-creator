@@ -259,24 +259,21 @@ def _run_script(cmd):
 
 
 def _drop_strategies(ids_file, dropped, reason):
-    """Remove strategies from a wave's ID file and delete their artifacts.
+    """Delete rejected strategies' artifacts, then drop them from the wave's ID file.
 
-    BATCH_DONE treats a missing decomposition as an error and routes the
-    strategy to the retry cycle. Without the deletion, artifacts left by a
-    previous run (or by the rejected attempt itself) would carry on as if
-    nothing failed. Per-epic files go too: a retry that decomposes into
-    fewer epics must not leave the extras behind to be picked up by the epic
-    globs in check_epics and _scan_epics.
+    The decomposition goes first so BATCH_DONE routes the strategy to the
+    retry cycle. Per-epic files go too: a retry that decomposes into fewer
+    epics must not leave the extras behind for the epic globs in check_epics
+    and _scan_epics. Exits 1 at the first file that cannot be removed; a
+    rerun re-detects any strategy whose invalid epic survived.
     """
     from repository_resolution import epic_artifact_files
-    kept = []
     for strat_id in dropped:
         stale_files = [
             f"artifacts/epic-tasks/{strat_id}-decomposition.md",
             f"artifacts/epic-reviews/{strat_id}-decomp-review.md",
             *epic_artifact_files(strat_id),
         ]
-        failed = False
         for stale in stale_files:
             if not os.path.exists(stale):
                 continue
@@ -285,41 +282,13 @@ def _drop_strategies(ids_file, dropped, reason):
             except OSError as exc:
                 print(f"ERROR: could not remove {stale} ({reason}): {exc}",
                       file=sys.stderr)
-                failed = True
-                continue
+                sys.exit(1)
             print(f"  removed stale {stale} ({reason})", file=sys.stderr)
-        if failed:
-            # The ID file is rewritten only after the deletions: a strategy
-            # whose artifacts survived stays in the wave, because dropping
-            # it would let BATCH_DONE see the surviving decomposition and
-            # skip the retry.
-            print(f"ERROR: keeping {strat_id} in the wave: its artifacts "
-                  "were not all removed", file=sys.stderr)
-            kept.append(strat_id)
-    removed = set(dropped) - set(kept)
-    _write_ids(ids_file, [i for i in _read_ids(ids_file) if i not in removed])
-    if kept:
-        # Fail the transition: advancing with a rejected strategy still in
-        # the wave would send it to review or decomposition anyway.
-        print("ERROR: cannot advance with rejected strategies still active: "
-              f"{' '.join(kept)}; remove their artifacts and re-run",
-              file=sys.stderr)
-        sys.exit(1)
+        _write_ids(ids_file, [i for i in _read_ids(ids_file) if i != strat_id])
 
 
 def _compute_ai_scores(ids_file):
-    """Compute AI implementability scores from signal values in epic frontmatter.
-
-    Signal values are agent-typed. compute_ai_scores.py checks them against
-    the schema and exits 1, naming the epic, field and value, when one is
-    out of range; it scores no epic of that strategy. Such a strategy fails
-    here: it is dropped from the wave and its artifacts removed, so the retry
-    cycle re-decomposes it and an out-of-range value never reaches review,
-    submission or the eval judges. Any other non-zero exit is reported, and
-    the transition proceeds as before. An epic whose frontmatter cannot be
-    read is warned about and left to the review phase, like the defects
-    _compute_dag_metrics reports; it never stalls the transition.
-    """
+    """Score epics; drop strategies with out-of-range signal values for the retry cycle."""
     ids = _read_ids(ids_file)
     if not ids:
         return
@@ -333,25 +302,16 @@ def _compute_ai_scores(ids_file):
     invalid = []
     for strat_id in ids:
         errors, unreadable = scan_strategy_signals(strat_id)
-        # An unreadable epic is a decomposition defect for the review phase
-        # to catch, not a reason to stall the transition (see
-        # _compute_dag_metrics), and it must not hide an out-of-range value
-        # in another epic of the strategy: only out-of-range values fail a
-        # strategy.
-        for path, exc in unreadable:
-            print(f"WARNING: {strat_id}: epic frontmatter unreadable "
-                  f"({path}: {type(exc).__name__}: {exc}); not checked for "
-                  "out-of-range signal values", file=sys.stderr)
         if errors:
             invalid.append(strat_id)
+        elif unreadable:
+            path, exc = unreadable[0]
+            print(f"WARNING: {strat_id}: unreadable epic frontmatter "
+                  f"({path}: {type(exc).__name__}: {exc})", file=sys.stderr)
     if invalid:
-        print("ERROR: out-of-range signal values (see above); failing "
+        print("ERROR: out-of-range signal values; failing "
               f"{' '.join(invalid)} for the retry cycle", file=sys.stderr)
         _drop_strategies(ids_file, invalid, "invalid signal values")
-    else:
-        print("WARNING: compute_ai_scores.py exited "
-              f"{result.returncode}: some epics may be left unscored",
-              file=sys.stderr)
 
 
 def _verify_run_report(state):
@@ -428,7 +388,7 @@ def _verify_resolutions(dry_run):
     if dry_run:
         return f"verify {len(ids)} resolutions"
     from repository_resolution import (ResolutionError, SourceError,
-                                       verify_strategy)
+                                       epic_artifact_files, verify_strategy)
     try:
         records = [verify_strategy(strat_id) for strat_id in ids]
     except (SourceError, ResolutionError, OSError, ValueError) as e:
@@ -443,10 +403,26 @@ def _verify_resolutions(dry_run):
         for error in record["errors"]:
             print(f"  {record['strat_id']}: {error}", file=sys.stderr)
     if invalid:
-        # Without the artifact removal, artifacts left by a previous run
-        # would make a rejected resolution report as a pass.
-        _drop_strategies("tmp/pipeline-active-ids.txt", invalid,
-                         "resolution rejected")
+        _write_ids("tmp/pipeline-active-ids.txt",
+                   [i for i in ids if i not in invalid])
+        # Remove stale decomposition/review artifacts for dropped strategies:
+        # BATCH_DONE treats a missing decomposition as an error and routes
+        # the strategy to the retry cycle. Without this, artifacts left by
+        # a previous run would make a rejected resolution report as a pass.
+        # Per-epic files go too: a retry that decomposes into fewer epics
+        # must not leave the extras behind to be picked up by the epic
+        # globs in check_epics and _scan_epics.
+        for strat_id in invalid:
+            stale_files = [
+                f"artifacts/epic-tasks/{strat_id}-decomposition.md",
+                f"artifacts/epic-reviews/{strat_id}-decomp-review.md",
+                *epic_artifact_files(strat_id),
+            ]
+            for stale in stale_files:
+                if os.path.exists(stale):
+                    os.remove(stale)
+                    print(f"  removed stale {stale} (resolution rejected)",
+                          file=sys.stderr)
     return f"verified={len(ids) - len(invalid)} invalid={len(invalid)}"
 
 
