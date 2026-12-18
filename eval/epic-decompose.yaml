@@ -262,7 +262,7 @@ judges:
       - schema parity with artifact_utils.SCHEMAS for epic-task,
         decomp-summary and decomp-review: required fields,
         enums, the parent_strat / jira_key patterns, int-typed signal values,
-        investigation_signals value enums, and unknown top-level or
+        ai_signals / investigation_signals value enums, and unknown top-level or
         nested keys (validate(), _validate_field);
       - identity: epic_id equals the filename stem and is unique, parent_strat
         equals the case's strat_id (workloads/policies/rhai/v1/decompose.md, Step 8b). submit.py builds
@@ -302,10 +302,10 @@ judges:
       - A3: the epic_count failure message now prints the counts actually
         allowed rather than len(epics), which the check does not use.
 
-      Deliberately NOT here: the +1/0/-1 domain restriction on ai_signals
-      (workloads/policies/rhai/v1/decompose.md, Step 6) and any score arithmetic — those are semantic and
-      belong to dag_valid. This judge asserts exactly what artifact_utils.SCHEMAS
-      enforces, i.e. what submit.py will accept.
+      Deliberately NOT here: any score arithmetic — that is semantic and
+      belongs to dag_valid. This judge asserts exactly what
+      artifact_utils.SCHEMAS enforces (including the ai_signals +1/0/-1 enum),
+      i.e. what submit.py will accept.
 
       Key sets are derived, not copied: the allowed top-level keys of the epic,
       summary and review frontmatter, the ai_signals / investigation_signals
@@ -362,8 +362,9 @@ judges:
       EPIC_TOP = set(EPIC_S)
       EPIC_REQ_STR = [k for k, v in EPIC_S.items()
                       if v.get("required") and v.get("type") == "string"]
-      AI_F = list(EPIC_S["ai_signals"]["fields"])
       # field -> allowed values (None: the schema sets no enum)
+      AI_F = {k: v.get("enum")
+              for k, v in EPIC_S["ai_signals"]["fields"].items()}
       INV_F = {k: v.get("enum")
                for k, v in EPIC_S["investigation_signals"]["fields"].items()}
       GFI_F = set(EPIC_S["gate_failure_impact"]["fields"])
@@ -562,6 +563,10 @@ judges:
                   if k in ai and not isint(ai[k]):
                       probs.append("%s: ai_signals.%s is %r, expected int"
                                    % (name, k, ai[k]))
+                  elif (k in ai and AI_F[k] is not None
+                        and ai[k] not in AI_F[k]):
+                      probs.append("%s: ai_signals.%s=%s not in %s"
+                                   % (name, k, ai[k], AI_F[k]))
           if isinstance(inv, dict):
               for k in sorted(set(inv) - set(INV_F)):
                   probs.append("%s: unknown investigation_signals field '%s'"
@@ -667,10 +672,9 @@ judges:
          total >= 2 and cluster == 0 and human == 0 -> High; else Medium) and
          dispatches on `type` exactly as compute_for_epic does.
       2. Null score/class. The old check tolerated None, so a mid-loop abort in
-         compute_ai_scores.py (its non-zero exit is discarded by
-         pipeline_state.py) left every epic at ai_implementability: null
-         and still returned True. Score and class must now equal the recomputed
-         values.
+         compute_ai_scores.py left every epic at
+         ai_implementability: null and still returned True. Score and class
+         must now equal the recomputed values.
       3. Signal domains. ai_signals values must be +1/0/-1
          (workloads/policies/rhai/v1/decompose.md, Step 6); investigation_signals must respect the schema
          enums (artifact_utils.py). An out-of-domain value silently

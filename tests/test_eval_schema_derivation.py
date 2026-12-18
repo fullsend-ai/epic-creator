@@ -119,7 +119,8 @@ def test_artifact_contract_key_sets_match_schemas(epic_creator_dir):
     assert ns["EPIC_TOP"] == set(epic)
     assert ns["SUM_TOP"] == set(SCHEMAS["decomp-summary"])
     assert ns["REV_TOP"] == set(SCHEMAS["decomp-review"])
-    assert ns["AI_F"] == list(epic["ai_signals"]["fields"])
+    assert ns["AI_F"] == {k: v["enum"]
+                          for k, v in epic["ai_signals"]["fields"].items()}
     assert ns["INV_F"] == {k: v["enum"]
                            for k, v in epic["investigation_signals"]["fields"].items()}
     assert ns["GFI_F"] == set(epic["gate_failure_impact"]["fields"])
@@ -171,6 +172,14 @@ def test_artifact_contract_accepts_repository_keys(epic_creator_dir):
     ok, msg = _run("artifact_contract", _outputs(_epic_frontmatter(
         repository_key=None, repository_resolution=None)))[0]
     assert ok, msg
+
+
+def test_artifact_contract_rejects_out_of_enum_ai_signal(epic_creator_dir):
+    fm = _epic_frontmatter()
+    fm["ai_signals"]["human_process_gates"] = -2
+    ok, msg = _run("artifact_contract", _outputs(fm))[0]
+    assert ok is False
+    assert "ai_signals.human_process_gates=-2 not in [-1, 0, 1]" in msg
 
 
 def test_artifact_contract_still_rejects_unknown_key(epic_creator_dir):

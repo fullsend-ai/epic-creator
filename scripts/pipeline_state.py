@@ -258,8 +258,37 @@ def _run_script(cmd):
     return result.stdout.strip()
 
 
+def _drop_strategies(ids_file, dropped, reason):
+    """Delete rejected strategies' artifacts, then drop them from the wave's ID file.
+
+    The decomposition goes first so BATCH_DONE routes the strategy to the
+    retry cycle. Per-epic files go too: a retry that decomposes into fewer
+    epics must not leave the extras behind for the epic globs in check_epics
+    and _scan_epics. Exits 1 at the first file that cannot be removed; a
+    rerun re-detects any strategy whose invalid epic survived.
+    """
+    from repository_resolution import epic_artifact_files
+    for strat_id in dropped:
+        stale_files = [
+            f"artifacts/epic-tasks/{strat_id}-decomposition.md",
+            f"artifacts/epic-reviews/{strat_id}-decomp-review.md",
+            *epic_artifact_files(strat_id),
+        ]
+        for stale in stale_files:
+            if not os.path.exists(stale):
+                continue
+            try:
+                os.remove(stale)
+            except OSError as exc:
+                print(f"ERROR: could not remove {stale} ({reason}): {exc}",
+                      file=sys.stderr)
+                sys.exit(1)
+            print(f"  removed stale {stale} ({reason})", file=sys.stderr)
+        _write_ids(ids_file, [i for i in _read_ids(ids_file) if i != strat_id])
+
+
 def _compute_ai_scores(ids_file):
-    """Compute AI implementability scores from signal values in epic frontmatter."""
+    """Score epics; drop strategies with out-of-range signal values for the retry cycle."""
     ids = _read_ids(ids_file)
     if not ids:
         return
@@ -267,6 +296,24 @@ def _compute_ai_scores(ids_file):
     result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
     if result.stderr:
         print(result.stderr, file=sys.stderr)
+    if result.returncode == 0:
+        return
+    from compute_ai_scores import scan_strategy_signals
+    invalid = []
+    for strat_id in ids:
+        errors, unreadable = scan_strategy_signals(strat_id)
+        if errors:
+            invalid.append(strat_id)
+            for err in errors:
+                print(f"ERROR: {strat_id}: {err}", file=sys.stderr)
+        elif unreadable:
+            path, exc = unreadable[0]
+            print(f"WARNING: {strat_id}: unreadable epic frontmatter "
+                  f"({path}: {type(exc).__name__}: {exc})", file=sys.stderr)
+    if invalid:
+        print("ERROR: out-of-range signal values; failing "
+              f"{' '.join(invalid)} for the retry cycle", file=sys.stderr)
+        _drop_strategies(ids_file, invalid, "invalid signal values")
 
 
 def _verify_run_report(state):
@@ -299,7 +346,8 @@ def _compute_dag_metrics(ids_file):
     epic files or summary, an unreadable file, an epic with no frontmatter, a
     summary that cannot be written, or a dependency cycle); the script names
     each one and leaves its summary unchanged. The transition
-    still proceeds, as it does when compute_ai_scores.py fails: those cases
+    still proceeds (unlike an out-of-range signal value in
+    _compute_ai_scores, which fails the strategy): those cases
     are decomposition defects, and the review phase that runs next is where
     the pipeline catches them (and revise where it fixes them). Holding the
     transition here would stall the pipeline on exactly the cases it exists

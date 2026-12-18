@@ -62,7 +62,9 @@ Phase completion is detected purely from **artifact sentinels on disk**
 (`check_decompose_progress.py`): strat file existence, `decompose_complete: true`, review
 `score`, `revised` non-None. Between decompose/revise and review,
 `scripts/compute_ai_scores.py` deterministically derives `ai_implementability` /
-`ai_implementability_score` from agent-scored signals (agents must not set these), and
+`ai_implementability_score` from agent-scored signals (agents must not set these; a
+signal value outside the schema enum fails that strategy, which is dropped for the
+retry batch instead of reaching review), and
 `scripts/compute_dag_metrics.py` derives the summary's `epic_count` and `critical_path_length`
 from the epic files (agent-typed values are provisional).
 
