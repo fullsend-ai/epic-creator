@@ -129,8 +129,8 @@ class TestPolicyPaths:
         (wdir / "_schema" / "workload.schema.json").write_text(
             '{"type": "object"}')
         # The .. chain resolves through real directories, and the
-        # escaped-to file must exist: the digest is computed before the
-        # confinement check.
+        # escaped-to file exists on disk: refusal happens whether or not
+        # the target is readable.
         (wdir / "policies" / "rhai" / "v1").mkdir(parents=True)
         (tmp_path / "outside.md").write_text("escaped policy\n")
         (wdir / "escape.yaml").write_text(yaml.dump({
@@ -140,6 +140,28 @@ class TestPolicyPaths:
             "submission": {"project": "RHAI"},
             "planning": {"decompose":
                          "workloads/policies/rhai/v1/../../../../outside.md"},
+        }))
+        with pytest.raises(ValueError, match="escapes"):
+            load_registry(wdir)
+
+    def test_policy_path_escape_checked_before_read(self, tmp_path,
+                                                    monkeypatch):
+        """AISDLC-991 WI-03: containment is validated BEFORE the file is
+        read for the digest — an escaping path that does not exist
+        reports "escapes", not "policy not found"."""
+        monkeypatch.chdir(tmp_path)
+        wdir = tmp_path / "workloads"
+        (wdir / "_schema").mkdir(parents=True)
+        (wdir / "_schema" / "workload.schema.json").write_text(
+            '{"type": "object"}')
+        (wdir / "policies" / "rhai" / "v1").mkdir(parents=True)
+        (wdir / "escape.yaml").write_text(yaml.dump({
+            "id": "escape", "schema_version": 1, "version": 1,
+            "source": {"project": "P", "issue_type": "T",
+                       "id_pattern": "^P-\\d+$"},
+            "submission": {"project": "RHAI"},
+            "planning": {"decompose":
+                         "workloads/policies/rhai/v1/../../../../nope.md"},
         }))
         with pytest.raises(ValueError, match="escapes"):
             load_registry(wdir)
