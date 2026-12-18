@@ -148,31 +148,34 @@ def load_registry(workloads_dir: pathlib.Path = WORKLOADS_DIR) -> dict:
         # Policy paths are followed as instructions ($POLICY_FILE) —
         # confine them under workloads/policies no matter what the
         # descriptor says (the schema pattern is the first line of
-        # defense; this is the second).
+        # defense; this is the second). Containment is validated BEFORE
+        # the file is read (AISDLC-991 WI-03): an escaping path is
+        # refused without ever opening it, and only a contained-but-
+        # missing policy reports "policy not found". One pass over
+        # POLICY_KEYS digests every policy and parses the scoring policy
+        # (code-enforced thresholds read from there, not duplicated in
+        # the descriptor) instead of re-reading the file in a second
+        # loop.
         policies_root = (pathlib.Path(workloads_dir) / "policies").resolve()
         for pk in POLICY_KEYS:
             pp = data.get("planning", {}).get(pk)
-            if pp:
-                data[f"_digest_{pk}"] = _policy_digest(pp)
-                if not pathlib.Path(pp).resolve().is_relative_to(
-                        policies_root):
-                    raise ValueError(
-                        f"workload {wid}: policy path {pp!r} escapes "
-                        f"{policies_root}")
-        # parse the scoring policy once: code-enforced thresholds
-        # (pass_score, zero_fails) read from here, not duplicated in
-        # the descriptor
-        scoring_path = data.get("planning", {}).get("scoring")
-        if scoring_path:
-            scoring = yaml.safe_load(
-                pathlib.Path(scoring_path).read_text()) or {}
-            pass_score = scoring.get("pass_score")
-            if not isinstance(pass_score, int) or isinstance(pass_score, bool) \
-                    or pass_score < 1:
+            if not pp:
+                continue
+            resolved = pathlib.Path(pp).resolve()
+            if not resolved.is_relative_to(policies_root):
                 raise ValueError(
-                    f"workload {wid}: scoring pass_score must be a positive "
-                    f"integer, got {pass_score!r}")
-            data["_scoring"] = scoring
+                    f"workload {wid}: policy path {pp!r} escapes "
+                    f"{policies_root}")
+            data[f"_digest_{pk}"] = _policy_digest(resolved)
+            if pk == "scoring":
+                scoring = yaml.safe_load(resolved.read_text()) or {}
+                pass_score = scoring.get("pass_score")
+                if not isinstance(pass_score, int) or isinstance(pass_score, bool) \
+                        or pass_score < 1:
+                    raise ValueError(
+                        f"workload {wid}: scoring pass_score must be a "
+                        f"positive integer, got {pass_score!r}")
+                data["_scoring"] = scoring
         by_id[wid] = data
         bindings[key] = wid
     if not by_id:
