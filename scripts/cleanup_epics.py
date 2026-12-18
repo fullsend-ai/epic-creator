@@ -39,6 +39,7 @@ from jira_utils import (
     do_transition,
     remove_labels,
 )
+from submit import _journal_append, _now_iso
 
 # Legacy fallbacks (pre-ADR single-workload values)
 LEGACY_PROJECT = "RHAI"
@@ -162,6 +163,17 @@ def cleanup_strategy(server, user, token, strat_id, target,
 
             _clear_parent(server, user, token, key)
             print(f"  Unlinked {key} from {strat_id}")
+            # Revoke the journal's knowledge of this create (AISDLC-991
+            # WI-06): without a revoke record, a later submit's recovery
+            # would adopt this closed epic — or reconcile would re-find
+            # it by summary — instead of creating fresh on
+            # re-decomposition. Recorded only after the Jira mutations
+            # succeed; --dry-run never reaches here.
+            _journal_append(strat_id, {
+                "stage": "revoke", "strat_id": strat_id,
+                "jira_key": key, "title": summary,
+                "ts": _now_iso()})
+            print(f"  Revoked journal record for {key}")
             cleaned += 1
         except Exception as e:
             print(f"  ERROR on {key}: {e}", file=sys.stderr)

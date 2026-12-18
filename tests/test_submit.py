@@ -1701,6 +1701,63 @@ class TestJournalRecovery:
         assert receipt["title"] == plan[0]["title"]
 
 
+class TestJournalRevocation:
+    """AISDLC-991 WI-06: cleanup_epics records a revoke per cleaned epic;
+    recovery never re-adopts a revoked key and reconcile never re-finds
+    it — re-decomposition creates fresh."""
+
+    def _plan(self, epic_count=1):
+        _setup_strategy(epic_count=epic_count)
+        epics = _scan_epics("artifacts", "RHAISTRAT-9999")
+        return _build_plan(epics, set())
+
+    def test_revoked_receipt_not_adopted_creates_fresh(self, tmp_dir):
+        """A receipt whose key was revoked by cleanup: recovery refuses
+        it and the create runs fresh."""
+        plan = self._plan()
+        import submit as S
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "receipt", "epic_id": "RHAISTRAT-9999-E001",
+            "jira_key": "RHAI-501", "title": plan[0]["title"], "ts": "t"})
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "revoke", "strat_id": "RHAISTRAT-9999",
+            "jira_key": "RHAI-501", "title": plan[0]["title"], "ts": "t2"})
+        with patch("submit.create_issue", return_value="RHAI-777") as c, \
+             patch("submit.markdown_to_adf", return_value={}):
+            id_map, errors = _create_epics("s", "u", "t", plan,
+                                           "RHAISTRAT-9999")
+        c.assert_called_once()
+        assert errors == 0
+        assert id_map["RHAISTRAT-9999-E001"] == "RHAI-777"
+
+    def test_reconcile_supersedes_when_only_match_is_revoked(self, tmp_dir):
+        """The search's only exact-summary match is a revoked (closed)
+        epic: reconcile supersedes the intent, never adopting it."""
+        plan = self._plan()
+        import submit as S
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "intent", "strat_id": "RHAISTRAT-9999",
+            "epic_id": "RHAISTRAT-9999-E001", "title": plan[0]["title"],
+            "project": S.TARGET_PROJECT, "issue_type": S.TARGET_ISSUE_TYPE,
+            "parent": "RHAISTRAT-9999", "ts": "t"})
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "revoke", "strat_id": "RHAISTRAT-9999",
+            "jira_key": "RHAI-42", "title": plan[0]["title"], "ts": "t2"})
+        with patch("jira_utils.search_issues_page", return_value=(
+                [{"key": "RHAI-42",
+                  "fields": {"summary": plan[0]["title"],
+                             "parent": {"key": "RHAISTRAT-9999"},
+                             "project": {"key": S.TARGET_PROJECT}}}], None)), \
+             patch("submit.create_issue", return_value="RHAI-888") as c, \
+             patch("submit.markdown_to_adf", return_value={}):
+            id_map, errors = _create_epics("s", "u", "t", plan,
+                                           "RHAISTRAT-9999")
+        c.assert_called_once()
+        assert id_map["RHAISTRAT-9999-E001"] == "RHAI-888"
+        stages = [r["stage"] for r in S._journal_read("RHAISTRAT-9999")]
+        assert "supersede" in stages
+
+
 class TestLiveSourceRecheckEdgeCases:
     """E6/E8 pins the recheck's refusal surface beyond description
     mode."""
