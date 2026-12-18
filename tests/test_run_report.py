@@ -1052,6 +1052,37 @@ class TestGeneratorHardening:
         assert victim.read_text() == "keep me\n"
         assert "symlink" in capsys.readouterr().err
 
+    def test_write_report_refuses_symlinked_ancestor(self, workdir):
+        outside = workdir / "outside"
+        outside.mkdir()
+        shutil.rmtree(workdir / "artifacts")
+        (workdir / "artifacts").symlink_to(outside)
+        with pytest.raises(grr.ArtifactError, match="artifacts is a symlink"):
+            grr._write_report(REPORT, {"a": 1})
+        assert list(outside.iterdir()) == []
+
+    def test_write_report_refuses_symlinked_report_dir(self, workdir):
+        outside = workdir / "outside"
+        outside.mkdir()
+        (workdir / "artifacts/decompose-runs").symlink_to(outside)
+        with pytest.raises(grr.ArtifactError,
+                           match="artifacts/decompose-runs is a symlink"):
+            grr._write_report(REPORT, {"a": 1})
+        assert list(outside.iterdir()) == []
+
+    def test_symlinked_artifacts_fails_report_phase(self, workdir,
+                                                    monkeypatch, capsys):
+        _summary(workdir, 7)
+        _review(workdir, score=12, **{"pass": False})
+        outside = workdir / "outside"
+        shutil.move(workdir / "artifacts", outside)
+        (workdir / "artifacts").symlink_to(outside)
+        with pytest.raises(SystemExit) as exc:
+            _run(monkeypatch, SID)
+        assert exc.value.code == 1
+        assert "artifacts is a symlink" in capsys.readouterr().err
+        assert not (outside / "decompose-runs").exists()
+
     def test_remove_report_still_removes_regular_report(self, workdir):
         path = workdir / REPORT
         path.parent.mkdir(parents=True)
