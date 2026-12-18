@@ -192,17 +192,31 @@ def epic_files_for(strat_id):
         + glob.glob(f"artifacts/epic-tasks/{strat_id}-BRANCH-*-E*.md"))
 
 
-def strategy_signal_errors(strat_id):
-    """Signal schema violations across a strategy's epics, each message
-    prefixed with the epic id (empty list if every epic is valid)."""
+UNREADABLE_ERRORS = (yaml.YAMLError, OSError, UnicodeDecodeError, ValueError)
+
+
+def scan_strategy_signals(strat_id):
+    """Check every epic of a strategy against the signal schema.
+
+    Returns (errors, unreadable). ``errors`` holds the schema violations of
+    the readable epics, each message prefixed with the epic id. ``unreadable``
+    lists (path, exception) for each epic whose frontmatter could not be
+    read. An unreadable epic never ends the scan, so it cannot mask a
+    violation in another epic of the same strategy.
+    """
     errors = []
+    unreadable = []
     for path in epic_files_for(strat_id):
-        data, _ = read_frontmatter(path)
+        try:
+            data, _ = read_frontmatter(path)
+        except UNREADABLE_ERRORS as exc:
+            unreadable.append((path, exc))
+            continue
         if not data:
             continue
         epic_id = data.get("epic_id", os.path.basename(path))
         errors.extend(f"{epic_id} {e}" for e in signal_errors(data))
-    return errors
+    return errors, unreadable
 
 
 def compute_for_strategy(strat_id):
@@ -218,9 +232,11 @@ def compute_for_strategy(strat_id):
         print(f"  {strat_id}: no epic files found", file=sys.stderr)
         return 0
 
-    errors = strategy_signal_errors(strat_id)
+    errors, unreadable = scan_strategy_signals(strat_id)
     if errors:
         raise InvalidSignalsError(errors)
+    if unreadable:
+        raise unreadable[0][1]
 
     count = 0
     for path in epic_files:
@@ -268,7 +284,7 @@ def main():
                 print(f"  ERROR: {error}", file=sys.stderr)
             print(f"  {strat_id}: invalid signal values, not scored",
                   file=sys.stderr)
-        except (yaml.YAMLError, OSError, UnicodeDecodeError, ValueError) as e:
+        except UNREADABLE_ERRORS as e:
             # One unreadable epic must not abort scoring of the strategies
             # after it.
             unreadable.append(strat_id)

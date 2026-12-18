@@ -298,6 +298,13 @@ def _drop_strategies(ids_file, dropped, reason):
             kept.append(strat_id)
     removed = set(dropped) - set(kept)
     _write_ids(ids_file, [i for i in _read_ids(ids_file) if i not in removed])
+    if kept:
+        # Fail the transition: advancing with a rejected strategy still in
+        # the wave would send it to review or decomposition anyway.
+        print("ERROR: cannot advance with rejected strategies still active: "
+              f"{' '.join(kept)}; remove their artifacts and re-run",
+              file=sys.stderr)
+        sys.exit(1)
 
 
 def _compute_ai_scores(ids_file):
@@ -322,19 +329,21 @@ def _compute_ai_scores(ids_file):
         print(result.stderr, file=sys.stderr)
     if result.returncode == 0:
         return
-    from compute_ai_scores import strategy_signal_errors
+    from compute_ai_scores import scan_strategy_signals
     invalid = []
     for strat_id in ids:
-        try:
-            if strategy_signal_errors(strat_id):
-                invalid.append(strat_id)
-        except (yaml.YAMLError, OSError, UnicodeDecodeError, ValueError) as exc:
-            # An unreadable epic is a decomposition defect for the review
-            # phase to catch, not a reason to stall the transition (see
-            # _compute_dag_metrics); only out-of-range values fail a strategy.
+        errors, unreadable = scan_strategy_signals(strat_id)
+        # An unreadable epic is a decomposition defect for the review phase
+        # to catch, not a reason to stall the transition (see
+        # _compute_dag_metrics), and it must not hide an out-of-range value
+        # in another epic of the strategy: only out-of-range values fail a
+        # strategy.
+        for path, exc in unreadable:
             print(f"WARNING: {strat_id}: epic frontmatter unreadable "
-                  f"({type(exc).__name__}: {exc}); not checked for "
+                  f"({path}: {type(exc).__name__}: {exc}); not checked for "
                   "out-of-range signal values", file=sys.stderr)
+        if errors:
+            invalid.append(strat_id)
     if invalid:
         print("ERROR: out-of-range signal values (see above); failing "
               f"{' '.join(invalid)} for the retry cycle", file=sys.stderr)
