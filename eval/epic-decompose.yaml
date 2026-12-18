@@ -61,8 +61,10 @@ permissions:
 # Replace the harness's project-root symlinks (scripts/, skills/, CLAUDE.md,
 # .claude/*) with real copies before each case, so pipeline writes cannot reach
 # the working tree, and copy in workloads/ (which the harness does not link) so
-# the pipeline can read its workload policies. Modelled on strat-creator's
-# eval/scripts/stage-case.sh.
+# the pipeline can read its workload policies; the copy is verified complete
+# against the source (load_registry reads every workload's files at run entry,
+# so a partial copy of ANY workload breaks every case). Modelled on
+# strat-creator's eval/scripts/stage-case.sh.
 hooks:
   before_each:
     - command: bash "$AGENT_EVAL_PROJECT_ROOT/eval/scripts/stage-case.sh"
