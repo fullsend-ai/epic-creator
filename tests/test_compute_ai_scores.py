@@ -157,3 +157,162 @@ class TestBranchEpicGlob:
         (d / "RHAISTRAT-9001-E001.md").write_text(
             self.EPIC.format(eid="RHAISTRAT-9001-E001"))
         assert compute_for_strategy("RHAISTRAT-900") == 1
+
+
+# ── Signal values are validated at consumption (#156) ──────────────────────
+
+class TestSignalValidation:
+    """An agent-typed signal outside the schema enum must fail the scoring
+    step with the epic, field and value named — not surface ~40 min later at
+    judge time (case-021: ai_signals.human_process_gates=-2)."""
+
+    SID = "RHAISTRAT-8001"
+
+    def _write(self, name, typ, block, signals):
+        """Write an epic file by hand: the agent can bypass frontmatter.py."""
+        d = os.path.join("artifacts", "epic-tasks")
+        os.makedirs(d, exist_ok=True)
+        lines = [f"epic_id: {name}", "title: T", f"parent_strat: {self.SID}",
+                 "component: c", "team: t", f"type: {typ}", "priority: P1",
+                 f"{block}:"]
+        lines += [f"  {k}: {v}" for k, v in signals.items()]
+        path = os.path.join(d, f"{name}.md")
+        with open(path, "w") as f:
+            f.write("---\n" + "\n".join(lines) + "\n---\n\nBody\n")
+        return path
+
+    def _run_main(self, monkeypatch, *ids):
+        import compute_ai_scores
+        monkeypatch.setattr(sys, "argv", ["compute_ai_scores.py", *ids])
+        with pytest.raises(SystemExit) as exc:
+            compute_ai_scores.main()
+            raise SystemExit(0)
+        return exc.value.code
+
+    @pytest.mark.parametrize("value,shown", [
+        ("-2", "-2 not in [-1, 0, 1]"),
+        ("2", "2 not in [-1, 0, 1]"),
+        ("true", "expected int, got bool"),
+        ("'1'", "expected int, got str"),
+    ])
+    def test_out_of_range_ai_signal_fails_and_writes_no_score(
+            self, tmp_dir, value, shown):
+        from compute_ai_scores import InvalidSignalsError
+        path = self._write(f"{self.SID}-E001", "Implementation", "ai_signals",
+                           {"change_specificity": 1,
+                            "human_process_gates": value})
+        with pytest.raises(InvalidSignalsError) as exc:
+            compute_for_epic(path)
+        assert (f"{self.SID}-E001 ai_signals.human_process_gates: {shown}"
+                in str(exc.value))
+        data, _ = read_frontmatter(path)
+        assert "ai_implementability_score" not in data
+        assert "ai_implementability" not in data
+
+    def test_missing_or_null_signal_defaults_to_zero(self, tmp_dir):
+        path = self._write(f"{self.SID}-E001", "Implementation", "ai_signals",
+                           {"change_specificity": 1, "open_questions": "null"})
+        assert compute_for_epic(path)[1:3] == (1, "Medium")
+
+    def test_out_of_enum_investigation_signal_fails(self, tmp_dir):
+        from compute_ai_scores import InvalidSignalsError
+        path = self._write(f"{self.SID}-E001", "Investigation",
+                           "investigation_signals",
+                           {"question_specificity": 1,
+                            "source_accessibility": -1})
+        with pytest.raises(InvalidSignalsError) as exc:
+            compute_for_epic(path)
+        assert (f"{self.SID}-E001 investigation_signals.source_accessibility:"
+                " -1 not in [0, 1]" in str(exc.value))
+
+    def test_main_exits_nonzero_naming_epic_field_value(
+            self, tmp_dir, monkeypatch, capsys):
+        # One bad BRANCH epic fails its whole strategy (no epic of it is
+        # scored); a separate valid strategy is still scored.
+        good = self._write(f"{self.SID}-E001", "Implementation", "ai_signals",
+                           {"change_specificity": 1})
+        self._write(f"{self.SID}-BRANCH-A-E002", "Implementation",
+                    "ai_signals", {"human_process_gates": -2})
+        other = self._write("RHAISTRAT-8002-E001", "Implementation",
+                            "ai_signals", {"change_specificity": 1})
+        assert self._run_main(monkeypatch, self.SID, "RHAISTRAT-8002") == 1
+        err = capsys.readouterr().err
+        assert (f"ERROR: {self.SID}-BRANCH-A-E002 ai_signals."
+                "human_process_gates: -2 not in [-1, 0, 1]" in err)
+        assert f"invalid signal values in 1 strategies: {self.SID}" in err
+        assert "ai_implementability_score" not in read_frontmatter(good)[0]
+        assert read_frontmatter(other)[0]["ai_implementability_score"] == 1
+
+    def test_main_exits_zero_when_all_valid(self, tmp_dir, monkeypatch):
+        self._write(f"{self.SID}-E001", "Implementation", "ai_signals",
+                    {"change_specificity": 1, "human_process_gates": -1})
+        assert self._run_main(monkeypatch, self.SID) == 0
+
+    def test_frontmatter_write_path_rejects_out_of_range(self, tmp_dir):
+        from artifact_utils import ValidationError
+        with pytest.raises(ValidationError,
+                           match=r"ai_signals\.human_process_gates: -2 not in"):
+            write_frontmatter("epic.md", {
+                "epic_id": f"{self.SID}-E001", "title": "t",
+                "parent_strat": self.SID, "component": "c", "team": "t",
+                "type": "Implementation", "priority": "P0",
+                "ai_signals": {"human_process_gates": -2}}, "epic-task")
+
+
+class TestPipelineFailsInvalidSignals:
+    """The DECOMPOSE / revise transitions must not advance a strategy whose
+    scoring failed on an out-of-range signal: it is dropped from the wave and
+    its artifacts removed, so BATCH_DONE routes it to the retry cycle."""
+
+    REPO = os.path.join(os.path.dirname(__file__), "..")
+
+    def _setup(self, tmp_dir, ids_file):
+        import yaml
+        # _compute_ai_scores shells out to scripts/ relative to the cwd.
+        (tmp_dir / "scripts").symlink_to(
+            os.path.abspath(os.path.join(self.REPO, "scripts")))
+        (tmp_dir / "tmp").mkdir()
+        epics = tmp_dir / "artifacts" / "epic-tasks"
+        reviews = tmp_dir / "artifacts" / "epic-reviews"
+        epics.mkdir(parents=True)
+        reviews.mkdir(parents=True)
+        for sid, value in (("RHAISTRAT-8001", -2), ("RHAISTRAT-8002", 1)):
+            fm = {"epic_id": f"{sid}-E001", "title": "T",
+                  "parent_strat": sid, "component": "c", "team": "t",
+                  "type": "Implementation", "priority": "P1",
+                  "ai_signals": {"human_process_gates": value}}
+            (epics / f"{sid}-E001.md").write_text(
+                "---\n" + yaml.dump(fm) + "---\nbody\n")
+            (epics / f"{sid}-E001-ai-signals.md").write_text("# Signals\n")
+            (epics / f"{sid}-decomposition.md").write_text(
+                "---\nparent_strat: " + sid + "\n---\nbody\n")
+            (reviews / f"{sid}-decomp-review.md").write_text(
+                "---\nstrat_id: " + sid + "\n---\nbody\n")
+        (tmp_dir / ids_file).write_text("RHAISTRAT-8001\nRHAISTRAT-8002\n")
+        return epics, reviews
+
+    @pytest.mark.parametrize("phase,ids_file", [
+        ("DECOMPOSE", "tmp/pipeline-active-ids.txt"),
+        ("REVISE_DECOMP", "tmp/pipeline-revise-ids.txt"),
+        ("RE_REVISE", "tmp/pipeline-revise-ids.txt"),
+    ])
+    def test_invalid_strategy_is_failed_for_retry(
+            self, tmp_dir, monkeypatch, capsys, phase, ids_file):
+        import pipeline_state
+        epics, reviews = self._setup(tmp_dir, ids_file)
+        monkeypatch.setattr(pipeline_state, "_compute_dag_metrics",
+                            lambda f: None)
+        pipeline_state.advance({"phase": phase})
+
+        assert (tmp_dir / ids_file).read_text().split() == ["RHAISTRAT-8002"]
+        for name in ("RHAISTRAT-8001-E001.md", "RHAISTRAT-8001-E001-ai-signals.md",
+                     "RHAISTRAT-8001-decomposition.md"):
+            assert not (epics / name).exists()
+        assert not (reviews / "RHAISTRAT-8001-decomp-review.md").exists()
+        assert (epics / "RHAISTRAT-8002-decomposition.md").exists()
+        data, _ = read_frontmatter(str(epics / "RHAISTRAT-8002-E001.md"))
+        assert data["ai_implementability_score"] == 1
+        err = capsys.readouterr().err
+        assert ("RHAISTRAT-8001-E001 ai_signals.human_process_gates: "
+                "-2 not in [-1, 0, 1]" in err)
+        assert "failing RHAISTRAT-8001 for the retry cycle" in err

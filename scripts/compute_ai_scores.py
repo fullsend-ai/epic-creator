@@ -11,6 +11,12 @@ Implementation thresholds:
     0 <= score <= 2 → Medium
     score <= -1 → Low
 
+Signal values are agent-typed, so they are checked against the epic-task
+schema (SCHEMAS in artifact_utils) before anything is summed: a value outside
+the declared enum (e.g. ai_signals.human_process_gates: -2) is reported with
+the epic, field and value, that strategy gets no scores, and the script exits
+1 so the pipeline fails the strategy instead of handing it to the judges.
+
 Usage:
     python3 scripts/compute_ai_scores.py RHAISTRAT-1234 RHAISTRAT-1235
     python3 scripts/compute_ai_scores.py --all
@@ -21,7 +27,8 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(__file__))
-from artifact_utils import read_frontmatter, update_frontmatter
+from artifact_utils import (SCHEMAS, _validate_field, read_frontmatter,
+                            update_frontmatter)
 
 SIGNAL_FIELDS = [
     "change_specificity",
@@ -45,6 +52,34 @@ INVESTIGATION_SIGNAL_FIELDS = [
     "cluster_hardware_dependence",
     "human_judgment_required",
 ]
+
+SIGNAL_BLOCKS = ("ai_signals", "investigation_signals")
+
+
+class InvalidSignalsError(ValueError):
+    """An epic carries signal values the epic-task schema does not allow.
+
+    ``errors`` lists one message per violation, each naming the epic, the
+    field and the value.
+    """
+
+    def __init__(self, errors):
+        self.errors = list(errors)
+        super().__init__("; ".join(self.errors))
+
+
+def signal_errors(data):
+    """Schema violations in an epic's signal blocks (empty list if valid).
+
+    Each message names the field and the offending value, e.g.
+    "ai_signals.human_process_gates: -2 not in [-1, 0, 1]".
+    """
+    schema = SCHEMAS["epic-task"]
+    errors = []
+    for block in SIGNAL_BLOCKS:
+        if data.get(block) is not None:
+            errors.extend(_validate_field(block, data[block], schema[block]))
+    return errors
 
 
 def classify(score):
@@ -91,10 +126,19 @@ def compute_for_epic(epic_path):
 
     Returns (epic_id, score, classification) on success, or None if
     the epic has no ai_signals.
+
+    Raises:
+        InvalidSignalsError: a signal value violates the schema; nothing is
+            written.
     """
     data, _ = read_frontmatter(epic_path)
     if not data:
         return None
+
+    epic_id = data.get("epic_id", os.path.basename(epic_path))
+    errors = signal_errors(data)
+    if errors:
+        raise InvalidSignalsError(f"{epic_id} {e}" for e in errors)
 
     # Dispatch on the epic type, not on which signal block happens to be
     # present — an epic carrying a stale/duplicated block must still be scored
@@ -119,8 +163,6 @@ def compute_for_epic(epic_path):
 
         classification = classify(total)
 
-    epic_id = data.get("epic_id", os.path.basename(epic_path))
-
     old_score = data.get("ai_implementability_score")
     old_class = data.get("ai_implementability")
 
@@ -136,20 +178,47 @@ def compute_for_epic(epic_path):
     return epic_id, total, classification, changed
 
 
-def compute_for_strategy(strat_id):
-    """Compute scores for all epics of a strategy. Returns count of epics processed."""
+def epic_files_for(strat_id):
+    """Every epic file of a strategy, main-plan and conditional branch."""
     # Two explicit patterns: conditional decompositions name their epics
     # {strat_id}-BRANCH-<X>-E00N.md, which {strat_id}-E*.md cannot match — the
     # 2026-08-19 eval's case-007 shipped 7 of 8 epics unscored because of it.
     # (Not {strat_id}*-E*.md: that would cross-match longer strategy ids
     # sharing the prefix.)
-    epic_files = sorted(
+    return sorted(
         glob.glob(f"artifacts/epic-tasks/{strat_id}-E*.md")
         + glob.glob(f"artifacts/epic-tasks/{strat_id}-BRANCH-*-E*.md"))
+
+
+def strategy_signal_errors(strat_id):
+    """Signal schema violations across a strategy's epics, each message
+    prefixed with the epic id (empty list if every epic is valid)."""
+    errors = []
+    for path in epic_files_for(strat_id):
+        data, _ = read_frontmatter(path)
+        if not data:
+            continue
+        epic_id = data.get("epic_id", os.path.basename(path))
+        errors.extend(f"{epic_id} {e}" for e in signal_errors(data))
+    return errors
+
+
+def compute_for_strategy(strat_id):
+    """Compute scores for all epics of a strategy. Returns count of epics processed.
+
+    Raises:
+        InvalidSignalsError: some epic of the strategy carries a signal value
+            the schema does not allow; no epic of the strategy is scored.
+    """
+    epic_files = epic_files_for(strat_id)
 
     if not epic_files:
         print(f"  {strat_id}: no epic files found", file=sys.stderr)
         return 0
+
+    errors = strategy_signal_errors(strat_id)
+    if errors:
+        raise InvalidSignalsError(errors)
 
     count = 0
     for path in epic_files:
@@ -185,12 +254,24 @@ def main():
         strat_ids = sys.argv[1:]
 
     total = 0
+    invalid = []
     for strat_id in strat_ids:
         print(f"Computing scores for {strat_id}:", file=sys.stderr)
-        total += compute_for_strategy(strat_id)
+        try:
+            total += compute_for_strategy(strat_id)
+        except InvalidSignalsError as e:
+            invalid.append(strat_id)
+            for error in e.errors:
+                print(f"  ERROR: {error}", file=sys.stderr)
+            print(f"  {strat_id}: invalid signal values, not scored",
+                  file=sys.stderr)
 
     print(f"Computed scores for {total} epics across "
           f"{len(strat_ids)} strategies", file=sys.stderr)
+    if invalid:
+        print(f"ERROR: invalid signal values in {len(invalid)} "
+              f"strategies: {' '.join(invalid)}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":
