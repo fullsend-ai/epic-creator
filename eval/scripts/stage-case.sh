@@ -8,6 +8,12 @@
 # behind in the repo. Replace them with real copies so the workspace is
 # self-contained and writes stay throwaway.
 #
+# workloads/ is NOT symlinked by the harness at all, yet the pipeline resolves
+# the workload registry and every POLICY_FILE / ARTIFACT_TEMPLATE path (e.g.
+# workloads/policies/rhai/v1/decompose.md) relative to the working directory.
+# Without a copy the agents decompose without ever seeing the policy that
+# defines the artifact contract the judges score, so stage it explicitly.
+#
 # NOT touched (case-provided, must win over anything from the repo):
 #   .context/                  curated per-case architecture context + component list
 #   artifacts/strat-tasks/     the pre-provisioned strategy under test
@@ -33,6 +39,14 @@ for name in scripts skills CLAUDE.md; do
     fi
   fi
 done
+
+# The workload registry and its policies (see header). A case-provided
+# workloads/ (a real directory) wins; a symlink is replaced like the names above.
+[ -L workloads ] && rm -f workloads
+if [ ! -e workloads ] && [ -d "$ROOT/workloads" ]; then
+  cp -R "$ROOT/workloads" workloads
+  log "copied workloads"
+fi
 
 # .claude/* subdirectories are symlinked individually (settings.json is generated
 # by the harness and must be left alone).
@@ -72,10 +86,12 @@ fi
 
 # --- 3. Assert the case-provided inputs survived ------------------------------
 missing=0
-for required in .context/rhai-components.txt artifacts/strat-tasks input.yaml; do
+for required in .context/rhai-components.txt artifacts/strat-tasks input.yaml \
+                workloads/policies/rhai/v1/decompose.md; do
   [ -e "$required" ] || { log "MISSING $required"; missing=1; }
 done
 [ -L .context ] && { log "FATAL: .context is a symlink to the repo, not a case copy"; exit 1; }
+[ -L workloads ] && { log "FATAL: workloads is a symlink to the repo, not a copy"; exit 1; }
 [ "$missing" -eq 0 ] || { log "FATAL: case workspace incomplete"; exit 1; }
 
 # --- 4. Re-baseline the git snapshot -----------------------------------------
