@@ -236,7 +236,7 @@ def test_dispatcher_turn_discipline_fails_other_resumed_tool_work():
     assert not passed
 
 
-def test_dispatcher_turn_discipline_fails_status_then_run_phase_compound_command():
+def test_dispatcher_turn_discipline_fails_write_agent_result_then_run_phase_compound_command():
     passed, _ = _run_dispatcher_turn_discipline(
         [
             _init_event(),

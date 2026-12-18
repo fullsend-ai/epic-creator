@@ -1367,15 +1367,7 @@ judges:
       declared schema (the third outputs path above), REPORT is the terminal
       state-machine phase (pipeline_state.py PHASES, and BATCH_DONE -> REPORT),
       and generate_run_report.py build_row() derives each result row from the same
-      artifacts the other judges read. No judge read it before.
-
-      case-002 has no artifacts/decompose-runs/ directory at all. Confirmed from
-      the transcript, not inferred: the dispatcher's last four Bash calls were
-      `pipeline_state.py next-action`, `pipeline_state.py run-phase`,
-      `pipeline_state.py next-action`, then `pipeline_state.py set-phase DONE` —
-      it jumped straight to DONE and never ran the REPORT script. Both existing
-      check judges passed and decomposition_quality scored 4/5, so the missing
-      declared output was invisible.
+      artifacts the other judges read.
 
       Checks: a report exists; it carries the declared top-level keys; it has a
       results row for the case's strat_id; that row's status is in the declared
