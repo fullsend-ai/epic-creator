@@ -48,11 +48,13 @@ def _summary(workdir, epic_count):
     _write_md(workdir / f"artifacts/epic-tasks/{SID}-decomposition.md",
               {"parent_strat": SID, "epic_count": epic_count,
                "critical_path_length": 3, "decompose_complete": True})
+    pipeline_state.record_manifest([SID])
 
 
 def _review(workdir, **data):
     _write_md(workdir / f"artifacts/epic-reviews/{SID}-decomp-review.md",
               {"strat_id": SID, **data})
+    pipeline_state.record_manifest([SID])
 
 
 def _run(monkeypatch, *args):
@@ -484,6 +486,7 @@ class TestLateWriterAfterDone:
     def _reach_done(self, workdir):
         _summary(workdir, 12)
         _review(workdir, score=13, **{"pass": True})
+        pipeline_state.record_manifest([SID])
         assert "run_script" in _pipeline(workdir, "next-action").stdout
         assert _pipeline(workdir, "run-phase").returncode == 0
         assert _pipeline(workdir, "next-action").returncode == 0
@@ -512,16 +515,28 @@ class TestLateWriterAfterDone:
         monkeypatch.chdir(target)
         assert grr.check_report(REPORT, [SID]) == []
 
+    def _force_done(self, pipeline_dir):
+        """Simulate the phase jump out-of-tree launchers used to take:
+        straight to DONE. The phase-jump guard (set-phase BATCH_START and
+        set-phase REPORT only) makes this unreachable through the CLI; the
+        fixture exists so the publisher and validator gates can still be
+        tested against a DONE state no report was written for."""
+        state_path = pipeline_dir / "tmp/pipeline-state.yaml"
+        state = yaml.safe_load(state_path.read_text())
+        state["phase"] = "DONE"
+        state_path.write_text(yaml.dump(state, sort_keys=False))
+
     def test_publisher_writes_report_when_none_exists(
             self, pipeline_dir, tmp_path):
         """The publisher alone does not need REPORT to have run.
 
-        A direct ``set-phase DONE`` skips REPORT, but that state never reaches
-        publication in Fullsend: see the validator-gate test below.
+        Forcing a DONE state directly, as an out-of-tree launcher might,
+        skips REPORT; the publisher regenerates a report from settled
+        artifacts anyway and the validator gate blocks a reportless DONE.
         """
         _summary(pipeline_dir, 12)
         _review(pipeline_dir, score=13, **{"pass": True})
-        assert _pipeline(pipeline_dir, "set-phase", "DONE").returncode == 0
+        self._force_done(pipeline_dir)
         assert not (pipeline_dir / REPORT).exists()
         self._late_writes(pipeline_dir)
         target, result = _publish_with_post_script(tmp_path, pipeline_dir)
@@ -530,12 +545,22 @@ class TestLateWriterAfterDone:
         assert (row["epic_count"], row["status"], row["score"]) == (
             7, "failed", 12)
 
+    def test_set_phase_done_is_rejected(self, pipeline_dir):
+        """set-phase DONE jumps past REPORT and DONE's gate — not a valid
+        transition."""
+        _summary(pipeline_dir, 12)
+        _review(pipeline_dir, score=13, **{"pass": True})
+        result = _pipeline(pipeline_dir, "set-phase", "DONE")
+        assert result.returncode == 1
+        assert "only" in result.stderr.lower()
+        assert result.stderr.strip() != ""
+
     def test_validator_gate_blocks_direct_set_phase_done(
             self, pipeline_dir, tmp_path):
         """The real gate: a DONE state with no report fails validation."""
         _summary(pipeline_dir, 12)
         _review(pipeline_dir, score=13, **{"pass": True})
-        assert _pipeline(pipeline_dir, "set-phase", "DONE").returncode == 0
+        self._force_done(pipeline_dir)
         result = _validate(tmp_path, pipeline_dir)
         assert result.returncode != 0
         assert "run report is missing" in result.stdout
@@ -1169,12 +1194,12 @@ class TestZeroStrategyRun:
         result = self._init(pipeline_dir)
         assert result.returncode == 0, result.stderr
         assert not ids.exists()
+        # Absent file: discovery never ran (or failed) — must not satisfy
+        # the REPORT zero-strategy shortcut.
+        assert _pipeline(pipeline_dir, "set-phase", "REPORT").returncode == 1
+        # Discovery writing an empty file this run is a valid shortcut.
+        ids.write_text("")
         assert _pipeline(pipeline_dir, "set-phase", "REPORT").returncode == 0
-        result = _pipeline(pipeline_dir, "run-phase")
-        assert result.returncode != 0
-        assert "No IDs to report on" in result.stderr
-        assert not (pipeline_dir / "artifacts/decompose-runs").exists() or \
-            not list((pipeline_dir / "artifacts/decompose-runs").glob("*"))
 
     def test_empty_ids_file_written_after_init_is_accepted(
             self, pipeline_dir):

@@ -40,16 +40,18 @@ that relative path exactly. Do not expand it to an absolute path.
    `<validation-output>` block; the task text from `FULLSEND_TASK` is never
    that signal), the previous iteration finished the pipeline and ended without
    a valid result file. Do not restart the task: DONE is the end of the task
-   for `/epic-decompose`, and submission is host-side. Write the result file
-   from `python3 scripts/pipeline_state.py status` as described under Output,
-   validate it, and exit. A DONE state without that feedback is left over from
-   an earlier run; the skill resets it itself, so continue with the next step.
+   for `/epic-decompose`, and submission is host-side. Run the result writer
+   and validate its output (see Output), then exit. A DONE state without that
+   feedback is left over from an earlier run; the skill resets it itself, so
+   continue with the next step.
 4. Otherwise, if the task is set, parse it as a skill invocation and run that
    skill headlessly.
-5. Otherwise write a failed result and exit.
+5. Otherwise, run the result writer (see Output), and exit.
 
 In this sandbox, generate local artifacts but do not POST/PUT/DELETE against
-Jira.
+Jira. Do not post Jira comments, apply labels, or mutate external systems from this
+prompt. Never run `submit.py` or `cleanup_epics.py` from the sandbox;
+submission is host-side.
 
 ## Available skills
 
@@ -58,49 +60,23 @@ accepts source issue IDs, `--jql`, `--workload <id>`, and `--reprocess`.
 Phase agents are launched by the skill itself, not by this prompt.
 
 Follow the matching skill's `SKILL.md`. Do not reimplement a skill in this
-prompt.
+prompt. 
 
 ## Output
 
-Write `$FULLSEND_OUTPUT_DIR/agent-result.json`. Valid JSON, no markdown fences.
+`$FULLSEND_OUTPUT_DIR/agent-result.json` is written by the result writer,
+which reads the pipeline state and derives the content. Run it; never write
+the file by hand.
 
-```json
-{
-  "action": "completed",
-  "pipeline": "epic-decompose",
-  "summary": "epic-decompose reached DONE",
-  "errors": []
-}
+```bash
+python3 scripts/write_agent_result.py
 ```
 
-- `action`: `completed` | `failed`
-- `pipeline`: `epic-decompose`.
-- `summary`: a non-empty string describing the result.
-- Include `errors` as an array of strings (empty if none).
-
-A completed result requires `phase: DONE` in `tmp/pipeline-state.yaml`. A failed
-business review (`pass: false`) can still be a completed pipeline result.
-
-Empty-task example (empty `FULLSEND_TASK`, no pipeline state):
-
-```json
-{
-  "action": "failed",
-  "pipeline": "epic-decompose",
-  "summary": "No task provided. FULLSEND_TASK environment variable is empty and no pipeline-state.yaml exists. Nothing to execute.",
-  "errors": ["No task provided."]
-}
-```
-
-After writing the file, validate it:
+Then validate the file:
 
 ```bash
 fullsend-check-output "$FULLSEND_OUTPUT_DIR/agent-result.json"
 ```
 
-If validation fails, fix the JSON and re-run the check. After 3 failed attempts,
-keep the best JSON and exit.
-
-Do not post Jira comments, apply labels, or mutate external systems from this
-prompt. Never run `submit.py` or `cleanup_epics.py` from the sandbox;
-submission is host-side.
+If either step exits non-zero, report its stderr and exit — do not hand-write
+the file.

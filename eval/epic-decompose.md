@@ -38,16 +38,17 @@ suggested_judges:
 
 `/epic-decompose` is a **non-interactive batch pipeline dispatcher**. It fetches RHAISTRAT
 strategy issues from Jira and, per strategy, resolves each strategy's repositories → decompose → adversarial-review →
-revise → re-review loop of background subagents to produce a validated implementation-epic
+revise → re-review loop of subagents to produce a validated implementation-epic
 DAG under `artifacts/`. The top-level skill does no decomposition itself — it parses
 arguments, initializes `tmp/pipeline-state.yaml` (`scripts/pipeline_state.py init`),
 bootstraps `.context/`, then loops on `pipeline_state.py next-action`, launching one
-background Agent per strategy per phase. The core decomposition, review, and revision
-rules live in workload policy documents under `workloads/policies/` (e.g.,
-`workloads/policies/rhai/v1/decompose.md`, `review.md`, `revise.md`), with the
-five prompt files under `skills/epic-decompose/prompts/` acting as generic drivers
-parameterized by the selected workload descriptor's `$POLICY_FILE` and
-`$ARTIFACT_TEMPLATE` (the resolve agent runs only in repository mode,
+blocking Agent per strategy per phase (one message per wave). The core decomposition,
+review, and revision rules live in workload policy documents under
+`workloads/policies/` (e.g., `workloads/policies/rhai/v1/decompose.md`,
+`review.md`, `revise.md`), with the five prompt files under
+`skills/epic-decompose/prompts/` acting as generic drivers parameterized by the
+selected workload descriptor's `$POLICY_FILE` and `$ARTIFACT_TEMPLATE` (the resolve
+agent runs only in repository mode,
 `EPIC_CREATOR_REPOSITORY_MODE=true`, ADR-0176):
 
 | Phase agent | Produces |

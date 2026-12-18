@@ -190,12 +190,12 @@ def test_dispatcher_turn_discipline_allows_output_only_post_done_retry():
             _init_event(),
             _tool_event(
                 "Bash",
-                {"command": "python3 scripts/pipeline_state.py status"},
+                {"command": "python3 scripts/write_agent_result.py"},
             ),
             _init_event(),
             _tool_event(
-                "Write",
-                {"file_path": "agent-result.json", "content": "{}"},
+                "Bash",
+                {"command": "python3 scripts/write_agent_result.py"},
             ),
             _init_event(),
             _tool_event(
@@ -207,21 +207,6 @@ def test_dispatcher_turn_discipline_allows_output_only_post_done_retry():
 
     assert passed
     assert "output-only recovery" in rationale
-
-
-def test_dispatcher_turn_discipline_allows_editing_result_file():
-    passed, _ = _run_dispatcher_turn_discipline(
-        [
-            _init_event(),
-            _init_event(),
-            _tool_event(
-                "Edit",
-                {"file_path": "/tmp/output/agent-result.json", "old_string": "{}", "new_string": "{}"},
-            ),
-        ]
-    )
-
-    assert passed
 
 
 def test_dispatcher_turn_discipline_fails_resumed_pipeline_run_phase():
@@ -251,7 +236,7 @@ def test_dispatcher_turn_discipline_fails_other_resumed_tool_work():
     assert not passed
 
 
-def test_dispatcher_turn_discipline_fails_status_then_run_phase_compound_command():
+def test_dispatcher_turn_discipline_fails_write_agent_result_then_run_phase_compound_command():
     passed, _ = _run_dispatcher_turn_discipline(
         [
             _init_event(),
@@ -260,7 +245,7 @@ def test_dispatcher_turn_discipline_fails_status_then_run_phase_compound_command
                 "Bash",
                 {
                     "command": (
-                        "python3 scripts/pipeline_state.py status && "
+                        "python3 scripts/write_agent_result.py && "
                         "python3 scripts/pipeline_state.py run-phase"
                     )
                 },
@@ -331,3 +316,84 @@ def test_dispatcher_turn_discipline_fails_resumed_agent_launch():
     )
 
     assert not passed
+
+
+def test_dispatcher_turn_discipline_allows_write_agent_result_script():
+    passed, rationale = _run_dispatcher_turn_discipline(
+        [
+            _init_event(),
+            _init_event(),
+            _tool_event(
+                "Bash",
+                {"command": "python3 scripts/write_agent_result.py"},
+            ),
+            _tool_event(
+                "Bash",
+                {"command": "fullsend-check-output agent-result.json"},
+            ),
+        ]
+    )
+
+    assert passed
+    assert "output-only recovery" in rationale
+
+
+def test_dispatcher_turn_discipline_fails_heredoc_write_of_result_file():
+    passed, _ = _run_dispatcher_turn_discipline(
+        [
+            _init_event(),
+            _init_event(),
+            _tool_event(
+                "Bash",
+                {"command": "cat > /tmp/output/agent-result.json << 'EOF'\n{}\nEOF"},
+            ),
+        ]
+    )
+
+    assert not passed
+
+
+def test_dispatcher_turn_discipline_rejects_2_word_smuggle_path():
+    passed, _ = _run_dispatcher_turn_discipline(
+        [
+            _init_event(),
+            _init_event(),
+            _tool_event(
+                "Bash",
+                {"command": "fullsend-check-output a;python3${IFS}bid;agent-result.json"},
+            ),
+        ]
+    )
+
+    assert not passed
+
+
+def test_dispatcher_turn_discipline_rejects_semicolon_smuggle_path():
+    passed, _ = _run_dispatcher_turn_discipline(
+        [
+            _init_event(),
+            _init_event(),
+            _tool_event(
+                "Bash",
+                {"command": "fullsend-check-output a;python3 bid;agent-result.json"},
+            ),
+        ]
+    )
+
+    assert not passed
+
+
+def test_dispatcher_turn_discipline_allows_prompt_prescribed_check_command():
+    # The prompt prescribes: fullsend-check-output "$FULLSEND_OUTPUT_DIR/agent-result.json"
+    passed, _ = _run_dispatcher_turn_discipline(
+        [
+            _init_event(),
+            _init_event(),
+            _tool_event(
+                "Bash",
+                {"command": 'fullsend-check-output "$FULLSEND_OUTPUT_DIR/agent-result.json"'},
+            ),
+        ]
+    )
+
+    assert passed

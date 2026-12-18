@@ -19,6 +19,8 @@ execution:
   env:
     EPIC_SKIP_BOOTSTRAP: "1"   # scripts/fetch-architecture-context.sh exits 0 without cloning
     EPIC_SKIP_COMPONENT_FETCH: "1"  # Preserve the case-provided component list
+    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"  # waves are blocking; no background agents
+    CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: "20"
 
 runner:
   type: claude-code
@@ -1365,15 +1367,7 @@ judges:
       declared schema (the third outputs path above), REPORT is the terminal
       state-machine phase (pipeline_state.py PHASES, and BATCH_DONE -> REPORT),
       and generate_run_report.py build_row() derives each result row from the same
-      artifacts the other judges read. No judge read it before.
-
-      case-002 has no artifacts/decompose-runs/ directory at all. Confirmed from
-      the transcript, not inferred: the dispatcher's last four Bash calls were
-      `pipeline_state.py next-action`, `pipeline_state.py run-phase`,
-      `pipeline_state.py next-action`, then `pipeline_state.py set-phase DONE` —
-      it jumped straight to DONE and never ran the REPORT script. Both existing
-      check judges passed and decomposition_quality scored 4/5, so the missing
-      declared output was invisible.
+      artifacts the other judges read.
 
       Checks: a report exists; it carries the declared top-level keys; it has a
       results row for the case's strat_id; that row's status is in the declared
@@ -2003,11 +1997,11 @@ judges:
       pipeline. Detection parses the RAW stdout stream (outputs["stdout"],
       requires traces.stdout: true): session segments are system/init events,
       and a violation is any post-first-init segment that performs tool work
-      outside the output-only recovery allowed after DONE. Only writing or
-      editing agent-result.json, checking that file with fullsend-check-output,
-      and reading pipeline status are benign; any other tool call — including
-      pipeline_state.py next-action, wait-for-wave or run-phase, or an Agent
-      launch — resumes pipeline work and fails. NOT
+      outside the output-only recovery allowed after DONE. Only running the
+      result writer (`scripts/write_agent_result.py`) and checking the output
+      file with fullsend-check-output are benign; any other tool call —
+      including pipeline_state.py next-action, status, wait-for-wave or
+      run-phase, or an Agent launch — resumes pipeline work and fails. NOT
       events.json: that transform batches all result events at the tail, which
       destroys segment ordering. Calibrated on run 2026-08-19-claude-opus-4-6:
       flags exactly the 8 audited violators (005, 009, 010, 018, 019, 020, 025,
@@ -2015,6 +2009,7 @@ judges:
       segment made no tool calls) and all 21 single-segment cases.
     check: |
       import json
+      import re
       import shlex
       stdout_text = outputs.get("stdout") or ""
       if not stdout_text.strip():
@@ -2044,21 +2039,25 @@ judges:
                       seq.append("pipeline_work")
                       continue
                   if tool_name in ("Write", "Edit"):
-                      output_path = tool_input.get("file_path") or tool_input.get("path") or ""
-                      output_only = output_path.endswith("agent-result.json")
+                      output_only = False
                   elif tool_name == "Bash":
                       command = tool_input.get("command", "")
                       try:
                           words = shlex.split(command)
                       except ValueError:
                           words = []
+
+                      # Recovery is one fixed shape: the dispatcher runs one
+                      # script that derives and writes the result file from
+                      # pipeline state. Nothing else is output-only.
+                      _result_file = r"(\$FULLSEND_OUTPUT_DIR/|[A-Za-z0-9_./-]*)agent-result\.json"
                       output_only = (
-                          (
+                          words == ["python3", "scripts/write_agent_result.py"]
+                          or (
                               len(words) == 2
                               and words[0] == "fullsend-check-output"
-                              and words[1].endswith("agent-result.json")
+                              and re.fullmatch(_result_file, words[1]) is not None
                           )
-                          or words == ["python3", "scripts/pipeline_state.py", "status"]
                       )
                   else:
                       output_only = False
