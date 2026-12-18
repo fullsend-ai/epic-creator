@@ -26,6 +26,8 @@ import glob
 import os
 import sys
 
+import yaml
+
 sys.path.insert(0, os.path.dirname(__file__))
 from artifact_utils import (SCHEMAS, _validate_field, read_frontmatter,
                             update_frontmatter)
@@ -255,6 +257,7 @@ def main():
 
     total = 0
     invalid = []
+    unreadable = []
     for strat_id in strat_ids:
         print(f"Computing scores for {strat_id}:", file=sys.stderr)
         try:
@@ -265,12 +268,19 @@ def main():
                 print(f"  ERROR: {error}", file=sys.stderr)
             print(f"  {strat_id}: invalid signal values, not scored",
                   file=sys.stderr)
+        except (yaml.YAMLError, OSError, UnicodeDecodeError, ValueError) as e:
+            # One unreadable epic must not abort scoring of the strategies
+            # after it.
+            unreadable.append(strat_id)
+            print(f"  ERROR: {strat_id}: unreadable epic frontmatter "
+                  f"({type(e).__name__}: {e}); not scored", file=sys.stderr)
 
     print(f"Computed scores for {total} epics across "
           f"{len(strat_ids)} strategies", file=sys.stderr)
     if invalid:
         print(f"ERROR: invalid signal values in {len(invalid)} "
               f"strategies: {' '.join(invalid)}", file=sys.stderr)
+    if invalid or unreadable:
         sys.exit(1)
 
 

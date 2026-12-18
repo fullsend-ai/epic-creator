@@ -269,17 +269,35 @@ def _drop_strategies(ids_file, dropped, reason):
     globs in check_epics and _scan_epics.
     """
     from repository_resolution import epic_artifact_files
-    _write_ids(ids_file, [i for i in _read_ids(ids_file) if i not in dropped])
+    kept = []
     for strat_id in dropped:
         stale_files = [
             f"artifacts/epic-tasks/{strat_id}-decomposition.md",
             f"artifacts/epic-reviews/{strat_id}-decomp-review.md",
             *epic_artifact_files(strat_id),
         ]
+        failed = False
         for stale in stale_files:
-            if os.path.exists(stale):
+            if not os.path.exists(stale):
+                continue
+            try:
                 os.remove(stale)
-                print(f"  removed stale {stale} ({reason})", file=sys.stderr)
+            except OSError as exc:
+                print(f"ERROR: could not remove {stale} ({reason}): {exc}",
+                      file=sys.stderr)
+                failed = True
+                continue
+            print(f"  removed stale {stale} ({reason})", file=sys.stderr)
+        if failed:
+            # The ID file is rewritten only after the deletions: a strategy
+            # whose artifacts survived stays in the wave, because dropping
+            # it would let BATCH_DONE see the surviving decomposition and
+            # skip the retry.
+            print(f"ERROR: keeping {strat_id} in the wave: its artifacts "
+                  "were not all removed", file=sys.stderr)
+            kept.append(strat_id)
+    removed = set(dropped) - set(kept)
+    _write_ids(ids_file, [i for i in _read_ids(ids_file) if i not in removed])
 
 
 def _compute_ai_scores(ids_file):
@@ -291,7 +309,9 @@ def _compute_ai_scores(ids_file):
     here: it is dropped from the wave and its artifacts removed, so the retry
     cycle re-decomposes it and an out-of-range value never reaches review,
     submission or the eval judges. Any other non-zero exit is reported, and
-    the transition proceeds as before.
+    the transition proceeds as before. An epic whose frontmatter cannot be
+    read is warned about and left to the review phase, like the defects
+    _compute_dag_metrics reports; it never stalls the transition.
     """
     ids = _read_ids(ids_file)
     if not ids:
@@ -303,7 +323,18 @@ def _compute_ai_scores(ids_file):
     if result.returncode == 0:
         return
     from compute_ai_scores import strategy_signal_errors
-    invalid = [strat_id for strat_id in ids if strategy_signal_errors(strat_id)]
+    invalid = []
+    for strat_id in ids:
+        try:
+            if strategy_signal_errors(strat_id):
+                invalid.append(strat_id)
+        except (yaml.YAMLError, OSError, UnicodeDecodeError, ValueError) as exc:
+            # An unreadable epic is a decomposition defect for the review
+            # phase to catch, not a reason to stall the transition (see
+            # _compute_dag_metrics); only out-of-range values fail a strategy.
+            print(f"WARNING: {strat_id}: epic frontmatter unreadable "
+                  f"({type(exc).__name__}: {exc}); not checked for "
+                  "out-of-range signal values", file=sys.stderr)
     if invalid:
         print("ERROR: out-of-range signal values (see above); failing "
               f"{' '.join(invalid)} for the retry cycle", file=sys.stderr)
