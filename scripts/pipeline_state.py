@@ -304,6 +304,8 @@ def _compute_ai_scores(ids_file):
         errors, unreadable = scan_strategy_signals(strat_id)
         if errors:
             invalid.append(strat_id)
+            for err in errors:
+                print(f"ERROR: {strat_id}: {err}", file=sys.stderr)
         elif unreadable:
             path, exc = unreadable[0]
             print(f"WARNING: {strat_id}: unreadable epic frontmatter "

@@ -351,7 +351,7 @@ class TestUnreadableEpicDoesNotMaskInvalidSignals:
     strategy is still failed for the retry cycle."""
 
     def test_strategy_with_unreadable_and_invalid_epics_is_dropped(
-            self, wave, tmp_dir):
+            self, wave, tmp_dir, capsys):
         import pipeline_state
         sid = "RHAISTRAT-8001"
         (wave / f"{sid}-E001.md").write_text(
@@ -366,6 +366,10 @@ class TestUnreadableEpicDoesNotMaskInvalidSignals:
         assert ids.read_text().split() == []
         assert not (wave / f"{sid}-E002.md").exists()
         assert not (wave / f"{sid}-decomposition.md").exists()
+        err = capsys.readouterr().err
+        assert f"{sid}-E002" in err
+        assert "human_process_gates" in err
+        assert "-2" in err
 
 
 class TestDropStrategies:
