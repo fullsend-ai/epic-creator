@@ -455,6 +455,9 @@ class TestPrepareAndPoll:
 
 class TestDecomposeVars:
     def _next_action(self, workdir, repo_mode, capsys):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"), workdir / "workloads")
         (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-9001\n")
         state = {"phase": "DECOMPOSE", "batch_size": 25, "repository_mode": repo_mode}
         with open("tmp/pipeline-state.yaml", "w") as f:
