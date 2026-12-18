@@ -13,6 +13,9 @@
 # workloads/policies/rhai/v1/decompose.md) relative to the working directory.
 # Without a copy the agents decompose without ever seeing the policy that
 # defines the artifact contract the judges score, so stage it explicitly.
+# The copy is verified complete against the source (diff) — load_registry
+# reads every workload's files at run entry, so a partial copy of ANY
+# workload breaks every case, and must fail at staging time, not mid-run.
 #
 # NOT touched (case-provided, must win over anything from the repo):
 #   .context/                  curated per-case architecture context + component list
@@ -46,6 +49,16 @@ done
 if [ ! -e workloads ] && [ -d "$ROOT/workloads" ]; then
   cp -R "$ROOT/workloads" workloads
   log "copied workloads"
+  # Completeness gate: load_registry (scripts/workload.py) reads every
+  # descriptor AND every workload's policy files (digests, scoring) at run
+  # entry, before workload selection — so a partial copy of ANY workload
+  # breaks every case, not just the ones that select it. Diff against the
+  # source so a truncated copy fails here, loudly, instead of mid-run
+  # with an unhelpful traceback.
+  if ! diff -rq "$ROOT/workloads" workloads; then
+    log "FATAL: workloads copy incomplete"
+    exit 1
+  fi
 fi
 
 # .claude/* subdirectories are symlinked individually (settings.json is generated
