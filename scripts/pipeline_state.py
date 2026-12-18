@@ -485,6 +485,29 @@ def _bound_workload_or_exit(state, legacy_default):
     return wl
 
 
+def _require_readable(path, what):
+    """Fail closed when a policy path bound for dispatch is missing (#152).
+
+    The incident: agents were launched with POLICY_FILE pointing at a file
+    absent from the working directory, searched for it in vain, and
+    improvised a blind decomposition — exit 0, plausible output. The
+    bound-workload path already refuses (load_registry raises on a missing
+    policy file); the legacy fallback bound paths without touching disk.
+    This check sits at the point of consumption, so every environment —
+    production, local, any harness — refuses instead of improvising.
+    """
+    if not os.path.isfile(path):
+        raise SystemExit(
+            f"dispatch: {what} {path!r} does not exist in the working "
+            f"directory — refusing to launch agents without their policy")
+    try:
+        with open(path) as f:
+            f.read()
+    except OSError as e:
+        raise SystemExit(f"dispatch: {what} {path!r} is not readable: {e}")
+    return path
+
+
 def _policy_file_for(state, stage):
     """Resolve a stage's policy document from the bound workload (ADR 0166).
 
@@ -492,7 +515,8 @@ def _policy_file_for(state, stage):
     which dispatch binds here from the descriptor's planning.<stage>. A run
     without a bound workload gets the legacy workload's policies — same
     files, same words. A bound workload that cannot be resolved stops
-    dispatch rather than launching an agent against an unknown policy.
+    dispatch rather than launching an agent against an unknown policy —
+    and so does a resolved path that is missing from disk.
     """
     wid = state.get("workload_id")
     wl = _bound_workload_or_exit(
@@ -501,8 +525,8 @@ def _policy_file_for(state, stage):
     path = (wl.get("planning") or {}).get(stage)
     if not path:
         raise SystemExit(f"dispatch: workload {wid} has no planning.{stage} policy")
-    return path
-
+    owner = f"workload {wid}" if wid else "the legacy workload"
+    return _require_readable(path, f"{owner} planning.{stage} policy")
 
 
 def _artifact_template_for(state):
@@ -518,7 +542,8 @@ def _artifact_template_for(state):
     if not path:
         raise SystemExit(
             f"dispatch: workload {wid} has no planning.artifact_template")
-    return path
+    owner = f"workload {wid}" if wid else "the legacy workload"
+    return _require_readable(path, f"{owner} planning.artifact_template policy")
 
 
 def _record_source_digests(state, artifacts_dir="artifacts"):
