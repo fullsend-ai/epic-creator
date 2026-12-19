@@ -667,7 +667,8 @@ def cmd_fetch(args):
              "missing_attachment": attachment_skipped,
              "download_failed": download_failed}
     os.makedirs("tmp", exist_ok=True)
-    skips_path = "tmp/fetch-skips.yaml"
+    from state import FETCH_SKIPS_PATH
+    skips_path = FETCH_SKIPS_PATH
     # Write the strategy files. A per-ticket content failure skips that
     # ONE ticket (jctanner round-3 F2): one unhealthy attachment must not
     # abort a batch of healthy ones before the IDs file is published.
