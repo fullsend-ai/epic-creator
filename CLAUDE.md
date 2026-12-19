@@ -145,6 +145,29 @@ JIRA_USER=your-email@example.com
 JIRA_TOKEN=your-api-token
 ```
 
+## Operator Reporting (skip accounting)
+
+A systemic outage — every strategy attachment failing to download, say — does
+not fail the run: per-ticket content failures skip that ONE ticket
+(`SourceContentError`), the run stays green, and the exit code says nothing
+about the skips. The skip accounting is data, not a nonzero exit
+(AISDLC-991 WI-23):
+
+- `tmp/fetch-skips.yaml` records the counts (`processed_label`,
+  `existing_epics`, `uncheckable_epics`, `missing_attachment`); it is
+  rewritten at fetch completion and cleared at `init`, so it always reflects
+  the current run.
+- The run report (`artifacts/decompose-runs/<start>.yaml`) carries a
+  `skipped` block built from that file, alongside `workload_id` — both the
+  REPORT-phase generator and the post-script publisher include it. **An
+  all-skipped batch publishes as `total: 0` with skip counts — watch the
+  report, not the exit code.**
+- The stderr summary understates the total: the aggregate
+  `Skipped N strategies …` lines are printed by the selection loop only, so
+  skips that happened during the write loop (download failures, empty
+  attachments) appear as per-ticket `Skipped <KEY>: …` lines but are not in
+  the aggregate. The yaml file is authoritative.
+
 ## Jira Field Mappings
 
 Accepted source issue types are per workload (ADR 0166): see the
