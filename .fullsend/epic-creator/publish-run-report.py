@@ -178,7 +178,7 @@ def build_row(root, strat_id):
 
 
 def load_inputs(root):
-    """Return (start_time, batch_size, ids) from the pipeline state."""
+    """Return (start_time, batch_size, ids, state) from the pipeline state."""
     text = _read_text(root, "tmp/pipeline-state.yaml")
     if text is None:
         raise ReportError("no pipeline state to publish a report for")
@@ -218,7 +218,33 @@ def load_inputs(root):
     dupes = sorted({i for i in ids if ids.count(i) > 1})
     if dupes:
         raise ReportError(f"duplicate strategy IDs: {dupes!r}")
-    return start, batch_size, ids
+    return start, batch_size, ids, state
+
+
+def _run_context(root, state):
+    """Workload and skip context for the report header (jctanner E8),
+    mirroring generate_run_report's _run_context (AISDLC-991 WI-21,
+    danmacpherson Medium 2): the publisher's rebuilt report previously
+    dropped both fields, so an all-skipped batch still published green
+    ``total: 0`` with no skip accounting. Both fields derive from disk
+    state the pipeline wrote; anything absent is simply omitted — a
+    legacy run's report keeps its exact former shape. An unparseable
+    skip file is omitted like the report generator does; a symlink on
+    its path still refuses (the publisher's read trust model).
+    """
+    context = {}
+    wid = state.get("workload_id")
+    if isinstance(wid, str) and wid:
+        context["workload_id"] = wid
+    text = _read_text(root, "tmp/fetch-skips.yaml")
+    if text is not None:
+        try:
+            skips = safe_load(text)
+        except yaml.YAMLError:
+            skips = None
+        if isinstance(skips, dict) and any(skips.values()):
+            context["skipped"] = skips
+    return context
 
 
 def write_report(root, rel, report):
@@ -250,7 +276,7 @@ def write_report(root, rel, report):
 
 
 def publish(root):
-    start, batch_size, ids = load_inputs(root)
+    start, batch_size, ids, state = load_inputs(root)
     rel = f"artifacts/decompose-runs/{start.replace(':', '-')}.yaml"
     rows = [build_row(root, strat_id) for strat_id in ids]
     report = {
@@ -260,6 +286,7 @@ def publish(root):
         "total": len(ids),
         "results": rows,
     }
+    report.update(_run_context(root, state))
     write_report(root, rel, report)
     # Verify what was actually written against the artifacts, re-read.
     text = _read_text(root, rel)

@@ -530,6 +530,40 @@ class TestLateWriterAfterDone:
         assert (row["epic_count"], row["status"], row["score"]) == (
             7, "failed", 12)
 
+    def test_publisher_carries_workload_and_skip_context(
+            self, pipeline_dir, tmp_path):
+        """AISDLC-991 WI-21 (danmacpherson Medium 2): the rebuilt report
+        carries workload_id and the fetch-skip accounting — an
+        all-skipped batch must not publish as a bare green total: 0."""
+        _summary(pipeline_dir, 12)
+        _review(pipeline_dir, score=13, **{"pass": True})
+        assert _pipeline(pipeline_dir, "set-phase", "DONE").returncode == 0
+        state_path = pipeline_dir / "tmp/pipeline-state.yaml"
+        state = yaml.safe_load(state_path.read_text())
+        state["workload_id"] = "rhai-initiative"
+        state_path.write_text(yaml.dump(state))
+        (pipeline_dir / "tmp/fetch-skips.yaml").write_text(yaml.dump(
+            {"missing_attachment": 2, "existing_epics": 0}))
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode == 0, result.stderr + result.stdout
+        published = yaml.safe_load((target / REPORT).read_text())
+        assert published["workload_id"] == "rhai-initiative"
+        assert published["skipped"] == {"missing_attachment": 2,
+                                        "existing_epics": 0}
+
+    def test_publisher_omits_absent_context_legacy_shape(
+            self, pipeline_dir, tmp_path):
+        """A legacy run (no workload, no recorded skips) keeps the exact
+        former report shape — absent fields are omitted, not null."""
+        _summary(pipeline_dir, 12)
+        _review(pipeline_dir, score=13, **{"pass": True})
+        assert _pipeline(pipeline_dir, "set-phase", "DONE").returncode == 0
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode == 0, result.stderr + result.stdout
+        published = yaml.safe_load((target / REPORT).read_text())
+        assert "workload_id" not in published
+        assert "skipped" not in published
+
     def test_validator_gate_blocks_direct_set_phase_done(
             self, pipeline_dir, tmp_path):
         """The real gate: a DONE state with no report fails validation."""
