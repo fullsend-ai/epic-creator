@@ -154,19 +154,21 @@ about the skips. The skip accounting is data, not a nonzero exit
 (AISDLC-991 WI-23):
 
 - `tmp/fetch-skips.yaml` records the counts (`processed_label`,
-  `existing_epics`, `uncheckable_epics`, `missing_attachment`); it is
-  rewritten at fetch completion and cleared at `init`, so it always reflects
-  the current run.
+  `existing_epics`, `uncheckable_epics`, `missing_attachment`,
+  `download_failed`); it is rewritten at fetch completion and cleared at
+  `init`, so it always reflects the current run. Download failures are
+  their own category (`AttachmentDownloadError`): a transport failure is
+  not a missing attachment, and the report says which it was.
 - The run report (`artifacts/decompose-runs/<start>.yaml`) carries a
   `skipped` block built from that file, alongside `workload_id` — both the
   REPORT-phase generator and the post-script publisher include it. **An
   all-skipped batch publishes as `total: 0` with skip counts — watch the
   report, not the exit code.**
-- The stderr summary understates the total: the aggregate
-  `Skipped N strategies …` lines are printed by the selection loop only, so
-  skips that happened during the write loop (download failures, empty
-  attachments) appear as per-ticket `Skipped <KEY>: …` lines but are not in
-  the aggregate. The yaml file is authoritative.
+- The stderr aggregate covers the selection loop's categories and the
+  write loop's download failures (`Skipped N strategies with attachment
+  download failures`); other write-loop skips (empty attachments) appear
+  only as per-ticket `Skipped <KEY>: …` lines. The yaml file is
+  authoritative.
 
 ## Jira Field Mappings
 
