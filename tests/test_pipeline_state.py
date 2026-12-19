@@ -401,6 +401,34 @@ class TestPolicyFileInjection:
         assert ("POLICY_FILE=workloads/policies/rhai/v1/decompose.md"
                 in out["agents"][0]["vars"])
 
+    def test_mid_fetch_changed_source_rebinds_before_dispatch(self, workdir):
+        """AISDLC-991 WI-14 (round-2 #6): FETCH's own waves re-fetch and
+        rewrite sources — a digest recorded before the change must not
+        refuse the next FETCH wave and stall the run. The dispatch-time
+        check re-binds, exactly as the FETCH-boundary advance does
+        (ae21ab2)."""
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        from workload import load_registry, policy_digests
+        import pipeline_state as ps
+        wl = load_registry()["rhai-initiative"]
+        src = workdir / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_text("---\nworkload_id: rhai-initiative\n---\nv1\n")
+        state = {"phase": "FETCH",
+                 "workload_id": "rhai-initiative",
+                 "workload_version": wl["version"],
+                 "workload_digest": wl["_digest"],
+                 "workload_policies": policy_digests(wl),
+                 "source_digests": {
+                     "RHAISTRAT-1": ps._sha256_file(str(src))}}
+        # wave 1's fetch rewrote the source (upstream content changed)
+        src.write_text("---\nworkload_id: rhai-initiative\n---\nv2\n")
+        out = self._next_action(workdir, state)
+        assert out["action"] == "launch_wave"   # not refused
+
     def test_changed_policy_refuses_dispatch_before_waves(self, workdir):
         """qodo #1 regression: a policy file edited mid-run must stop
         dispatch itself — not launch one more wave under the changed

@@ -1025,11 +1025,19 @@ def cmd_next_action(args):
     # template are resolved from the live registry below; if a policy or
     # descriptor changed while a phase was pending, agents would run one
     # wave under the changed rules before advance() rejects the run.
-    # an existing binding is verified first, so a changed run never
-    # dispatches at all.
-    if state.get("workload_id") and not check_binding(state):
-        raise SystemExit(
-            "binding changed — dispatch refused; re-fetch and re-plan")
+    # An existing binding is verified first, so a changed run never
+    # dispatches at all. Mid-FETCH re-fetch (AISDLC-991 WI-14,
+    # round-2 #6): FETCH's own waves legitimately rewrite source files
+    # — a later batch re-fetching changed content, or a retry — so a
+    # digest recorded before the change must not refuse every later
+    # FETCH wave and stall the run. Re-bind first, exactly as the
+    # FETCH-boundary advance does (ae21ab2).
+    if state.get("workload_id"):
+        if state["phase"] == "FETCH":
+            _record_source_digests(state)
+        if not check_binding(state):
+            raise SystemExit(
+                "binding changed — dispatch refused; re-fetch and re-plan")
 
     if phase == "DONE":
         print(yaml.dump({"action": "done", "message": "Pipeline complete"},
