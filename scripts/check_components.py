@@ -50,26 +50,26 @@ def load_components(path=None):
     The bound workload's planning.components.file wins (qodo #18): the
     review-side check must grade against the same list submit validates
     with, or a valid component gets flagged and then stripped. Absent a
-    bound workload the station default stands.
+    bound workload the station default stands. Shared loader
+    (AISDLC-991 WI-16): a declared-but-missing or unsafe path is a hard
+    error here exactly as it is in submit — the two sides can never
+    silently disagree about which list is in force.
     """
-    if path is None:
-        try:
-            from workload import current_workload
-            declared = ((((current_workload() or {})
-                          .get("planning") or {})
-                         .get("components") or {}).get("file"))
-            if declared:
-                path = declared
-        except SystemExit:
-            raise
-        except Exception:
-            pass
-        if path is None:
-            path = COMPONENTS_PATH
-    if not os.path.exists(path):
-        return None
-    with open(path, encoding="utf-8") as f:
-        return {line.strip() for line in f if line.strip()}
+    from workload import load_component_list, read_component_file
+    if path is not None:
+        return read_component_file(path)
+    try:
+        from workload import current_workload
+        declared = ((((current_workload() or {})
+                      .get("planning") or {})
+                     .get("components") or {}).get("file"))
+        return load_component_list(declared, COMPONENTS_PATH)
+    except SystemExit:
+        raise
+    except Exception:
+        # Workload resolution failed unexpectedly: fall back to the
+        # station default rather than skipping validation entirely.
+        return read_component_file(COMPONENTS_PATH)
 
 
 def _exact_matches(name, by_lower):

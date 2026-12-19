@@ -92,33 +92,22 @@ def _load_valid_components():
     is missing (with a warning). The distinction matters: None means
     validation is unavailable (component passthrough), whereas an
     empty set would mean no valid components exist.
+
+    The descriptor-controlled path resolves through _from_workload like
+    every other descriptor value (AISDLC-991 WI-16), and the shared
+    loader (workload.load_component_list) applies the same
+    missing/traversal policy check_components.py grades with — both
+    sides of the pipeline read one list (qodo #18).
     """
-    # The descriptor-controlled path is read as the component allowlist:
-    # keep it repo-relative and traversal-free. The legacy constant is
-    # trusted (and test-patchable with absolute paths).
-    wl = _current_workload()
-    desc_path = (((wl or {}).get("planning") or {})
-                 .get("components") or {}).get("file")
-    if desc_path:
-        if os.path.isabs(desc_path) or ".." in desc_path.split(os.sep):
-            raise SystemExit(
-                f"workload components path {desc_path!r} must be relative")
-        path = desc_path
-    else:
-        path = COMPONENTS_PATH
-    if not os.path.exists(path):
-        if desc_path:
-            # Declared by the descriptor but absent: falling back to
-            # None would silently disable the allowlist under a bound
-            # workload (round-10 review). Fail the submit instead.
-            raise SystemExit(
-                f"workload components file {desc_path!r} does not exist")
-        print(f"  WARNING: {path} not found — "
+    from workload import load_component_list
+    names = load_component_list(
+        _from_workload(("planning", "components", "file"), None),
+        COMPONENTS_PATH)
+    if names is None:
+        print(f"  WARNING: {COMPONENTS_PATH} not found — "
               f"run scripts/fetch_components.py to populate",
               file=sys.stderr)
-        return None
-    with open(path) as f:
-        return {line.strip() for line in f if line.strip()}
+    return names
 
 
 def validate_component(component, valid_components):

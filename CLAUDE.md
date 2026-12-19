@@ -186,6 +186,10 @@ chooses stays explicit in its descriptor. The workload version,
 descriptor digest, every policy digest, and the fetched sources are
 bound into pipeline state and re-checked at each stage boundary: a
 changed input refuses resume and submission (re-fetch and re-plan).
+The digest covers the descriptor's data, not the schema — widening the
+schema (new optional fields, defaults via `_defaults.yaml`) does not
+re-bind existing runs; anything that changes the effective descriptor
+does. See `workloads/README.md` for the schema-widening rules.
 Resolution is fail-closed — a workload that is requested but cannot
 be loaded stops the run rather than silently running unchecked.
 

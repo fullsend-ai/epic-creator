@@ -31,3 +31,15 @@ submission label keeps the other four; explicit values always win.
 
 A changed default changes the effective descriptor, so its digest —
 and any run bound to it — changes too.
+
+**Schema widening** (AISDLC-991 WI-16): the digest covers the
+descriptor's own data, not the schema, so widening the schema (new
+optional fields) does not by itself re-bind or refuse existing runs —
+their descriptors hash the same. Two rules keep that true: a new field
+must be optional with its default supplied through `_defaults.yaml`
+(a required field would reject yesterday's descriptors at load), and
+merging a new default must not change the effective value of an
+existing descriptor (a run bound before the widening would otherwise
+fail its boundary re-check for a change it never made). Anything that
+DOES change the effective descriptor — a default edit, a field rename,
+a new required-with-default — is a digest change: re-init bound runs.
