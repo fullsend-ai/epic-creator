@@ -529,15 +529,19 @@ def _recover_journal_backed_keys(server, user, token, plan, strat_id,
     onto a new plan. Records without a title (journals predating E2)
     keep the unconditional recovery. (finding f_0a2ccbfd07ce51bf)
 
-    Returns ({epic_id: jira_key} recovered here, failed_epic_id). The
-    second is non-None when the reconcile search failed — fail-closed:
-    callers must create nothing new past that point. Idempotent:
+    Returns ({epic_id: jira_key} recovered here, failed_epic_id,
+    persist_failed). The second is non-None when the reconcile search
+    failed — fail-closed: callers must create nothing new past that
+    point. The third is True when a recovered/adopted key could not be
+    persisted to frontmatter — also fail-closed: an unsaved key is not
+    a resume, and the journal record stays for a later retry. Idempotent:
     entries with a jira_key (from frontmatter or a prior pass) are
     skipped, and superseded/adopted journal records make re-runs no-ops.
     """
     project = _from_workload(("submission", "project"), TARGET_PROJECT)
     recovered: dict = {}
     failed_epic = None
+    persist_failed = False
     for entry in plan:
         if entry["jira_key"]:
             continue
@@ -566,8 +570,15 @@ def _recover_journal_backed_keys(server, user, token, plan, strat_id,
                         update_frontmatter(entry["path"],
                                            {"jira_key": last_key}, "epic-task")
                     except Exception as e:
+                        # An unsaved key is NOT a successful in-memory
+                        # resume (qodo review, AISDLC-991 WI-05): the
+                        # strategy would be skipped as created, labeled,
+                        # and left with no durable key. Fail closed — the
+                        # journal record remains for a later retry.
                         print(f"  ERROR persisting recovered key {last_key} "
                               f"for {epic_id}: {e}", file=sys.stderr)
+                        persist_failed = True
+                        break
                     entry["jira_key"] = last_key
                 break
         if entry["jira_key"]:
@@ -596,13 +607,16 @@ def _recover_journal_backed_keys(server, user, token, plan, strat_id,
                     update_frontmatter(entry["path"],
                                        {"jira_key": adopted}, "epic-task")
                 except Exception as e:
+                    # Same fail-closed rule as receipt recovery above
+                    # (qodo review): the adopt record is already durable
+                    # in the journal, so a retry re-recovers it.
                     print(f"  ERROR persisting adopted key {adopted} "
                           f"for {epic_id}: {e}", file=sys.stderr)
-                    print("  Re-run reconciles it from the journal.",
-                          file=sys.stderr)
+                    persist_failed = True
+                    continue
                 entry["jira_key"] = adopted
                 recovered[epic_id] = adopted
-    return recovered, failed_epic
+    return recovered, failed_epic, persist_failed
 
 
 def _create_epics(server, user, token, plan, strat_id, assignee_id=None, artifacts_dir="artifacts"):
@@ -629,12 +643,14 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None, artifac
     # adopt-or-supersede reconcile for unconfirmed intents. Shared with
     # _submit_strategy, which runs the same idempotent recovery before
     # the fresh-breakdown preflight.
-    recovered, reconcile_failed = _recover_journal_backed_keys(
+    recovered, reconcile_failed, persist_failed = _recover_journal_backed_keys(
         server, user, token, plan, strat_id, artifacts_dir=artifacts_dir)
     id_to_jira_key.update(recovered)
-    if reconcile_failed is not None:
-        # Fail closed (unchanged semantics): create nothing new past a
-        # reconcile that could not search.
+    if reconcile_failed is not None or persist_failed:
+        # Fail closed (unchanged semantics for a failed reconcile; the
+        # persist-failure rule is the qodo review's): create nothing new
+        # past a recovery that could not search or could not durably
+        # restore a key — errors here also keep the label off.
         errors += 1
         return id_to_jira_key, errors
 
@@ -1317,8 +1333,18 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
         # strategy's linked epics would make the guard refuse the resume
         # as a fresh breakdown — unrecoverable by re-running. The same
         # idempotent recovery runs again inside _create_epics.
-        _recover_journal_backed_keys(server, user, token, plan, strat_id,
-                                     artifacts_dir=artifacts_dir)
+        _, _, persist_failed = _recover_journal_backed_keys(
+            server, user, token, plan, strat_id,
+            artifacts_dir=artifacts_dir)
+        if persist_failed:
+            # A recovered key that could not be saved to frontmatter is
+            # not a resume (qodo review): the run would skip the epic,
+            # label the strategy, and leave no durable key. Block here —
+            # the journal record remains for a retry.
+            print(f"  ERROR: {strat_id}: recovered jira key(s) could not "
+                  f"be persisted to frontmatter — refusing to submit; "
+                  f"re-run to retry the recovery", file=sys.stderr)
+            return 0, 1
         # A fresh breakdown must still be eligible at the actual write boundary.
         # Recorded keys identify partial submissions that this script can resume.
         if not any(entry["jira_key"] for entry in plan):

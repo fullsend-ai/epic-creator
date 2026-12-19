@@ -1576,6 +1576,49 @@ class TestJournalRecovery:
         c.assert_called_once()
         assert id_map["RHAISTRAT-9999-E001"] == "RHAI-888"
 
+    def test_unpersistable_recovered_key_fails_closed(self, tmp_dir):
+        """AISDLC-991 WI-05 review fix (qodo): a recovered key that
+        cannot be saved to frontmatter is not a resume — the run must
+        not skip the epic, label the strategy, or write anything while
+        the plan holds no durable key."""
+        plan = self._plan()
+        import submit as S
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "receipt", "epic_id": "RHAISTRAT-9999-E001",
+            "jira_key": "RHAI-501", "title": plan[0]["title"], "ts": "t"})
+        with patch("submit.update_frontmatter",
+                   side_effect=OSError("disk full")) as save, \
+             patch("submit.create_issue") as create, \
+             patch("submit.markdown_to_adf", return_value={}):
+            id_map, errors = _create_epics("s", "u", "t", plan,
+                                           "RHAISTRAT-9999")
+        save.assert_called_once()
+        create.assert_not_called()      # never create past a failed save
+        assert errors == 1
+        assert not id_map               # nothing treated as created
+        data, _ = read_frontmatter(plan[0]["path"])
+        assert not data.get("jira_key")  # no phantom in-memory resume
+
+    def test_unpersistable_recovered_key_blocks_submission(
+            self, tmp_dir, submission_boundaries):
+        """The same failure at the preflight: no Jira writes at all, and
+        the journal record stays for a retry."""
+        plan = self._plan()
+        import submit as S
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "receipt", "epic_id": "RHAISTRAT-9999-E001",
+            "jira_key": "RHAI-501", "title": plan[0]["title"], "ts": "t"})
+        mutations, _ = submission_boundaries
+        with patch("submit.update_frontmatter",
+                   side_effect=OSError("disk full")), \
+             patch("jira_utils.api_call_with_retry", return_value={
+                 "accountId": "test-account", "active": True}):
+            assert S._submit_strategy(
+                "s", "u", "t", "RHAISTRAT-9999", plan, False) == (0, 1)
+        self_assert = [m for m in mutations.values()]
+        for mutation in self_assert:
+            mutation.assert_not_called()
+
     def test_receipt_recovered_before_preflight_guard(self, tmp_dir,
                                                       submission_boundaries):
         """AISDLC-991 WI-05 (bot HIGH): a crash between create and
