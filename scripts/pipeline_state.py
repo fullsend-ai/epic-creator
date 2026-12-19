@@ -594,8 +594,32 @@ def _purge_foreign_sources(state, artifacts_dir="artifacts"):
             continue
         try:
             data, _ = read_frontmatter(src)
-        except Exception:
-            data = None
+        except Exception as e:
+            # An unreadable source is untrusted but not provably
+            # foreign: a transient read error (encoding, a half-written
+            # file, an NFS hiccup) must not destroy recoverable work
+            # (AISDLC-991 WI-07, tracked follow-up #4). The bytes are
+            # moved aside — not deleted — so they stay recoverable,
+            # while the active path is cleared (FETCH completion is
+            # file existence; an unreadable file left in place would
+            # satisfy it — qodo review) and the downstream artifacts
+            # built from it are invalidated so nothing stale rides into
+            # a later phase. FETCH re-fetches the source fresh under
+            # the bound workload's door checks.
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            aside = f"{src}.unreadable-{stamp}"
+            n = 0
+            while os.path.exists(aside):
+                # Same-second quarantine must not overwrite the earlier
+                # recoverable copy (combined-pass fix, qodo).
+                n += 1
+                aside = f"{src}.unreadable-{stamp}-{n}"
+            os.replace(src, aside)
+            print(f"  WARNING: {src} is unreadable ({type(e).__name__}: "
+                  f"{e}); moved to {aside} — FETCH will re-fetch it "
+                  f"under the bound workload", file=sys.stderr)
+            _purge_downstream(sid, artifacts_dir)
+            continue
         if not data or data.get("workload_id") != wid:
             os.remove(src)
             print(f"  removed stale {src} (fetched under "

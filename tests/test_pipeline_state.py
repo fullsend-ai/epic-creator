@@ -635,6 +635,34 @@ class TestBatchStartPurge:
         assert not (workdir / "artifacts/epic-tasks/RHAISTRAT-1-E001.md").exists()
         assert not (workdir / "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md").exists()
 
+    def test_unreadable_source_moved_aside_and_downstream_invalidated(
+            self, workdir, capsys):
+        """AISDLC-991 WI-07 (tracked follow-up #4) + qodo review: an
+        unreadable source is untrusted but not provably foreign — the
+        bytes are preserved (moved aside, never deleted) while the
+        ACTIVE path is cleared (an unreadable file there would satisfy
+        FETCH completion) and its downstream artifacts are invalidated."""
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        (workdir / "tmp/pipeline-batch-1-ids.txt").write_text("RHAISTRAT-1\n")
+        src = workdir / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_text("---\n{ broken yaml\n---\nbody\n")
+        epic = workdir / "artifacts/epic-tasks/RHAISTRAT-1-E001.md"
+        epic.parent.mkdir(parents=True, exist_ok=True)
+        epic.write_text("work built from the unreadable source\n")
+        state = self._bound()
+        advance(state)
+        assert not src.exists()          # active path cleared
+        aside = list((workdir / "artifacts/strat-tasks").glob(
+            "RHAISTRAT-1.md.unreadable-*"))
+        assert len(aside) == 1            # bytes preserved, recoverable
+        assert aside[0].read_text().startswith("---\n{ broken yaml")
+        assert not epic.exists()          # downstream invalidated
+        assert "unreadable" in capsys.readouterr().err
+
 
 class TestBindingStrictness:
     def test_missing_policy_entry_rejects(self, workdir):
@@ -785,3 +813,33 @@ class TestMidFetchRebindInvalidatesPlan:
         state = {"source_digests": {"RHAISTRAT-1": ps._sha256_file(str(src))}}
         ps._record_source_digests(state)
         assert epic.exists()   # same digest: nothing invalidated
+
+
+class TestQuarantineUniqueness:
+    """AISDLC-991 WI-07 combined-pass fix (qodo): two unreadable-source
+    quarantines within one second must not overwrite each other."""
+
+    def test_same_second_quarantine_does_not_clobber(self, workdir):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        (workdir / "tmp/pipeline-batch-1-ids.txt").write_text("RHAISTRAT-1\n")
+        src = workdir / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        for body in ("---\n{ broken one\n---\n", "---\n{ broken two\n---\n"):
+            src.write_text(body)
+            state = {"phase": "BATCH_START",
+                     "workload_id": "rhai-initiative",
+                     "source_digests": {}}
+            from workload import load_registry, policy_digests
+            wl = load_registry()["rhai-initiative"]
+            state.update({"workload_digest": wl["_digest"],
+                          "workload_policies": policy_digests(wl)})
+            advance(state)
+        quarantined = sorted(
+            (workdir / "artifacts/strat-tasks").glob(
+                "RHAISTRAT-1.md.unreadable-*"))
+        assert len(quarantined) == 2        # both copies preserved
+        assert b"broken one" in quarantined[0].read_bytes()
+        assert b"broken two" in quarantined[1].read_bytes()
