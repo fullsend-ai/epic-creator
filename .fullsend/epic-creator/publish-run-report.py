@@ -236,7 +236,14 @@ def _run_context(root, state):
     wid = state.get("workload_id")
     if isinstance(wid, str) and wid:
         context["workload_id"] = wid
-    text = _read_text(root, "tmp/fetch-skips.yaml")
+    try:
+        text = _read_text(root, "tmp/fetch-skips.yaml")
+    except UnicodeDecodeError as exc:
+        # An agent-writable file with malformed bytes must fail through
+        # the publisher's controlled path — ReportError, main's failure
+        # handler, and the stale-report cleanup — not an uncaught
+        # UnicodeDecodeError (qodo review, AISDLC-991 WI-21).
+        raise ReportError("tmp/fetch-skips.yaml is not valid UTF-8") from exc
     if text is not None:
         try:
             skips = safe_load(text)

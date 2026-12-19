@@ -588,6 +588,20 @@ class TestLateWriterAfterDone:
         assert (row["epic_count"], row["status"], row["score"]) == (
             7, "failed", 12)
 
+    def test_invalid_skip_bytes_fail_the_post_script(
+            self, pipeline_dir, tmp_path):
+        """AISDLC-991 WI-21 review fix (qodo): a fetch-skips file with
+        malformed bytes fails through the publisher's controlled path —
+        ReportError, nonzero exit, stale report removed — instead of an
+        uncaught UnicodeDecodeError."""
+        self._reach_done(pipeline_dir)
+        (pipeline_dir / "tmp/fetch-skips.yaml").write_bytes(
+            b"missing_attachment: \xff\xfe\n")
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode != 0
+        assert "not valid UTF-8" in result.stderr
+        assert not (target / REPORT).exists()
+
     def test_unpublishable_artifacts_fail_the_post_script(
             self, pipeline_dir, tmp_path):
         self._reach_done(pipeline_dir)
