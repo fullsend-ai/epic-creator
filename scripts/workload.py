@@ -152,6 +152,15 @@ def _load_descriptor(yf, defaults, schema, policies_root):
         data[f"_digest_{pk}"] = _policy_digest(resolved)
         if pk == "scoring":
             scoring = yaml.safe_load(resolved.read_text()) or {}
+            if not isinstance(scoring, dict):
+                # A syntactically valid but non-mapping scoring policy
+                # must fail registry loading with the workload named
+                # (qodo review, AISDLC-991 WI-16) — not surface later as
+                # an AttributeError from .get() that escapes the
+                # dispatch refusal handler.
+                raise ValueError(
+                    f"workload {wid}: scoring policy {pp!r} is not a "
+                    f"mapping")
             pass_score = scoring.get("pass_score")
             if not isinstance(pass_score, int) or isinstance(pass_score, bool) \
                     or pass_score < 1:

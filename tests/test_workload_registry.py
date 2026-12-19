@@ -181,6 +181,15 @@ class TestScoringPolicy:
                             match="pass_score must be a positive integer"):
             _load(workdir)
 
+    def test_non_mapping_scoring_rejects(self, workdir):
+        """AISDLC-991 WI-16 review fix (qodo): a syntactically valid but
+        non-mapping scoring policy fails registry loading with the
+        workload named — never an AttributeError at dispatch."""
+        p = workdir / "workloads/policies/rhai/v1/scoring.yaml"
+        p.write_text("- pass_score\n- zero_fails\n")
+        with pytest.raises(ValueError, match="scoring policy.*not a mapping"):
+            _load(workdir)
+
     def test_missing_scoring_file_rejects(self, workdir):
         (workdir / "workloads/policies/rhai/v1/scoring.yaml").unlink()
         with pytest.raises(ValueError, match="policy not found"):

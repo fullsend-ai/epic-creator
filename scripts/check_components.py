@@ -63,13 +63,18 @@ def load_components(path=None):
         declared = ((((current_workload() or {})
                       .get("planning") or {})
                      .get("components") or {}).get("file"))
-        return load_component_list(declared, COMPONENTS_PATH)
     except SystemExit:
         raise
     except Exception:
-        # Workload resolution failed unexpectedly: fall back to the
+        # Workload RESOLUTION failed unexpectedly: fall back to the
         # station default rather than skipping validation entirely.
-        return read_component_file(COMPONENTS_PATH)
+        declared = None
+    # The list load itself is NOT in the fallback handler (qodo review,
+    # AISDLC-991 WI-16): a declared file that exists but cannot be read
+    # must fail here exactly as it does in submit — silently switching
+    # to the station default would grade the review against a different
+    # list than submission validates with.
+    return load_component_list(declared, COMPONENTS_PATH)
 
 
 def _exact_matches(name, by_lower):
