@@ -427,7 +427,6 @@ def _reconcile_ambiguous_intent(server, user, token, strat_id, epic_id,
     matching issue is visible (the intent is superseded and the caller
     may create fresh — create_issue's retry_ambiguous=False keeps that
     create non-blind)."""
-    import urllib.parse
     from jira_utils import search_issues_page
     # JQL text fields don't support '=' — search by parent/project (supported),
     # then filter exact summary in Python. Escape project for JQL.
