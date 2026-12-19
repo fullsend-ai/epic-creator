@@ -1473,6 +1473,27 @@ class TestIntentJournal:
         # search_issues_page is only used by reconcile: not called
         search.assert_not_called()
 
+    def test_reconcile_pagination_cycle_fails_closed(self, tmp_dir):
+        """AISDLC-991 WI-10 (danmacpherson Low): a repeated page token
+        must not spin the reconcile loop forever — the fetch side's
+        seen_tokens guard, mirrored here."""
+        plan = self._plan()
+        import submit as S
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "intent", "strat_id": "RHAISTRAT-9999",
+            "epic_id": "RHAISTRAT-9999-E001", "title": plan[0]["title"],
+            "project": S.TARGET_PROJECT, "issue_type": S.TARGET_ISSUE_TYPE,
+            "parent": "RHAISTRAT-9999", "ts": "t"})
+        with patch("jira_utils.search_issues_page", return_value=(
+                [{"key": "X",
+                  "fields": {"summary": "irrelevant"}}], "same-token")), \
+             patch("submit.create_issue") as create, \
+             patch("submit.markdown_to_adf", return_value={}):
+            id_map, errors = _create_epics("s", "u", "t", plan,
+                                           "RHAISTRAT-9999")
+        create.assert_not_called()
+        assert errors == 1
+
     def test_failed_reconcile_fails_closed_no_blind_create(self, tmp_dir):
         """Reconcile cannot search: fail closed, never create blind."""
         plan = self._plan()

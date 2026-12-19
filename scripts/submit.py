@@ -437,6 +437,7 @@ def _reconcile_ambiguous_intent(server, user, token, strat_id, epic_id,
     try:
         all_issues = []
         next_token = None
+        seen_tokens = set()
         while True:
             page_issues, next_token = search_issues_page(
                 server, user, token, jql_raw,
@@ -445,6 +446,16 @@ def _reconcile_ambiguous_intent(server, user, token, strat_id, epic_id,
             all_issues.extend(page_issues)
             if next_token is None:
                 break
+            # Cycle guard, mirroring the fetch side's seen_tokens
+            # (AISDLC-991 WI-10, danmacpherson Low): a repeated page
+            # token means the search is cycling — fail closed instead
+            # of spinning forever. An empty page with a FRESH token is
+            # legitimate progress (a match may land past page 1).
+            if next_token in seen_tokens:
+                raise JiraReadError(
+                    "journal reconcile search did not make pagination "
+                    "progress.")
+            seen_tokens.add(next_token)
     except Exception as e:
         # The search itself failed: reconciling is impossible, do not
         # create blind. Fail closed; the rerun reconciles again.
