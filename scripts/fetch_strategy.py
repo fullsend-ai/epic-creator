@@ -368,17 +368,12 @@ def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
     # A file left over from an earlier run must never survive a failed
     # fetch under a bound workload: FETCH completion is file existence,
     # so a stale artifact would be bound past the checks below. Remove
-    # it up front; success rewrites it in full. The DOWNSTREAM artifacts
-    # are purged on every bound-workload fetch (WI-04): the plan built
-    # from a previous fetch is stale against the new source, whatever it
-    # says — including when an interrupted earlier purge left downstream
-    # files without their source (qodo review). Legacy runs keep the
+    # it up front; success rewrites it in full. Legacy runs keep the
     # overwrite-in-place semantics they always had.
     if workload:
         stale = os.path.join(output_dir, f"{key}.md")
         if os.path.exists(stale):
             os.remove(stale)
-        _purge_downstream_artifacts(key, output_dir)
     _check_intake(issue_data, workload)
 
     # Planning content (ADR 0166): shared resolver — fetch and the
@@ -425,6 +420,17 @@ def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
         f.write("---\n\n")
         f.write(description)
         f.write("\n")
+
+    if workload:
+        # The DOWNSTREAM artifacts are purged only AFTER the
+        # replacement source is written (combined-pass fix, qodo): a
+        # rejected re-fetch (intake, download failure) must keep the
+        # existing plan intact rather than erase it with no
+        # replacement — the next successful fetch invalidates it here,
+        # and the pipeline's FETCH-boundary rebind does the same
+        # in-run (WI-14). Every bound fetch, so an interrupted purge
+        # cannot leave a stale plan behind either.
+        _purge_downstream_artifacts(key, output_dir)
 
     return path
 

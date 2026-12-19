@@ -1063,6 +1063,22 @@ class TestFetchFailClosedEdges:
         assert journal.exists()   # recovery records survive a re-fetch
         assert "re-fetched RHAISTRAT-1" in capsys.readouterr().err
 
+    def test_failed_refetch_keeps_existing_plan(self, workload_run):
+        """Combined-pass fix (qodo): a rejected re-fetch — intake
+        failure here — must not erase the previous fetch's completed
+        plan; only a successful replacement invalidates it."""
+        prev = workload_run / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        prev.parent.mkdir(parents=True, exist_ok=True)
+        prev.write_text("---\nworkload_id: rhai-initiative\n---\nold\n")
+        epic = workload_run / "artifacts/epic-tasks/RHAISTRAT-1-E001.md"
+        epic.parent.mkdir(parents=True, exist_ok=True)
+        epic.write_text("completed plan\n")
+        issue = self._issue("RHAISTRAT-1", labels=["wrong-label"])
+        with pytest.raises(SystemExit, match="approval labels"):
+            _write_strategy(issue, server="s", user="u", token="t")
+        assert not prev.exists()    # stale source never survives a failed fetch
+        assert epic.exists()        # ...but the plan does, until replaced
+
     def test_fetch_purges_only_same_key_downstream(self, workload_run):
         """No previous source file: same-key downstream (an interrupted
         purge left it) is still purged (qodo review, WI-04), while other
