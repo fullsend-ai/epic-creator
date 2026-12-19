@@ -234,8 +234,11 @@ def _run_context(root, state):
     """
     context = {}
     wid = state.get("workload_id")
-    if isinstance(wid, str) and wid:
+    if isinstance(wid, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", wid):
         context["workload_id"] = wid
+    # workload_id is agent-writable state: anything not matching the
+    # descriptor-id shape is dropped, not published (qodo review,
+    # AISDLC-991 WI-21 combined pass).
     try:
         text = _read_text(root, "tmp/fetch-skips.yaml")
     except UnicodeDecodeError as exc:
@@ -249,8 +252,22 @@ def _run_context(root, state):
             skips = safe_load(text)
         except yaml.YAMLError:
             skips = None
-        if isinstance(skips, dict) and any(skips.values()):
-            context["skipped"] = skips
+        if isinstance(skips, dict):
+            # The skips file is agent-writable: only the known skip
+            # categories with non-bool integer counts >= 0 are
+            # published — arbitrary keys, nested structures, or huge
+            # strings never reach the committed report (qodo review,
+            # AISDLC-991 WI-21 combined pass). An unusable file is
+            # omitted, matching generate_run_report's leniency.
+            clean = {}
+            for key in ("processed_label", "existing_epics",
+                        "uncheckable_epics", "missing_attachment",
+                        "download_failed"):
+                value = skips.get(key)
+                if (_is_int(value) and value >= 0):
+                    clean[key] = value
+            if any(clean.values()):
+                context["skipped"] = clean
     return context
 
 

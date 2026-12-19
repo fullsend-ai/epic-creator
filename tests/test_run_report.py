@@ -602,6 +602,33 @@ class TestLateWriterAfterDone:
         assert "not valid UTF-8" in result.stderr
         assert not (target / REPORT).exists()
 
+    def test_publisher_validates_agent_writable_context(
+            self, pipeline_dir, tmp_path):
+        """AISDLC-991 WI-21 combined-pass fix (qodo security): the
+        skips file and pipeline state are agent-writable — only the
+        known skip categories with non-bool integer counts and a
+        well-formed workload_id reach the published report."""
+        _summary(pipeline_dir, 12)
+        _review(pipeline_dir, score=13, **{"pass": True})
+        assert _pipeline(pipeline_dir, "set-phase", "DONE").returncode == 0
+        state_path = pipeline_dir / "tmp/pipeline-state.yaml"
+        state = yaml.safe_load(state_path.read_text())
+        state["workload_id"] = 'evil "id"\\n<html>\\n'
+        state_path.write_text(yaml.dump(state))
+        (pipeline_dir / "tmp/fetch-skips.yaml").write_text(yaml.dump({
+            "missing_attachment": 2,
+            "junk_key": {"nested": ["arbitrary", "data"]},
+            "existing_epics": "not-a-count",
+            "uncheckable_epics": -1,
+            "processed_label": True,
+            "huge": "x" * 5000,
+        }))
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode == 0, result.stderr + result.stdout
+        published = yaml.safe_load((target / REPORT).read_text())
+        assert "workload_id" not in published       # malformed id dropped
+        assert published["skipped"] == {"missing_attachment": 2}
+
     def test_unpublishable_artifacts_fail_the_post_script(
             self, pipeline_dir, tmp_path):
         self._reach_done(pipeline_dir)
