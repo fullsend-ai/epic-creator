@@ -1844,6 +1844,34 @@ class TestRoundThreePins:
         read.assert_not_called()
         assert "workload-tagged" in capsys.readouterr().err
 
+    @pytest.mark.parametrize("body", [
+        "---\n{ broken yaml\n---\nbody\n",   # parse failure
+        "no frontmatter at all\n",              # {} without raising
+    ])
+    def test_stateless_unreadable_source_refused(self, tmp_dir, capsys,
+                                                 body):
+        """AISDLC-991 WI-13 (bot LOW submit.py:1466): a source artifact
+        that exists but cannot yield its workload tag — a parse failure
+        OR a present file with no usable frontmatter — must not fall
+        through to the ungated legacy path; a stateless submission is
+        refused."""
+        _setup_strategy(epic_count=1)
+        os.makedirs("artifacts/strat-tasks", exist_ok=True)
+        with open("artifacts/strat-tasks/RHAISTRAT-9999.md", "w") as f:
+            f.write(body)
+        with patch("submit._current_workload", return_value=None), \
+             patch("submit.require_env", return_value=("s", "u", "t")), \
+             patch("submit.create_issue") as create, \
+             patch("submit.get_issue") as read, \
+             patch("sys.argv", ["submit.py", "RHAISTRAT-9999"]):
+            from submit import main
+            with pytest.raises(SystemExit) as exc:
+                main()
+        assert exc.value.code == 1
+        create.assert_not_called()
+        read.assert_not_called()
+        assert "unreadable" in capsys.readouterr().err
+
 
 class TestRecheckContentFailureSkips:
     """F2: a per-ticket content failure in the live recheck raises a
