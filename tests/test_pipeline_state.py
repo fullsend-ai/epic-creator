@@ -401,6 +401,34 @@ class TestPolicyFileInjection:
         assert ("POLICY_FILE=workloads/policies/rhai/v1/decompose.md"
                 in out["agents"][0]["vars"])
 
+    def test_mid_fetch_changed_source_rebinds_before_dispatch(self, workdir):
+        """AISDLC-991 WI-14 (round-2 #6): FETCH's own waves re-fetch and
+        rewrite sources — a digest recorded before the change must not
+        refuse the next FETCH wave and stall the run. The dispatch-time
+        check re-binds, exactly as the FETCH-boundary advance does
+        (ae21ab2)."""
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        from workload import load_registry, policy_digests
+        import pipeline_state as ps
+        wl = load_registry()["rhai-initiative"]
+        src = workdir / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_text("---\nworkload_id: rhai-initiative\n---\nv1\n")
+        state = {"phase": "FETCH",
+                 "workload_id": "rhai-initiative",
+                 "workload_version": wl["version"],
+                 "workload_digest": wl["_digest"],
+                 "workload_policies": policy_digests(wl),
+                 "source_digests": {
+                     "RHAISTRAT-1": ps._sha256_file(str(src))}}
+        # wave 1's fetch rewrote the source (upstream content changed)
+        src.write_text("---\nworkload_id: rhai-initiative\n---\nv2\n")
+        out = self._next_action(workdir, state)
+        assert out["action"] == "launch_wave"   # not refused
+
     def test_changed_policy_refuses_dispatch_before_waves(self, workdir):
         """qodo #1 regression: a policy file edited mid-run must stop
         dispatch itself — not launch one more wave under the changed
@@ -688,3 +716,72 @@ class TestArtifactTemplateVar:
         out = yaml.safe_load(buf.getvalue())
         assert ("ARTIFACT_TEMPLATE=workloads/policies/rhai/v1/artifacts.md"
                 in out["agents"][0]["vars"])
+
+
+class TestMidFetchRebindInvalidatesPlan:
+    """AISDLC-991 WI-14 review fix (qodo): re-binding a changed source
+    during FETCH must also invalidate the plan built from the old one —
+    DECOMPOSE re-plans instead of reusing a completed decomposition
+    against new content."""
+
+    def _state(self, workdir, wl, digest):
+        import pipeline_state as ps
+        return {"phase": "FETCH",
+                "workload_id": "rhai-initiative",
+                "workload_version": wl["version"],
+                "workload_digest": wl["_digest"],
+                "workload_policies": digest,
+                "source_digests": {"RHAISTRAT-1": digest_value}}
+
+    def test_changed_source_purges_stale_downstream(self, workdir):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        from workload import load_registry, policy_digests
+        import pipeline_state as ps
+        wl = load_registry()["rhai-initiative"]
+        (workdir / "tmp/pipeline-active-ids.txt").write_text(
+            "RHAISTRAT-1\n")
+        src = workdir / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_text("---\nworkload_id: rhai-initiative\n---\nv1\n")
+        digest_value = ps._sha256_file(str(src))
+        for rel in ("artifacts/epic-tasks/RHAISTRAT-1-E001.md",
+                    "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md"):
+            p = workdir / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("stale plan\n")
+        state = {"phase": "FETCH",
+                 "workload_id": "rhai-initiative",
+                 "workload_version": wl["version"],
+                 "workload_digest": wl["_digest"],
+                 "workload_policies": policy_digests(wl),
+                 "source_digests": {"RHAISTRAT-1": digest_value}}
+        # the wave's fetch rewrote the source (upstream content changed)
+        src.write_text("---\nworkload_id: rhai-initiative\n---\nv2\n")
+        ps._record_source_digests(state)
+        assert not (workdir /
+                    "artifacts/epic-tasks/RHAISTRAT-1-E001.md").exists()
+        assert not (workdir /
+                    "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md").exists()
+        assert state["source_digests"]["RHAISTRAT-1"] == ps._sha256_file(
+            str(src))
+
+    def test_unchanged_source_keeps_downstream(self, workdir):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        import pipeline_state as ps
+        (workdir / "tmp/pipeline-active-ids.txt").write_text(
+            "RHAISTRAT-1\n")
+        src = workdir / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_text("---\nworkload_id: rhai-initiative\n---\nv1\n")
+        epic = workdir / "artifacts/epic-tasks/RHAISTRAT-1-E001.md"
+        epic.parent.mkdir(parents=True, exist_ok=True)
+        epic.write_text("keep me\n")
+        state = {"source_digests": {"RHAISTRAT-1": ps._sha256_file(str(src))}}
+        ps._record_source_digests(state)
+        assert epic.exists()   # same digest: nothing invalidated
