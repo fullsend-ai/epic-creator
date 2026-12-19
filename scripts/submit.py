@@ -561,6 +561,25 @@ def _recover_journal_backed_keys(server, user, token, plan, strat_id,
     failed_epic = None
     persist_failed = False
     for entry in plan:
+        if entry["jira_key"] and entry["jira_key"] in revoked:
+            # A key recorded in the plan (frontmatter) whose create was
+            # revoked by cleanup (qodo review, AISDLC-991 WI-06): the
+            # epic is Closed/Obsolete, and skipping it as "already
+            # created" would resurrect the cleanup. Clear the key —
+            # frontmatter and plan — so this submission creates fresh.
+            revoked_key = entry["jira_key"]
+            try:
+                update_frontmatter(entry["path"],
+                                   {"jira_key": None}, "epic-task")
+            except Exception as e:
+                print(f"  ERROR clearing revoked key {revoked_key} "
+                      f"for {entry['epic_id']}: {e}", file=sys.stderr)
+                persist_failed = True
+                continue
+            print(f"  Cleared revoked key {revoked_key} <- "
+                  f"{entry['epic_id']} (revoked by cleanup); creating "
+                  f"fresh", file=sys.stderr)
+            entry["jira_key"] = None
         if entry["jira_key"]:
             continue
         epic_id = entry["epic_id"]
@@ -615,9 +634,14 @@ def _recover_journal_backed_keys(server, user, token, plan, strat_id,
         # written, or it would detect itself: a prior intent without a
         # receipt means the run died between "decided to create" and
         # "confirmed created". Search; adopt a found issue, supersede a
-        # provably-absent one.
+        # provably-absent one. A prior intent whose title is not this
+        # plan entry's is another plan's record (qodo review, WI-06):
+        # never adopt its issue onto this plan — leave it be and let
+        # the fresh-breakdown guard decide, exactly like a foreign
+        # receipt (E2).
         prior = _unconfirmed_intent(strat_id, epic_id, artifacts_dir)
-        if prior is not None:
+        if prior is not None and (not prior.get("title")
+                                  or prior.get("title") == entry["title"]):
             try:
                 adopted = _reconcile_ambiguous_intent(
                     server, user, token, strat_id, epic_id, prior,

@@ -1757,6 +1757,50 @@ class TestJournalRevocation:
         stages = [r["stage"] for r in S._journal_read("RHAISTRAT-9999")]
         assert "supersede" in stages
 
+    def test_revoked_plan_key_cleared_creates_fresh(self, tmp_dir):
+        """qodo review (WI-06): a revoked key that cleanup left in the
+        epic frontmatter is cleared — the submission creates fresh
+        instead of skipping the closed epic as already created."""
+        _setup_strategy(epic_count=1)
+        _run_fm("set", "artifacts/epic-tasks/RHAISTRAT-9999-E001.md",
+                "jira_key=RHAI-501")
+        plan = _build_plan(_scan_epics("artifacts", "RHAISTRAT-9999"), set())
+        assert plan[0]["jira_key"] == "RHAI-501"
+        import submit as S
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "revoke", "strat_id": "RHAISTRAT-9999",
+            "jira_key": "RHAI-501", "title": plan[0]["title"], "ts": "t"})
+        with patch("submit.create_issue", return_value="RHAI-777") as c, \
+             patch("submit.markdown_to_adf", return_value={}):
+            id_map, errors = _create_epics("s", "u", "t", plan,
+                                           "RHAISTRAT-9999")
+        c.assert_called_once()       # the closed epic was not skipped
+        assert id_map["RHAISTRAT-9999-E001"] == "RHAI-777"
+        data, _ = read_frontmatter(plan[0]["path"])
+        assert data["jira_key"] == "RHAI-777"
+
+    def test_reconcile_ignores_foreign_title_intent(self, tmp_dir):
+        """qodo review (WI-06): a pending intent from another plan (same
+        epic id, different title) is never reconciled onto this plan —
+        no adoption, no supersede; the create proceeds fresh."""
+        plan = self._plan()
+        import submit as S
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "intent", "strat_id": "RHAISTRAT-9999",
+            "epic_id": "RHAISTRAT-9999-E001", "title": "Old plan title",
+            "project": S.TARGET_PROJECT, "issue_type": S.TARGET_ISSUE_TYPE,
+            "parent": "RHAISTRAT-9999", "ts": "t"})
+        with patch("jira_utils.search_issues_page") as search, \
+             patch("submit.create_issue", return_value="RHAI-777") as c, \
+             patch("submit.markdown_to_adf", return_value={}):
+            id_map, errors = _create_epics("s", "u", "t", plan,
+                                           "RHAISTRAT-9999")
+        search.assert_not_called()   # a foreign intent is not ours to settle
+        c.assert_called_once()
+        assert id_map["RHAISTRAT-9999-E001"] == "RHAI-777"
+        stages = [r["stage"] for r in S._journal_read("RHAISTRAT-9999")]
+        assert "supersede" not in stages
+
 
 class TestLiveSourceRecheckEdgeCases:
     """E6/E8 pins the recheck's refusal surface beyond description

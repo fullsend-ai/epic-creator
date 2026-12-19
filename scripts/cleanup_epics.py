@@ -15,7 +15,7 @@ today's hard-coded values when no workload is selected — the legacy
 operator flow is unchanged.
 
 Usage:
-    python scripts/cleanup_epics.py [--dry-run] [--workload <id>] STRATEGY-ID ...
+    python scripts/cleanup_epics.py [--dry-run] [--workload <id>] [--artifacts-dir DIR] STRATEGY-ID ...
 
 Environment variables:
     JIRA_SERVER  Jira server URL (e.g. https://mysite.atlassian.net)
@@ -120,7 +120,7 @@ def _clear_parent(server, user, token, issue_key):
 
 
 def cleanup_strategy(server, user, token, strat_id, target,
-                     dry_run=False):
+                     dry_run=False, artifacts_dir="artifacts"):
     """Clean up a strategy's auto-created children.
 
     Returns (cleaned_count, error_count).
@@ -161,19 +161,24 @@ def cleanup_strategy(server, user, token, strat_id, target,
                 errors += 1
                 continue
 
-            _clear_parent(server, user, token, key)
-            print(f"  Unlinked {key} from {strat_id}")
             # Revoke the journal's knowledge of this create (AISDLC-991
             # WI-06): without a revoke record, a later submit's recovery
             # would adopt this closed epic — or reconcile would re-find
             # it by summary — instead of creating fresh on
-            # re-decomposition. Recorded only after the Jira mutations
-            # succeed; --dry-run never reaches here.
+            # re-decomposition. Recorded after the close succeeds but
+            # BEFORE the unlink (qodo review): if the append fails, the
+            # parent link stays and a cleanup retry can rediscover the
+            # issue; --dry-run never reaches here. The journal follows
+            # the submission's --artifacts-dir so a custom tree's
+            # recovery sees the same revokes.
             _journal_append(strat_id, {
                 "stage": "revoke", "strat_id": strat_id,
                 "jira_key": key, "title": summary,
-                "ts": _now_iso()})
+                "ts": _now_iso()}, artifacts_dir)
             print(f"  Revoked journal record for {key}")
+
+            _clear_parent(server, user, token, key)
+            print(f"  Unlinked {key} from {strat_id}")
             cleaned += 1
         except Exception as e:
             print(f"  ERROR on {key}: {e}", file=sys.stderr)
@@ -210,6 +215,11 @@ def main():
                              "what to clean up (ADR 0166); defaults to the "
                              "bound run's workload, then the legacy "
                              "RHAI/Epic values")
+    parser.add_argument("--artifacts-dir", default="artifacts",
+                        help="Artifacts tree the submission used (the "
+                             "journal lives under it); the revokes are "
+                             "written to the same tree so submit's "
+                             "recovery sees them (default: artifacts)")
     args = parser.parse_args()
 
     try:
@@ -251,7 +261,8 @@ def main():
         print(f"{'='*60}")
 
         cleaned, errors = cleanup_strategy(
-            server, user, token, strat_id, target, args.dry_run)
+            server, user, token, strat_id, target, args.dry_run,
+            artifacts_dir=args.artifacts_dir)
         total_cleaned += cleaned
         total_errors += errors
 

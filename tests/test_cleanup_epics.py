@@ -169,3 +169,51 @@ class TestJql:
         assert "issuetype = Story" in jql
         assert "labels = custom-created" in jql
         assert "parent = MYPROJ-1" in jql
+
+
+class TestReviewFixes:
+    """AISDLC-991 WI-06 qodo review: artifacts-dir journal plumbing and
+    revoke-before-unlink ordering."""
+
+    def _run_cleanup(self, tmp_path, monkeypatch, artifacts_dir="artifacts",
+                     revoke_fails=False):
+        monkeypatch.chdir(tmp_path)
+        epics = [{"key": "RHAI-501",
+                  "fields": {"summary": "S1", "status": {"name": "Open"}}}]
+        monkeypatch.setattr(ce, "_find_auto_children", lambda *a, **k: epics)
+        monkeypatch.setattr(ce, "_close_as_obsolete", lambda *a, **k: True)
+        cleared = []
+        monkeypatch.setattr(ce, "_clear_parent",
+                            lambda *a, **k: cleared.append(a))
+        monkeypatch.setattr(ce, "remove_labels", lambda *a, **k: None)
+        if revoke_fails:
+            monkeypatch.setattr(ce, "_journal_append",
+                                lambda *a, **k: (_ for _ in ()).throw(
+                                    OSError("disk full")))
+        target = ce._resolve_target(None)
+        return ce.cleanup_strategy(
+            "s", "u", "t", "RHAISTRAT-9999", target, False,
+            artifacts_dir=artifacts_dir), cleared
+
+    def test_revoke_follows_artifacts_dir(self, tmp_path, monkeypatch):
+        """The revoke must land in the same journal tree the submission
+        reads (--artifacts-dir), or a custom-tree recovery never sees
+        it and re-adopts the closed epic."""
+        (cleaned, errors), _ = self._run_cleanup(tmp_path, monkeypatch,
+                                                 artifacts_dir="art-x")
+        assert (cleaned, errors) == (1, 0)
+        import submit as S
+        recs = S._journal_read("RHAISTRAT-9999", artifacts_dir="art-x")
+        assert any(r["stage"] == "revoke" for r in recs)
+        assert not (tmp_path / "artifacts/submission-journal").exists()
+
+    def test_failed_revoke_keeps_parent_link(self, tmp_path, monkeypatch):
+        """Revoke is recorded BEFORE the unlink: an append failure leaves
+        the parent link in place so a cleanup retry can rediscover the
+        issue (no orphaned closed epic with no revoke)."""
+        (cleaned, errors), cleared = self._run_cleanup(
+            tmp_path, monkeypatch, revoke_fails=True)
+        assert (cleaned, errors) == (0, 1)
+        assert cleared == []          # never unlinked
+        assert not (tmp_path /
+                    "artifacts/submission-journal/RHAISTRAT-9999.jsonl").exists()
