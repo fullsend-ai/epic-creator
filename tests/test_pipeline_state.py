@@ -649,13 +649,16 @@ class TestBindingStrictness:
         assert check_binding(state) is False
         assert check_binding(state, dry_run=True) is True
 
-    @pytest.mark.parametrize("phase", ["BATCH_START", "FETCH"])
+    @pytest.mark.parametrize("phase", ["INIT", "BATCH_START", "FETCH"])
     def test_source_producing_phases_allow_unbound_sources(self, workdir,
                                                            phase):
         """E6: BATCH_START and FETCH are source-producing — sources are
         not bound until FETCH completes (advance() records them), so an
         unbound source there is normal, not a refusal. This pins the
-        ae21ab2 FETCH-stall fix as a unit contract."""
+        ae21ab2 FETCH-stall fix as a unit contract. INIT joined the
+        tuple in AISDLC-991 WI-12 (round-2 #7): a fresh init over
+        leftover artifacts must not be refused before FETCH re-binds
+        them."""
         import shutil
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
@@ -673,6 +676,29 @@ class TestBindingStrictness:
                  "source_digests": {}}
         from pipeline_state import check_binding
         assert check_binding(state) is True
+
+    def test_binding_evidence_without_workload_id_rejects(self, workdir):
+        """AISDLC-991 WI-12 (bot MEDIUM pipeline_state.py:409): a state
+        carrying bound-run evidence (workload_digest/policies) without
+        its keying field did not become a legacy run — check_binding
+        must refuse, mirroring current_workload's round-10 guard."""
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        from workload import load_registry, policy_digests
+        wl = load_registry()["rhai-initiative"]
+        state = {"phase": "DECOMPOSE",
+                 "workload_digest": wl["_digest"],
+                 "workload_policies": policy_digests(wl)}
+        from pipeline_state import check_binding
+        assert check_binding(state) is False
+
+    def test_clean_legacy_state_still_passes(self, workdir):
+        """The mirror guard must not brick the real legacy flow: a state
+        with no workload_id and no binding evidence passes unchecked."""
+        from pipeline_state import check_binding
+        assert check_binding({"phase": "DECOMPOSE"}) is True
 
 
 class TestArtifactTemplateVar:
