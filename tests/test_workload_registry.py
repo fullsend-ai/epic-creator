@@ -181,6 +181,15 @@ class TestScoringPolicy:
                             match="pass_score must be a positive integer"):
             _load(workdir)
 
+    def test_non_mapping_scoring_rejects(self, workdir):
+        """AISDLC-991 WI-16 review fix (qodo): a syntactically valid but
+        non-mapping scoring policy fails registry loading with the
+        workload named — never an AttributeError at dispatch."""
+        p = workdir / "workloads/policies/rhai/v1/scoring.yaml"
+        p.write_text("- pass_score\n- zero_fails\n")
+        with pytest.raises(ValueError, match="scoring policy.*not a mapping"):
+            _load(workdir)
+
     def test_missing_scoring_file_rejects(self, workdir):
         (workdir / "workloads/policies/rhai/v1/scoring.yaml").unlink()
         with pytest.raises(ValueError, match="policy not found"):
@@ -197,3 +206,44 @@ class TestIdPattern:
         _write(workdir, "rhai-initiative.yaml", data)
         with pytest.raises(ValueError, match="id_pattern.*not a valid regex"):
             _load(workdir)
+
+
+class TestComponentList:
+    """AISDLC-991 WI-16: the shared component-list loader used by both
+    submit.py and check_components.py — one list, one missing-file
+    policy (qodo #18)."""
+
+    def test_legacy_missing_returns_none(self, tmp_path):
+        from workload import load_component_list
+        assert load_component_list(
+            None, str(tmp_path / "nope.txt")) is None
+
+    def test_legacy_present_loads_names(self, tmp_path):
+        from workload import load_component_list
+        p = tmp_path / "components.txt"
+        p.write_text("MLflow\n\n vLLM \n")
+        assert load_component_list(None, str(p)) == {"MLflow", "vLLM"}
+
+    def test_declared_missing_refuses(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        from workload import load_component_list
+        with pytest.raises(SystemExit, match="does not exist"):
+            load_component_list("declared.txt", "legacy.txt")
+
+    def test_declared_traversal_refuses(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        from workload import load_component_list
+        with pytest.raises(SystemExit, match="must be relative"):
+            load_component_list("../escape.txt", "legacy.txt")
+
+    def test_declared_absolute_refuses(self, tmp_path):
+        from workload import load_component_list
+        with pytest.raises(SystemExit, match="must be relative"):
+            load_component_list("/etc/passwd", "legacy.txt")
+
+    def test_declared_present_wins(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "declared.txt").write_text("One\n")
+        (tmp_path / "legacy.txt").write_text("Two\n")
+        from workload import load_component_list
+        assert load_component_list("declared.txt", "legacy.txt") == {"One"}

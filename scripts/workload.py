@@ -96,91 +96,148 @@ def _apply_defaults(raw: dict, defaults: dict) -> dict:
     return raw
 
 
+def _load_descriptor(yf, defaults, schema, policies_root):
+    """Load, merge, and validate one descriptor file (AISDLC-991 WI-16:
+    extracted from load_registry's loop so the registry function is the
+    uniqueness fold alone).
+
+    Fills registry defaults, validates against the schema, compiles the
+    id_pattern, and attaches the descriptor digest, per-policy digests,
+    and the parsed scoring policy. Every failure raises ValueError with
+    the workload or file named. Returns the validated data dict.
+    """
+    raw = yaml.safe_load(yf.read_text()) or {}
+    if not isinstance(raw, dict):
+        # A malformed or non-mapping descriptor file must fail
+        # registry loading with the file named — not surface as an
+        # AttributeError from defaults merging (jctanner E5).
+        raise ValueError(
+            f"workload descriptor {yf} is not a mapping")
+    _apply_defaults(raw, defaults)
+    data = raw
+    jsonschema.validate(data, schema)
+    # Compile the effective id_pattern now (qodo #17): a malformed
+    # regex must fail registry loading with the workload named —
+    # not surface mid-run as an intake-day regex error on the first
+    # issue.
+    try:
+        re.compile(data["source"]["id_pattern"])
+    except re.error as e:
+        raise ValueError(
+            f"workload {data['id']}: id_pattern "
+            f"{data['source']['id_pattern']!r} is not a valid regex: {e}")
+    wid = data["id"]
+    # compute digests
+    data["_digest"] = _digest(data)
+    # Policy paths are followed as instructions ($POLICY_FILE) —
+    # confine them under workloads/policies no matter what the
+    # descriptor says (the schema pattern is the first line of
+    # defense; this is the second). Containment is validated BEFORE
+    # the file is read (AISDLC-991 WI-03): an escaping path is
+    # refused without ever opening it, and only a contained-but-
+    # missing policy reports "policy not found". One pass over
+    # POLICY_KEYS digests every policy and parses the scoring policy
+    # (code-enforced thresholds read from there, not duplicated in
+    # the descriptor) instead of re-reading the file in a second
+    # loop.
+    for pk in POLICY_KEYS:
+        pp = data.get("planning", {}).get(pk)
+        if not pp:
+            continue
+        resolved = pathlib.Path(pp).resolve()
+        if not resolved.is_relative_to(policies_root):
+            raise ValueError(
+                f"workload {wid}: policy path {pp!r} escapes "
+                f"{policies_root}")
+        data[f"_digest_{pk}"] = _policy_digest(resolved)
+        if pk == "scoring":
+            scoring = yaml.safe_load(resolved.read_text()) or {}
+            if not isinstance(scoring, dict):
+                # A syntactically valid but non-mapping scoring policy
+                # must fail registry loading with the workload named
+                # (qodo review, AISDLC-991 WI-16) — not surface later as
+                # an AttributeError from .get() that escapes the
+                # dispatch refusal handler.
+                raise ValueError(
+                    f"workload {wid}: scoring policy {pp!r} is not a "
+                    f"mapping")
+            pass_score = scoring.get("pass_score")
+            if not isinstance(pass_score, int) or isinstance(pass_score, bool) \
+                    or pass_score < 1:
+                raise ValueError(
+                    f"workload {wid}: scoring pass_score must be a "
+                    f"positive integer, got {pass_score!r}")
+            data["_scoring"] = scoring
+    return data
+
+
 def load_registry(workloads_dir: pathlib.Path = WORKLOADS_DIR) -> dict:
     """Load and validate the whole workload registry.
 
     Reads every top-level *.yaml in workloads_dir (skipping _-prefixed
-    metadata files), fills registry defaults, validates against the
-    co-located schema, rejects duplicate ids and duplicate
-    (project, issue_type) intake bindings, and attaches the descriptor
-    digest, per-policy digests, and the parsed scoring policy. Returns
-    {workload_id: descriptor}.
+    metadata files), loads each through _load_descriptor, and rejects
+    duplicate ids and duplicate (project, issue_type) intake bindings.
+    Returns {workload_id: descriptor}.
     """
     workloads_dir = pathlib.Path(workloads_dir)
     schema = json.loads(
         (workloads_dir / "_schema" / "workload.schema.json").read_text())
     defaults = _load_defaults(workloads_dir)
+    policies_root = (workloads_dir / "policies").resolve()
     by_id: dict = {}
     bindings: dict = {}
     # Top-level *.yaml only; _-prefixed files (_schema, _defaults) are
     # registry metadata, never descriptors.
     for yf in sorted(p for p in workloads_dir.glob("*.yaml")
                      if not p.name.startswith("_")):
-        raw = yaml.safe_load(yf.read_text()) or {}
-        if not isinstance(raw, dict):
-            # A malformed or non-mapping descriptor file must fail
-            # registry loading with the file named — not surface as an
-            # AttributeError from defaults merging (jctanner E5).
-            raise ValueError(
-                f"workload descriptor {yf} is not a mapping")
-        _apply_defaults(raw, defaults)
-        data = raw
-        jsonschema.validate(data, schema)
-        # Compile the effective id_pattern now (qodo #17): a malformed
-        # regex must fail registry loading with the workload named —
-        # not surface mid-run as an intake-day regex error on the first
-        # issue.
-        try:
-            re.compile(data["source"]["id_pattern"])
-        except re.error as e:
-            raise ValueError(
-                f"workload {data['id']}: id_pattern "
-                f"{data['source']['id_pattern']!r} is not a valid regex: "
-                f"{e}")
+        data = _load_descriptor(yf, defaults, schema, policies_root)
         wid = data["id"]
         if wid in by_id:
             raise ValueError(f"duplicate workload id: {wid}")
         key = (data["source"]["project"], data["source"]["issue_type"])
         if key in bindings:
             raise ValueError(f"duplicate intake binding {key}: {wid} vs {bindings[key]}")
-        # compute digests
-        data["_digest"] = _digest(data)
-        # Policy paths are followed as instructions ($POLICY_FILE) —
-        # confine them under workloads/policies no matter what the
-        # descriptor says (the schema pattern is the first line of
-        # defense; this is the second). Containment is validated BEFORE
-        # the file is read (AISDLC-991 WI-03): an escaping path is
-        # refused without ever opening it, and only a contained-but-
-        # missing policy reports "policy not found". One pass over
-        # POLICY_KEYS digests every policy and parses the scoring policy
-        # (code-enforced thresholds read from there, not duplicated in
-        # the descriptor) instead of re-reading the file in a second
-        # loop.
-        policies_root = (pathlib.Path(workloads_dir) / "policies").resolve()
-        for pk in POLICY_KEYS:
-            pp = data.get("planning", {}).get(pk)
-            if not pp:
-                continue
-            resolved = pathlib.Path(pp).resolve()
-            if not resolved.is_relative_to(policies_root):
-                raise ValueError(
-                    f"workload {wid}: policy path {pp!r} escapes "
-                    f"{policies_root}")
-            data[f"_digest_{pk}"] = _policy_digest(resolved)
-            if pk == "scoring":
-                scoring = yaml.safe_load(resolved.read_text()) or {}
-                pass_score = scoring.get("pass_score")
-                if not isinstance(pass_score, int) or isinstance(pass_score, bool) \
-                        or pass_score < 1:
-                    raise ValueError(
-                        f"workload {wid}: scoring pass_score must be a "
-                        f"positive integer, got {pass_score!r}")
-                data["_scoring"] = scoring
         by_id[wid] = data
         bindings[key] = wid
     if not by_id:
         raise ValueError(f"no workload descriptors in {workloads_dir}")
     return by_id
+
+
+def read_component_file(path):
+    """One component name per line, blank lines ignored; None when the
+    file is missing (validation unavailable, not 'no components')."""
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        return {line.strip() for line in f if line.strip()}
+
+
+def load_component_list(declared, legacy_path):
+    """Load the canonical component allowlist (AISDLC-991 WI-16).
+
+    Shared by submit.py and check_components.py so both sides of the
+    pipeline grade against one list (qodo #18): the review-side check
+    must see what submit validates with. `declared` is the bound
+    workload's planning.components.file (None keeps the caller's legacy
+    default). A declared path must be relative and traversal-free, and
+    a declared-but-missing file is a hard error for BOTH callers —
+    falling back would silently disable the allowlist under a bound
+    workload (round-10 review). The legacy default being missing
+    returns None.
+    """
+    if declared:
+        if (os.path.isabs(declared)
+                or ".." in declared.replace("\\", "/").split("/")):
+            raise SystemExit(
+                f"workload components path {declared!r} must be relative")
+        if not os.path.exists(declared):
+            raise SystemExit(
+                f"workload components file {declared!r} does not exist")
+        path = declared
+    else:
+        path = legacy_path
+    return read_component_file(path)
 
 
 def policy_digests(wl: dict) -> dict:
