@@ -429,11 +429,15 @@ def _reconcile_ambiguous_intent(server, user, token, strat_id, epic_id,
     create non-blind)."""
     from jira_utils import search_issues_page
     # JQL text fields don't support '=' — search by parent/project (supported),
-    # then filter exact summary in Python. Escape project for JQL.
+    # then filter exact summary in Python. The project value is a JQL
+    # double-quoted literal (AISDLC-991 WI-11): the descriptor's
+    # submission.project is schema-minimal, so quoting — not assuming a
+    # bare JQL word — keeps a value with a space or quote from changing
+    # the query's shape. Escape project for JQL.
     jql_project = intent["project"].replace("\\", "\\\\").replace('"', '\\"')
     # Use the paginated helper: a single maxResults=20 page is not proof of absence
     # for a batch of 25 with 19 Initiative epics. Paginate until isLast.
-    jql_raw = f'parent = {strat_id} AND project = {jql_project}'
+    jql_raw = f'parent = {strat_id} AND project = "{jql_project}"'
     try:
         all_issues = []
         next_token = None

@@ -10,6 +10,7 @@ import sys
 
 import pytest
 import yaml
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 import cleanup_epics as ce
@@ -142,6 +143,26 @@ class TestJournalRevoke:
         assert (cleaned, errors) == (0, 1)
         assert not os.path.exists(
             "artifacts/submission-journal/RHAISTRAT-9999.jsonl")
+class TestWorkloadResolutionFailures:
+    """AISDLC-991 WI-11: a registry that cannot load or an unknown
+    --workload id (ValueError from load_registry/select_workload) exits 2
+    like current_workload's SystemExit — fail closed, never fall back to
+    the legacy targets."""
+
+    def test_unknown_workload_flag_exits_2(self, tmp_path, monkeypatch,
+                                           capsys):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        tmp_path / "workloads")
+        with patch.object(sys, "argv",
+                          ["cleanup_epics.py", "--workload", "no-such",
+                           "RHAISTRAT-1"]):
+            with pytest.raises(SystemExit) as e:
+                ce.main()
+        assert e.value.code == 2
+        assert "workload resolution failed" in capsys.readouterr().err
 
 
 class TestJql:
@@ -165,10 +186,36 @@ class TestJql:
         finally:
             cleanup_epics.api_call_with_retry = monkeypatched
         jql = up.unquote(out["path"])
-        assert "project = MYSUB" in jql
-        assert "issuetype = Story" in jql
-        assert "labels = custom-created" in jql
+        assert 'project = "MYSUB"' in jql
+        assert 'issuetype = "Story"' in jql
+        assert 'labels = "custom-created"' in jql
         assert "parent = MYPROJ-1" in jql
+
+    def test_jql_values_with_quotes_and_spaces_are_escaped(self):
+        """AISDLC-991 WI-11: descriptor-sourced values are JQL string
+        literals — a quote or backslash must not change the query's
+        shape."""
+        import urllib.parse as up
+        captured = {}
+
+        def fake_api(server, path, user, token, body=None, method=None):
+            captured["path"] = path
+            return {"issues": []}
+
+        import cleanup_epics
+        target = {"project": 'MY "SUB" 2', "issue_type": "Story Type",
+                  "created_label": "weird \"label\\"}
+        orig = cleanup_epics.api_call_with_retry
+        cleanup_epics.api_call_with_retry = fake_api
+        try:
+            cleanup_epics._find_auto_children(
+                "s", "u", "t", "RHAISTRAT-1", target)
+        finally:
+            cleanup_epics.api_call_with_retry = orig
+        jql = up.unquote(captured["path"])
+        assert 'project = "MY \\"SUB\\" 2"' in jql
+        assert 'issuetype = "Story Type"' in jql
+        assert 'labels = "weird \\"label\\\\"' in jql
 
 
 class TestReviewFixes:
