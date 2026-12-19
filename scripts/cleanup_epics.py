@@ -74,12 +74,25 @@ def _resolve_target(workload):
             "id_pattern": src.get("id_pattern", LEGACY_ID_PATTERN)}
 
 
+def _jql_quote(value):
+    """Escape a value for a JQL double-quoted string literal (AISDLC-991
+    WI-11): descriptor fields are schema-minimal strings, so project,
+    issue type, and label values get quoted rather than assumed to be
+    bare JQL words — a value with a space or quote must not change the
+    query's shape."""
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
 def _find_auto_children(server, user, token, strat_id, target):
     """Find a strategy's auto-created children in its destination."""
+    # strat_id is validated against the workload's id_pattern (or the
+    # legacy RHAISTRAT pattern) before this runs; the descriptor-sourced
+    # values are quoted (WI-11).
     jql = urllib.parse.quote(
-        f"parent = {strat_id} AND project = {target['project']} "
-        f"AND issuetype = {target['issue_type']} "
-        f"AND labels = {target['created_label']}"
+        f"parent = {strat_id} "
+        f"AND project = \"{_jql_quote(target['project'])}\" "
+        f"AND issuetype = \"{_jql_quote(target['issue_type'])}\" "
+        f"AND labels = \"{_jql_quote(target['created_label'])}\""
     )
     result = api_call_with_retry(
         server,
@@ -207,7 +220,11 @@ def main():
                 args.workload, registry=load_registry())
         else:
             workload = current_workload()
-    except SystemExit as e:
+    except (SystemExit, ValueError) as e:
+        # ValueError: a registry that cannot load or an unknown workload
+        # id (load_registry/select_workload raise it) — fail closed the
+        # same way current_workload's SystemExit does (AISDLC-991 WI-11,
+        # danmacpherson + bot Lows).
         print(f"workload resolution failed: {e}", file=sys.stderr)
         sys.exit(2)
     target = _resolve_target(workload)

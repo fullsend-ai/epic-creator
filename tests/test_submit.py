@@ -1473,6 +1473,27 @@ class TestIntentJournal:
         # search_issues_page is only used by reconcile: not called
         search.assert_not_called()
 
+    def test_reconcile_jql_quotes_project_literal(self, tmp_dir):
+        """AISDLC-991 WI-11: the reconcile JQL quotes the project value —
+        descriptor submission.project is schema-minimal, so a value with
+        a space or quote must not change the query's shape."""
+        plan = self._plan()
+        import submit as S
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "intent", "strat_id": "RHAISTRAT-9999",
+            "epic_id": "RHAISTRAT-9999-E001", "title": plan[0]["title"],
+            "project": 'MY PROJ "X"', "issue_type": S.TARGET_ISSUE_TYPE,
+            "parent": "RHAISTRAT-9999", "ts": "t"})
+        with patch("jira_utils.search_issues_page",
+                   return_value=([], None)) as search, \
+             patch("submit.create_issue", return_value="RHAI-888") as c, \
+             patch("submit.markdown_to_adf", return_value={}):
+            _create_epics("s", "u", "t", plan, "RHAISTRAT-9999")
+        jql = search.call_args[0][3]
+        assert 'project = "MY PROJ \\"X\\""' in jql
+        assert "parent = RHAISTRAT-9999" in jql
+        c.assert_called_once()  # nothing found: superseded, created fresh
+
     def test_failed_reconcile_fails_closed_no_blind_create(self, tmp_dir):
         """Reconcile cannot search: fail closed, never create blind."""
         plan = self._plan()
