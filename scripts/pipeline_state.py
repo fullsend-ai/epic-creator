@@ -910,6 +910,16 @@ def cmd_init(args):
     # REPORT before discovery has run.
     if os.path.exists("tmp/pipeline-all-ids.txt"):
         os.remove("tmp/pipeline-all-ids.txt")
+    # A stale fetch-skips file from a previous run must not leak its
+    # counts into this run's report (AISDLC-991 WI-09, round-3 4b).
+    # fetch rewrites the file at the END of its batch — after the
+    # per-ticket write loop — and removes it when the run recorded no
+    # skips; a run that dies before that point (mid-selection or
+    # mid-write-loop) leaves the previous run's file in place, so init
+    # clears it unconditionally.
+    from state import FETCH_SKIPS_PATH
+    if os.path.exists(FETCH_SKIPS_PATH):
+        os.remove(FETCH_SKIPS_PATH)
     if os.path.exists(DISPATCH_MARKER):
         os.remove(DISPATCH_MARKER)
     # --reprocess marker: only the run that set it may override the

@@ -1176,6 +1176,16 @@ class TestZeroStrategyRun:
         assert not (pipeline_dir / "artifacts/decompose-runs").exists() or \
             not list((pipeline_dir / "artifacts/decompose-runs").glob("*"))
 
+    def test_init_discards_stale_fetch_skips_file(self, pipeline_dir):
+        """AISDLC-991 WI-09 (round-3 4b): a stale tmp/fetch-skips.yaml
+        from a previous run must not leak its counts into this run's
+        report — fetch rewrites the file only at completion."""
+        skips = pipeline_dir / "tmp/fetch-skips.yaml"
+        skips.write_text("missing_attachment: 3\n")
+        result = self._init(pipeline_dir)
+        assert result.returncode == 0, result.stderr
+        assert not skips.exists()
+
     def test_empty_ids_file_written_after_init_is_accepted(
             self, pipeline_dir):
         result = self._init(pipeline_dir)
