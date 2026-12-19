@@ -1460,11 +1460,28 @@ def main():
         # Check stateless workload-tagged plan before workload branch
         strat_path = os.path.join(args.artifacts_dir, "strat-tasks",
                                   f"{strat_id}.md")
-        try:
-            source_fm, _ = read_frontmatter(strat_path)
-        except Exception:
-            source_fm = None
+        source_fm = None
+        unreadable_source = False
+        if os.path.isfile(strat_path):
+            try:
+                source_fm, _ = read_frontmatter(strat_path)
+            except Exception:
+                unreadable_source = True
         fetched_under = (source_fm or {}).get("workload_id")
+        if unreadable_source and not workload:
+            # AISDLC-991 WI-13 (bot LOW submit.py:1466): a source
+            # artifact that exists but cannot be parsed may carry a
+            # workload tag we cannot read — the legacy fallback would
+            # bypass every gate that proves provenance. Fail closed:
+            # stateless submission requires a readable source. (A
+            # MISSING source file keeps the legacy flow — pinned by the
+            # dry-run/CLI tests as the operator's partial-artifacts
+            # case.)
+            print(f"  ERROR: {strat_id} source artifact {strat_path} is "
+                  f"unreadable and no workload is bound — cannot verify "
+                  f"provenance; refusing", file=sys.stderr)
+            total_errors += 1
+            continue
         if fetched_under and not workload:
             print(f"  ERROR: {strat_id} is workload-tagged ({fetched_under}) "
                   f"but no workload is bound (missing tmp/pipeline-state.yaml) — refusing",
