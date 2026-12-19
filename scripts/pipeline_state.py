@@ -521,6 +521,20 @@ def _artifact_template_for(state):
     return path
 
 
+def _purge_downstream(sid, artifacts_dir="artifacts"):
+    """Remove a strategy's downstream artifacts (AISDLC-991 WI-14
+    review fix): a source re-fetched with changed content invalidates
+    the plan built from the old one. Mirrors fetch_strategy's re-fetch
+    purge (WI-04); sid is validated by _valid_issue_id first."""
+    for pattern in (f"{artifacts_dir}/epic-tasks/{sid}-*.md",
+                    f"{artifacts_dir}/epic-reviews/{sid}-*",
+                    f"{artifacts_dir}/repo-resolution/{sid}-*"):
+        for stale in glob.glob(pattern):
+            os.remove(stale)
+            print(f"  removed stale {stale} (source {sid} changed)",
+                  file=sys.stderr)
+
+
 def _record_source_digests(state, artifacts_dir="artifacts"):
     """Bind fetched strategy files into state at the FETCH boundary.
 
@@ -529,6 +543,12 @@ def _record_source_digests(state, artifacts_dir="artifacts"):
     submission's binding check (check_binding's artifacts_dir) must
     read the same directory; a submit run under a different
     --artifacts-dir fails closed on the mismatch.
+
+    A source whose digest CHANGED against its recorded value (the
+    FETCH-dispatch and FETCH-boundary rebinds — AISDLC-991 WI-14) is
+    a re-fetch with new content: its downstream artifacts were built
+    from the old source, so they are purged here and DECOMPOSE
+    re-plans rather than reusing the previous fetch's completed work.
     """
     digests = state.setdefault("source_digests", {})
     for sid in _read_ids("tmp/pipeline-active-ids.txt"):
@@ -536,7 +556,10 @@ def _record_source_digests(state, artifacts_dir="artifacts"):
             continue
         src = os.path.join(artifacts_dir, "strat-tasks", f"{sid}.md")
         if os.path.exists(src):
-            digests[sid] = _sha256_file(src)
+            new_digest = _sha256_file(src)
+            if sid in digests and digests[sid] != new_digest:
+                _purge_downstream(sid, artifacts_dir)
+            digests[sid] = new_digest
 
 
 def _purge_foreign_sources(state, artifacts_dir="artifacts"):
