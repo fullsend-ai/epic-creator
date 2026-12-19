@@ -474,14 +474,19 @@ def _bound_workload_or_exit(state, legacy_default):
             return legacy_default()
         return legacy_default
     try:
+        import jsonschema
         from workload import load_registry
         wl = load_registry().get(wid)
         if wl is None:
             raise LookupError(wid)
-    except Exception:
+    except (LookupError, ValueError, OSError, yaml.YAMLError,
+            jsonschema.ValidationError) as e:
+        # Narrowed from a bare `except Exception` (AISDLC-991 WI-16):
+        # the registry's documented failure surface, with the cause
+        # chained and in the message instead of swallowed.
         raise SystemExit(
             f"dispatch: bound workload {wid} is not loadable from the "
-            "registry; refusing to dispatch on defaults")
+            f"registry ({e}); refusing to dispatch on defaults") from e
     return wl
 
 
