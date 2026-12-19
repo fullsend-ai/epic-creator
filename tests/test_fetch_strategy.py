@@ -1391,6 +1391,14 @@ class TestContentModes:
         # which itself starts with the key (SourceContentError convention).
         assert "Skipped RHAISTRAT-2" in err
         assert "failed to download attachment RHAISTRAT-2-strategy.md" in err
+        assert "download failures" in err
+        # A download failure is its own skip category (qodo review): a
+        # transport failure is not a missing attachment.
+        import yaml as _yaml
+        skips = _yaml.safe_load(
+            (tmp_path / "tmp/fetch-skips.yaml").read_text())
+        assert skips["download_failed"] == 1
+        assert skips["missing_attachment"] == 0
         with open(ids_file) as f:
             assert f.read().split() == ["RHAISTRAT-1"]  # only healthy ID published
 

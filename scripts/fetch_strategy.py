@@ -38,6 +38,13 @@ class SourceContentError(Exception):
     """
 
 
+class AttachmentDownloadError(SourceContentError):
+    """A download failure (transport, not content): the attachment may
+    be perfectly healthy and a retry can succeed. Counted separately
+    from missing attachments so the skip report does not send operators
+    hunting a phantom missing file (qodo review, AISDLC-991 WI-01)."""
+
+
 def _repository_mode():
     """Read the feature flag lazily: importing the resolver stack on every
     flag-off fetch run is wasted work. A malformed flag value is a hard
@@ -268,7 +275,7 @@ def resolve_source_body(issue_data, workload, server=None, user=None,
             attach_fn, attach_body = _download(attach_info)
         except (urllib.error.HTTPError, urllib.error.URLError,
                 ValueError, UnicodeDecodeError) as e:
-            raise SourceContentError(
+            raise AttachmentDownloadError(
                 f"{key}: failed to download strategy attachment "
                 f"{attach_info[0]} (content mode is attachment for "
                 f"workload {wid}): {e}")
@@ -333,7 +340,7 @@ def resolve_source_body(issue_data, workload, server=None, user=None,
                     attachment_names.append(fn)
                 except (urllib.error.HTTPError, urllib.error.URLError,
                         ValueError, UnicodeDecodeError) as e:
-                    raise SourceContentError(
+                    raise AttachmentDownloadError(
                         f"{key}: failed to download attachment {fn} "
                         f"(content mode is combined for workload {wid}): "
                         f"{e}")
@@ -643,11 +650,16 @@ def cmd_fetch(args):
     # where every strategy skipped would otherwise look like a green
     # `total: 0` report forever. The run report picks this up; writing
     # only on skips (and clearing otherwise) keeps a stale file from an
-    # earlier run leaking into the next report.
+    # earlier run leaking into the next report. Download failures are
+    # their own category (AISDLC-991 WI-01, qodo review): a transport
+    # failure is not a missing attachment, and the report must not send
+    # an operator hunting a phantom missing file.
+    download_failed = 0
     skips = {"processed_label": processed_skipped,
              "existing_epics": skipped,
              "uncheckable_epics": failed_checks,
-             "missing_attachment": attachment_skipped}
+             "missing_attachment": attachment_skipped,
+             "download_failed": download_failed}
     os.makedirs("tmp", exist_ok=True)
     skips_path = "tmp/fetch-skips.yaml"
     # Write the strategy files. A per-ticket content failure skips that
@@ -661,6 +673,12 @@ def cmd_fetch(args):
                                 token=token, workload=workload)
             else:
                 _write_strategy(issue, server=server, user=user, token=token)
+        except AttachmentDownloadError as e:
+            print(f"Skipped {key}: {e}", file=sys.stderr)
+            selected.remove(issue)
+            download_failed += 1
+            skips["download_failed"] = download_failed
+            continue
         except SourceContentError as e:
             print(f"Skipped {key}: {e}", file=sys.stderr)
             selected.remove(issue)
@@ -669,6 +687,10 @@ def cmd_fetch(args):
             continue
         print(f"Fetched {key}: {issue['fields'].get('summary', '')[:60]}",
               file=sys.stderr)
+
+    if download_failed:
+        print(f"Skipped {download_failed} strategies with attachment "
+              "download failures", file=sys.stderr)
 
     # The skip accounting is written AFTER the write loop so per-ticket
     # content failures land in it too (jctanner round-3 F2).
