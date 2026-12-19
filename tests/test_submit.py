@@ -1757,10 +1757,12 @@ class TestJournalRevocation:
         stages = [r["stage"] for r in S._journal_read("RHAISTRAT-9999")]
         assert "supersede" in stages
 
-    def test_revoked_plan_key_cleared_creates_fresh(self, tmp_dir):
-        """qodo review (WI-06): a revoked key that cleanup left in the
-        epic frontmatter is cleared — the submission creates fresh
-        instead of skipping the closed epic as already created."""
+    def test_revoked_plan_key_kept_for_resubmit(self, tmp_dir):
+        """Combined-pass rule check (qodo rule 5135529): a file already
+        carrying jira_key never produces a second Epic on resubmit,
+        even after cleanup revoked it — CLAUDE.md's documented flow is
+        skip-and-relink from the same artifacts; re-decomposition is
+        the operator's path to fresh creation."""
         _setup_strategy(epic_count=1)
         _run_fm("set", "artifacts/epic-tasks/RHAISTRAT-9999-E001.md",
                 "jira_key=RHAI-501")
@@ -1770,14 +1772,14 @@ class TestJournalRevocation:
         S._journal_append("RHAISTRAT-9999", {
             "stage": "revoke", "strat_id": "RHAISTRAT-9999",
             "jira_key": "RHAI-501", "title": plan[0]["title"], "ts": "t"})
-        with patch("submit.create_issue", return_value="RHAI-777") as c, \
+        with patch("submit.create_issue") as c, \
              patch("submit.markdown_to_adf", return_value={}):
             id_map, errors = _create_epics("s", "u", "t", plan,
                                            "RHAISTRAT-9999")
-        c.assert_called_once()       # the closed epic was not skipped
-        assert id_map["RHAISTRAT-9999-E001"] == "RHAI-777"
+        c.assert_not_called()        # skipped as already created
+        assert id_map["RHAISTRAT-9999-E001"] == "RHAI-501"
         data, _ = read_frontmatter(plan[0]["path"])
-        assert data["jira_key"] == "RHAI-777"
+        assert data["jira_key"] == "RHAI-501"
 
     def test_reconcile_ignores_foreign_title_intent(self, tmp_dir):
         """qodo review (WI-06): a pending intent from another plan (same

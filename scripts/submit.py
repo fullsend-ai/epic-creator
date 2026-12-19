@@ -561,25 +561,16 @@ def _recover_journal_backed_keys(server, user, token, plan, strat_id,
     failed_epic = None
     persist_failed = False
     for entry in plan:
-        if entry["jira_key"] and entry["jira_key"] in revoked:
-            # A key recorded in the plan (frontmatter) whose create was
-            # revoked by cleanup (qodo review, AISDLC-991 WI-06): the
-            # epic is Closed/Obsolete, and skipping it as "already
-            # created" would resurrect the cleanup. Clear the key —
-            # frontmatter and plan — so this submission creates fresh.
-            revoked_key = entry["jira_key"]
-            try:
-                update_frontmatter(entry["path"],
-                                   {"jira_key": None}, "epic-task")
-            except Exception as e:
-                print(f"  ERROR clearing revoked key {revoked_key} "
-                      f"for {entry['epic_id']}: {e}", file=sys.stderr)
-                persist_failed = True
-                continue
-            print(f"  Cleared revoked key {revoked_key} <- "
-                  f"{entry['epic_id']} (revoked by cleanup); creating "
-                  f"fresh", file=sys.stderr)
-            entry["jira_key"] = None
+        # A key recorded in the plan (frontmatter) is KEPT even when
+        # the journal holds a revoke for it (combined-pass rule check,
+        # qodo rule 5135529): the documented resubmission flow —
+        # CLAUDE.md — is that a re-submit from the same artifacts SKIPS
+        # files carrying jira_key (re-linking and re-labeling the
+        # closed epics), and re-decomposition is the operator's path to
+        # fresh creation. Clearing the key here would make every
+        # resubmit-from-cleaned-artifacts mint duplicate Epics. The
+        # revoke guard applies to JOURNAL recovery paths only (crash
+        # windows), where no frontmatter key exists to keep.
         if entry["jira_key"]:
             continue
         epic_id = entry["epic_id"]
