@@ -1467,6 +1467,12 @@ def main():
                 source_fm, _ = read_frontmatter(strat_path)
             except Exception:
                 unreadable_source = True
+            if not source_fm:
+                # Present but yields no frontmatter (missing delimiters,
+                # non-mapping YAML — read_frontmatter returns {} rather
+                # than raising): the tag is unknowable exactly as with a
+                # parse failure (qodo review, AISDLC-991 WI-13).
+                unreadable_source = True
         fetched_under = (source_fm or {}).get("workload_id")
         if unreadable_source and not workload:
             # AISDLC-991 WI-13 (bot LOW submit.py:1466): a source
