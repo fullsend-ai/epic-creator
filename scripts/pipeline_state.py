@@ -407,6 +407,16 @@ def check_binding(state, dry_run=False, artifacts_dir="artifacts"):
     """
     wid = state.get("workload_id")
     if not wid:
+        # Downgrade guard, mirroring current_workload's (round-10): a
+        # state that still carries binding evidence without its keying
+        # field did not become a legacy run — returning True here would
+        # silently drop the boundary re-check for the rest of the run
+        # (AISDLC-991 WI-12, bot MEDIUM pipeline_state.py:409).
+        if any(state.get(k) for k in ("workload_digest",
+                                      "workload_policies")):
+            print("binding check: state carries bound-run evidence "
+                  "but no workload_id — refusing", file=sys.stderr)
+            return False
         return True
     try:
         from workload import load_registry, policy_digests
@@ -436,13 +446,14 @@ def check_binding(state, dry_run=False, artifacts_dir="artifacts"):
             return False
     # A source file that exists for an active ID must have been bound:
     # files cannot appear past the FETCH boundary and ride along unbound.
-    # Exemptions: dry runs record nothing by design, and BATCH_START/FETCH
-    # are source-producing — sources are not bound until FETCH completes
-    # (advance() records them). A same-workload file kept by the purge
-    # completes FETCH and is bound at the next boundary. Found by the
-    # grounded e2e: a fresh init over leftover artifacts was refused
-    # before FETCH could re-bind them.
-    if state.get("phase") not in ("BATCH_START", "FETCH"):
+    # Exemptions: dry runs record nothing by design, and INIT/
+    # BATCH_START/FETCH are source-producing — sources are not bound
+    # until FETCH completes (advance() records them), and a fresh init
+    # over leftover artifacts must not be refused before FETCH re-binds
+    # them (the grounded e2e case, extended to the INIT boundary —
+    # AISDLC-991 WI-12, round-2 #7). A same-workload file kept by the
+    # purge completes FETCH and is bound at the next boundary.
+    if state.get("phase") not in ("INIT", "BATCH_START", "FETCH"):
         for sid in ([] if dry_run else
                     _read_ids("tmp/pipeline-active-ids.txt")):
             src = f"{artifacts_dir}/strat-tasks/{sid}.md"
@@ -474,14 +485,19 @@ def _bound_workload_or_exit(state, legacy_default):
             return legacy_default()
         return legacy_default
     try:
+        import jsonschema
         from workload import load_registry
         wl = load_registry().get(wid)
         if wl is None:
             raise LookupError(wid)
-    except Exception:
+    except (LookupError, ValueError, OSError, yaml.YAMLError,
+            jsonschema.ValidationError) as e:
+        # Narrowed from a bare `except Exception` (AISDLC-991 WI-16):
+        # the registry's documented failure surface, with the cause
+        # chained and in the message instead of swallowed.
         raise SystemExit(
             f"dispatch: bound workload {wid} is not loadable from the "
-            "registry; refusing to dispatch on defaults")
+            f"registry ({e}); refusing to dispatch on defaults") from e
     return wl
 
 
@@ -521,6 +537,20 @@ def _artifact_template_for(state):
     return path
 
 
+def _purge_downstream(sid, artifacts_dir="artifacts"):
+    """Remove a strategy's downstream artifacts (AISDLC-991 WI-14
+    review fix): a source re-fetched with changed content invalidates
+    the plan built from the old one. Mirrors fetch_strategy's re-fetch
+    purge (WI-04); sid is validated by _valid_issue_id first."""
+    for pattern in (f"{artifacts_dir}/epic-tasks/{sid}-*.md",
+                    f"{artifacts_dir}/epic-reviews/{sid}-*",
+                    f"{artifacts_dir}/repo-resolution/{sid}-*"):
+        for stale in glob.glob(pattern):
+            os.remove(stale)
+            print(f"  removed stale {stale} (source {sid} changed)",
+                  file=sys.stderr)
+
+
 def _record_source_digests(state, artifacts_dir="artifacts"):
     """Bind fetched strategy files into state at the FETCH boundary.
 
@@ -529,6 +559,12 @@ def _record_source_digests(state, artifacts_dir="artifacts"):
     submission's binding check (check_binding's artifacts_dir) must
     read the same directory; a submit run under a different
     --artifacts-dir fails closed on the mismatch.
+
+    A source whose digest CHANGED against its recorded value (the
+    FETCH-dispatch and FETCH-boundary rebinds — AISDLC-991 WI-14) is
+    a re-fetch with new content: its downstream artifacts were built
+    from the old source, so they are purged here and DECOMPOSE
+    re-plans rather than reusing the previous fetch's completed work.
     """
     digests = state.setdefault("source_digests", {})
     for sid in _read_ids("tmp/pipeline-active-ids.txt"):
@@ -536,7 +572,10 @@ def _record_source_digests(state, artifacts_dir="artifacts"):
             continue
         src = os.path.join(artifacts_dir, "strat-tasks", f"{sid}.md")
         if os.path.exists(src):
-            digests[sid] = _sha256_file(src)
+            new_digest = _sha256_file(src)
+            if sid in digests and digests[sid] != new_digest:
+                _purge_downstream(sid, artifacts_dir)
+            digests[sid] = new_digest
 
 
 def _purge_foreign_sources(state, artifacts_dir="artifacts"):
@@ -566,8 +605,32 @@ def _purge_foreign_sources(state, artifacts_dir="artifacts"):
             continue
         try:
             data, _ = read_frontmatter(src)
-        except Exception:
-            data = None
+        except Exception as e:
+            # An unreadable source is untrusted but not provably
+            # foreign: a transient read error (encoding, a half-written
+            # file, an NFS hiccup) must not destroy recoverable work
+            # (AISDLC-991 WI-07, tracked follow-up #4). The bytes are
+            # moved aside — not deleted — so they stay recoverable,
+            # while the active path is cleared (FETCH completion is
+            # file existence; an unreadable file left in place would
+            # satisfy it — qodo review) and the downstream artifacts
+            # built from it are invalidated so nothing stale rides into
+            # a later phase. FETCH re-fetches the source fresh under
+            # the bound workload's door checks.
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            aside = f"{src}.unreadable-{stamp}"
+            n = 0
+            while os.path.exists(aside):
+                # Same-second quarantine must not overwrite the earlier
+                # recoverable copy (combined-pass fix, qodo).
+                n += 1
+                aside = f"{src}.unreadable-{stamp}-{n}"
+            os.replace(src, aside)
+            print(f"  WARNING: {src} is unreadable ({type(e).__name__}: "
+                  f"{e}); moved to {aside} — FETCH will re-fetch it "
+                  f"under the bound workload", file=sys.stderr)
+            _purge_downstream(sid, artifacts_dir)
+            continue
         if not data or data.get("workload_id") != wid:
             os.remove(src)
             print(f"  removed stale {src} (fetched under "
@@ -910,6 +973,16 @@ def cmd_init(args):
     # REPORT before discovery has run.
     if os.path.exists("tmp/pipeline-all-ids.txt"):
         os.remove("tmp/pipeline-all-ids.txt")
+    # A stale fetch-skips file from a previous run must not leak its
+    # counts into this run's report (AISDLC-991 WI-09, round-3 4b).
+    # fetch rewrites the file at the END of its batch — after the
+    # per-ticket write loop — and removes it when the run recorded no
+    # skips; a run that dies before that point (mid-selection or
+    # mid-write-loop) leaves the previous run's file in place, so init
+    # clears it unconditionally.
+    from state import FETCH_SKIPS_PATH
+    if os.path.exists(FETCH_SKIPS_PATH):
+        os.remove(FETCH_SKIPS_PATH)
     if os.path.exists(DISPATCH_MARKER):
         os.remove(DISPATCH_MARKER)
     # --reprocess marker: only the run that set it may override the
@@ -1025,9 +1098,21 @@ def cmd_next_action(args):
     # template are resolved from the live registry below; if a policy or
     # descriptor changed while a phase was pending, agents would run one
     # wave under the changed rules before advance() rejects the run.
-    # an existing binding is verified first, so a changed run never
-    # dispatches at all.
-    if state.get("workload_id") and not check_binding(state):
+    # An existing binding is verified first, so a changed run never
+    # dispatches at all. The check runs UNCONDITIONALLY (qodo review,
+    # AISDLC-991 WI-12): a state that lost its workload_id but still
+    # carries binding evidence must refuse dispatch HERE — gating on
+    # the id would let a wave launch on legacy defaults before any
+    # later phase-advance check rejects the state. check_binding
+    # accepts clean legacy states, so the legacy flow is unchanged.
+    # Mid-FETCH re-fetch (round-2 #6): FETCH's own waves legitimately
+    # rewrite source files — a later batch re-fetching changed content,
+    # or a retry — so a digest recorded before the change must not
+    # refuse every later FETCH wave and stall the run. Re-bind first,
+    # exactly as the FETCH-boundary advance does (ae21ab2).
+    if state.get("workload_id") and state["phase"] == "FETCH":
+        _record_source_digests(state)
+    if not check_binding(state):
         raise SystemExit(
             "binding changed — dispatch refused; re-fetch and re-plan")
 

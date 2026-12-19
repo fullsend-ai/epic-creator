@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import glob
 import http.client
 import os
 import re
@@ -36,6 +37,13 @@ class SourceContentError(Exception):
     batch loops catch it and skip ONE ticket instead of aborting the
     whole batch; fetch-one converts it to a refusal marker + exit.
     """
+
+
+class AttachmentDownloadError(SourceContentError):
+    """A download failure (transport, not content): the attachment may
+    be perfectly healthy and a retry can succeed. Counted separately
+    from missing attachments so the skip report does not send operators
+    hunting a phantom missing file (qodo review, AISDLC-991 WI-01)."""
 
 
 def _repository_mode():
@@ -89,18 +97,20 @@ def _find_strategy_attachment(attachments, key, workload=None):
 
     Matches the workload's attachment_template (default
     RHAISTRAT-NNNN-strategy.md).
-    When multiple exist (e.g. re-uploaded revisions), returns the most
-    recently created one.
-    An attachment that Jira reports as empty (size 0) is not a strategy
-    body: treating it as missing skips the ticket instead of planning on
-    an empty document (jctanner E8).
+    When multiple exist (e.g. re-uploaded revisions), the most recently
+    created one is the strategy body — picked FIRST, then classified:
+    a newest revision that Jira reports as empty (size 0) is not a
+    strategy body, and an older non-empty revision must not be
+    resurrected in its place (AISDLC-991 WI-08, round-3 4a). Treating
+    the newest-empty as missing skips the ticket instead of planning on
+    a stale or empty document (jctanner E8).
     Returns (filename, content_url, size) or None.
     """
     candidates = []
     pattern = re.compile(_attachment_name_pattern(key, workload))
     for a in (attachments or []):
         fn = a.get("filename", "")
-        if pattern.match(fn) and a.get("size", 0):
+        if pattern.match(fn):
             candidates.append(a)
     if not candidates:
         return None
@@ -111,6 +121,10 @@ def _find_strategy_attachment(attachments, key, workload=None):
     best = max(candidates, key=lambda a: (a.get("created", ""),
                                           a.get("id", 0) or 0,
                                           a.get("content", "")))
+    if not best.get("size", 0):
+        # The newest revision is empty: the strategy body is missing —
+        # the older revision is stale content, not a fallback.
+        return None
     return best["filename"], best["content"], best.get("size", 0)
 
 
@@ -268,7 +282,7 @@ def resolve_source_body(issue_data, workload, server=None, user=None,
             attach_fn, attach_body = _download(attach_info)
         except (urllib.error.HTTPError, urllib.error.URLError,
                 ValueError, UnicodeDecodeError) as e:
-            raise SourceContentError(
+            raise AttachmentDownloadError(
                 f"{key}: failed to download strategy attachment "
                 f"{attach_info[0]} (content mode is attachment for "
                 f"workload {wid}): {e}")
@@ -308,9 +322,12 @@ def resolve_source_body(issue_data, workload, server=None, user=None,
         # ticket is content — no template scoping (the downstream agents
         # already treat the strategy file, attachments included, as
         # untrusted Jira data they never take instructions from). A
-        # failed download is fatal rather than warned: combined means
-        # the whole ticket is the content, and silently planning on a
-        # subset of it is worse than refusing to fetch.
+        # failed download is fatal rather than warned — fatal for the
+        # TICKET (jctanner round-3 F2 shape): SourceContentError lets the
+        # batch loop skip this one issue, where a bare SystemExit would
+        # abort the whole batch. Combined means the whole ticket is the
+        # content, and silently planning on a subset of it is worse than
+        # refusing to fetch.
         parts = []
         if description:
             parts.append(description)
@@ -330,7 +347,7 @@ def resolve_source_body(issue_data, workload, server=None, user=None,
                     attachment_names.append(fn)
                 except (urllib.error.HTTPError, urllib.error.URLError,
                         ValueError, UnicodeDecodeError) as e:
-                    raise SystemExit(
+                    raise AttachmentDownloadError(
                         f"{key}: failed to download attachment {fn} "
                         f"(content mode is combined for workload {wid}): "
                         f"{e}")
@@ -420,6 +437,17 @@ def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
         f.write(description)
         f.write("\n")
 
+    if workload:
+        # The DOWNSTREAM artifacts are purged only AFTER the
+        # replacement source is written (combined-pass fix, qodo): a
+        # rejected re-fetch (intake, download failure) must keep the
+        # existing plan intact rather than erase it with no
+        # replacement — the next successful fetch invalidates it here,
+        # and the pipeline's FETCH-boundary rebind does the same
+        # in-run (WI-14). Every bound fetch, so an interrupted purge
+        # cannot leave a stale plan behind either.
+        _purge_downstream_artifacts(key, output_dir)
+
     return path
 
 
@@ -448,6 +476,34 @@ def _search_issues(server, user, token, jql, limit=100):
 def _guarded_key(key):
     """Only well-formed tracker keys may shape filesystem paths."""
     return bool(re.fullmatch(r"[A-Z][A-Z0-9]*-\d+", key or ""))
+
+
+def _purge_downstream_artifacts(key, output_dir="artifacts/strat-tasks"):
+    """Remove a strategy's downstream artifacts (AISDLC-991 WI-04,
+    tracked follow-up #1).
+
+    A re-fetch under the bound workload invalidates the plan built from
+    the previous fetch: a stale decomposition/review must never be
+    published against a re-fetched source. The epic files, reviews, and
+    repo-resolution records are removed so DECOMPOSE re-plans from the
+    new content. The submission journal is deliberately NOT touched —
+    crash-window recovery and cleanup revokes still apply to the
+    previously created epics.
+    """
+    if not _guarded_key(key):
+        # The same rule as _write_fetch_refusal: a crafted key must not
+        # turn the purge into a path traversal.
+        print(f"  refusing to purge downstream of malformed key {key!r}",
+              file=sys.stderr)
+        return
+    root = os.path.dirname(os.path.normpath(output_dir)) or "."
+    for pattern in (f"{root}/epic-tasks/{key}-*.md",
+                    f"{root}/epic-reviews/{key}-*",
+                    f"{root}/repo-resolution/{key}-*"):
+        for stale in sorted(glob.glob(pattern)):
+            os.remove(stale)
+            print(f"  removed stale {stale} (re-fetched {key})",
+                  file=sys.stderr)
 
 
 def _write_fetch_refusal(key, reason):
@@ -640,13 +696,19 @@ def cmd_fetch(args):
     # where every strategy skipped would otherwise look like a green
     # `total: 0` report forever. The run report picks this up; writing
     # only on skips (and clearing otherwise) keeps a stale file from an
-    # earlier run leaking into the next report.
+    # earlier run leaking into the next report. Download failures are
+    # their own category (AISDLC-991 WI-01, qodo review): a transport
+    # failure is not a missing attachment, and the report must not send
+    # an operator hunting a phantom missing file.
+    download_failed = 0
     skips = {"processed_label": processed_skipped,
              "existing_epics": skipped,
              "uncheckable_epics": failed_checks,
-             "missing_attachment": attachment_skipped}
+             "missing_attachment": attachment_skipped,
+             "download_failed": download_failed}
     os.makedirs("tmp", exist_ok=True)
-    skips_path = "tmp/fetch-skips.yaml"
+    from state import FETCH_SKIPS_PATH
+    skips_path = FETCH_SKIPS_PATH
     # Write the strategy files. A per-ticket content failure skips that
     # ONE ticket (jctanner round-3 F2): one unhealthy attachment must not
     # abort a batch of healthy ones before the IDs file is published.
@@ -658,6 +720,12 @@ def cmd_fetch(args):
                                 token=token, workload=workload)
             else:
                 _write_strategy(issue, server=server, user=user, token=token)
+        except AttachmentDownloadError as e:
+            print(f"Skipped {key}: {e}", file=sys.stderr)
+            selected.remove(issue)
+            download_failed += 1
+            skips["download_failed"] = download_failed
+            continue
         except SourceContentError as e:
             print(f"Skipped {key}: {e}", file=sys.stderr)
             selected.remove(issue)
@@ -666,6 +734,10 @@ def cmd_fetch(args):
             continue
         print(f"Fetched {key}: {issue['fields'].get('summary', '')[:60]}",
               file=sys.stderr)
+
+    if download_failed:
+        print(f"Skipped {download_failed} strategies with attachment "
+              "download failures", file=sys.stderr)
 
     # The skip accounting is written AFTER the write loop so per-ticket
     # content failures land in it too (jctanner round-3 F2).

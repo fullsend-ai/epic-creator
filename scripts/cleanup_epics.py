@@ -15,7 +15,7 @@ today's hard-coded values when no workload is selected — the legacy
 operator flow is unchanged.
 
 Usage:
-    python scripts/cleanup_epics.py [--dry-run] [--workload <id>] STRATEGY-ID ...
+    python scripts/cleanup_epics.py [--dry-run] [--workload <id>] [--artifacts-dir DIR] STRATEGY-ID ...
 
 Environment variables:
     JIRA_SERVER  Jira server URL (e.g. https://mysite.atlassian.net)
@@ -39,6 +39,7 @@ from jira_utils import (
     do_transition,
     remove_labels,
 )
+from submit import _journal_append, _now_iso
 
 # Legacy fallbacks (pre-ADR single-workload values)
 LEGACY_PROJECT = "RHAI"
@@ -74,12 +75,25 @@ def _resolve_target(workload):
             "id_pattern": src.get("id_pattern", LEGACY_ID_PATTERN)}
 
 
+def _jql_quote(value):
+    """Escape a value for a JQL double-quoted string literal (AISDLC-991
+    WI-11): descriptor fields are schema-minimal strings, so project,
+    issue type, and label values get quoted rather than assumed to be
+    bare JQL words — a value with a space or quote must not change the
+    query's shape."""
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
 def _find_auto_children(server, user, token, strat_id, target):
     """Find a strategy's auto-created children in its destination."""
+    # strat_id is validated against the workload's id_pattern (or the
+    # legacy RHAISTRAT pattern) before this runs; the descriptor-sourced
+    # values are quoted (WI-11).
     jql = urllib.parse.quote(
-        f"parent = {strat_id} AND project = {target['project']} "
-        f"AND issuetype = {target['issue_type']} "
-        f"AND labels = {target['created_label']}"
+        f"parent = {strat_id} "
+        f"AND project = \"{_jql_quote(target['project'])}\" "
+        f"AND issuetype = \"{_jql_quote(target['issue_type'])}\" "
+        f"AND labels = \"{_jql_quote(target['created_label'])}\""
     )
     result = api_call_with_retry(
         server,
@@ -119,7 +133,7 @@ def _clear_parent(server, user, token, issue_key):
 
 
 def cleanup_strategy(server, user, token, strat_id, target,
-                     dry_run=False):
+                     dry_run=False, artifacts_dir="artifacts"):
     """Clean up a strategy's auto-created children.
 
     Returns (cleaned_count, error_count).
@@ -160,6 +174,22 @@ def cleanup_strategy(server, user, token, strat_id, target,
                 errors += 1
                 continue
 
+            # Revoke the journal's knowledge of this create (AISDLC-991
+            # WI-06): without a revoke record, a later submit's recovery
+            # would adopt this closed epic — or reconcile would re-find
+            # it by summary — instead of creating fresh on
+            # re-decomposition. Recorded after the close succeeds but
+            # BEFORE the unlink (qodo review): if the append fails, the
+            # parent link stays and a cleanup retry can rediscover the
+            # issue; --dry-run never reaches here. The journal follows
+            # the submission's --artifacts-dir so a custom tree's
+            # recovery sees the same revokes.
+            _journal_append(strat_id, {
+                "stage": "revoke", "strat_id": strat_id,
+                "jira_key": key, "title": summary,
+                "ts": _now_iso()}, artifacts_dir)
+            print(f"  Revoked journal record for {key}")
+
             _clear_parent(server, user, token, key)
             print(f"  Unlinked {key} from {strat_id}")
             cleaned += 1
@@ -198,6 +228,11 @@ def main():
                              "what to clean up (ADR 0166); defaults to the "
                              "bound run's workload, then the legacy "
                              "RHAI/Epic values")
+    parser.add_argument("--artifacts-dir", default="artifacts",
+                        help="Artifacts tree the submission used (the "
+                             "journal lives under it); the revokes are "
+                             "written to the same tree so submit's "
+                             "recovery sees them (default: artifacts)")
     args = parser.parse_args()
 
     try:
@@ -207,7 +242,11 @@ def main():
                 args.workload, registry=load_registry())
         else:
             workload = current_workload()
-    except SystemExit as e:
+    except (SystemExit, ValueError) as e:
+        # ValueError: a registry that cannot load or an unknown workload
+        # id (load_registry/select_workload raise it) — fail closed the
+        # same way current_workload's SystemExit does (AISDLC-991 WI-11,
+        # danmacpherson + bot Lows).
         print(f"workload resolution failed: {e}", file=sys.stderr)
         sys.exit(2)
     target = _resolve_target(workload)
@@ -239,7 +278,8 @@ def main():
         print(f"{'='*60}")
 
         cleaned, errors = cleanup_strategy(
-            server, user, token, strat_id, target, args.dry_run)
+            server, user, token, strat_id, target, args.dry_run,
+            artifacts_dir=args.artifacts_dir)
         total_cleaned += cleaned
         total_errors += errors
 

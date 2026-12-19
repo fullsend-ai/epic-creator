@@ -401,6 +401,34 @@ class TestPolicyFileInjection:
         assert ("POLICY_FILE=workloads/policies/rhai/v1/decompose.md"
                 in out["agents"][0]["vars"])
 
+    def test_mid_fetch_changed_source_rebinds_before_dispatch(self, workdir):
+        """AISDLC-991 WI-14 (round-2 #6): FETCH's own waves re-fetch and
+        rewrite sources — a digest recorded before the change must not
+        refuse the next FETCH wave and stall the run. The dispatch-time
+        check re-binds, exactly as the FETCH-boundary advance does
+        (ae21ab2)."""
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        from workload import load_registry, policy_digests
+        import pipeline_state as ps
+        wl = load_registry()["rhai-initiative"]
+        src = workdir / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_text("---\nworkload_id: rhai-initiative\n---\nv1\n")
+        state = {"phase": "FETCH",
+                 "workload_id": "rhai-initiative",
+                 "workload_version": wl["version"],
+                 "workload_digest": wl["_digest"],
+                 "workload_policies": policy_digests(wl),
+                 "source_digests": {
+                     "RHAISTRAT-1": ps._sha256_file(str(src))}}
+        # wave 1's fetch rewrote the source (upstream content changed)
+        src.write_text("---\nworkload_id: rhai-initiative\n---\nv2\n")
+        out = self._next_action(workdir, state)
+        assert out["action"] == "launch_wave"   # not refused
+
     def test_changed_policy_refuses_dispatch_before_waves(self, workdir):
         """qodo #1 regression: a policy file edited mid-run must stop
         dispatch itself — not launch one more wave under the changed
@@ -607,6 +635,34 @@ class TestBatchStartPurge:
         assert not (workdir / "artifacts/epic-tasks/RHAISTRAT-1-E001.md").exists()
         assert not (workdir / "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md").exists()
 
+    def test_unreadable_source_moved_aside_and_downstream_invalidated(
+            self, workdir, capsys):
+        """AISDLC-991 WI-07 (tracked follow-up #4) + qodo review: an
+        unreadable source is untrusted but not provably foreign — the
+        bytes are preserved (moved aside, never deleted) while the
+        ACTIVE path is cleared (an unreadable file there would satisfy
+        FETCH completion) and its downstream artifacts are invalidated."""
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        (workdir / "tmp/pipeline-batch-1-ids.txt").write_text("RHAISTRAT-1\n")
+        src = workdir / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_text("---\n{ broken yaml\n---\nbody\n")
+        epic = workdir / "artifacts/epic-tasks/RHAISTRAT-1-E001.md"
+        epic.parent.mkdir(parents=True, exist_ok=True)
+        epic.write_text("work built from the unreadable source\n")
+        state = self._bound()
+        advance(state)
+        assert not src.exists()          # active path cleared
+        aside = list((workdir / "artifacts/strat-tasks").glob(
+            "RHAISTRAT-1.md.unreadable-*"))
+        assert len(aside) == 1            # bytes preserved, recoverable
+        assert aside[0].read_text().startswith("---\n{ broken yaml")
+        assert not epic.exists()          # downstream invalidated
+        assert "unreadable" in capsys.readouterr().err
+
 
 class TestBindingStrictness:
     def test_missing_policy_entry_rejects(self, workdir):
@@ -649,13 +705,16 @@ class TestBindingStrictness:
         assert check_binding(state) is False
         assert check_binding(state, dry_run=True) is True
 
-    @pytest.mark.parametrize("phase", ["BATCH_START", "FETCH"])
+    @pytest.mark.parametrize("phase", ["INIT", "BATCH_START", "FETCH"])
     def test_source_producing_phases_allow_unbound_sources(self, workdir,
                                                            phase):
         """E6: BATCH_START and FETCH are source-producing — sources are
         not bound until FETCH completes (advance() records them), so an
         unbound source there is normal, not a refusal. This pins the
-        ae21ab2 FETCH-stall fix as a unit contract."""
+        ae21ab2 FETCH-stall fix as a unit contract. INIT joined the
+        tuple in AISDLC-991 WI-12 (round-2 #7): a fresh init over
+        leftover artifacts must not be refused before FETCH re-binds
+        them."""
         import shutil
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
@@ -674,6 +733,29 @@ class TestBindingStrictness:
         from pipeline_state import check_binding
         assert check_binding(state) is True
 
+    def test_binding_evidence_without_workload_id_rejects(self, workdir):
+        """AISDLC-991 WI-12 (bot MEDIUM pipeline_state.py:409): a state
+        carrying bound-run evidence (workload_digest/policies) without
+        its keying field did not become a legacy run — check_binding
+        must refuse, mirroring current_workload's round-10 guard."""
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        from workload import load_registry, policy_digests
+        wl = load_registry()["rhai-initiative"]
+        state = {"phase": "DECOMPOSE",
+                 "workload_digest": wl["_digest"],
+                 "workload_policies": policy_digests(wl)}
+        from pipeline_state import check_binding
+        assert check_binding(state) is False
+
+    def test_clean_legacy_state_still_passes(self, workdir):
+        """The mirror guard must not brick the real legacy flow: a state
+        with no workload_id and no binding evidence passes unchecked."""
+        from pipeline_state import check_binding
+        assert check_binding({"phase": "DECOMPOSE"}) is True
+
 
 class TestArtifactTemplateVar:
     def test_decompose_wave_carries_artifact_template(self, workdir):
@@ -688,3 +770,116 @@ class TestArtifactTemplateVar:
         out = yaml.safe_load(buf.getvalue())
         assert ("ARTIFACT_TEMPLATE=workloads/policies/rhai/v1/artifacts.md"
                 in out["agents"][0]["vars"])
+
+
+class TestMidFetchRebindInvalidatesPlan:
+    """AISDLC-991 WI-14 review fix (qodo): re-binding a changed source
+    during FETCH must also invalidate the plan built from the old one —
+    DECOMPOSE re-plans instead of reusing a completed decomposition
+    against new content."""
+
+    def _state(self, workdir, wl, digest):
+        import pipeline_state as ps
+        return {"phase": "FETCH",
+                "workload_id": "rhai-initiative",
+                "workload_version": wl["version"],
+                "workload_digest": wl["_digest"],
+                "workload_policies": digest,
+                "source_digests": {"RHAISTRAT-1": digest_value}}
+
+    def test_changed_source_purges_stale_downstream(self, workdir):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        from workload import load_registry, policy_digests
+        import pipeline_state as ps
+        wl = load_registry()["rhai-initiative"]
+        (workdir / "tmp/pipeline-active-ids.txt").write_text(
+            "RHAISTRAT-1\n")
+        src = workdir / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_text("---\nworkload_id: rhai-initiative\n---\nv1\n")
+        digest_value = ps._sha256_file(str(src))
+        for rel in ("artifacts/epic-tasks/RHAISTRAT-1-E001.md",
+                    "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md"):
+            p = workdir / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("stale plan\n")
+        state = {"phase": "FETCH",
+                 "workload_id": "rhai-initiative",
+                 "workload_version": wl["version"],
+                 "workload_digest": wl["_digest"],
+                 "workload_policies": policy_digests(wl),
+                 "source_digests": {"RHAISTRAT-1": digest_value}}
+        # the wave's fetch rewrote the source (upstream content changed)
+        src.write_text("---\nworkload_id: rhai-initiative\n---\nv2\n")
+        ps._record_source_digests(state)
+        assert not (workdir /
+                    "artifacts/epic-tasks/RHAISTRAT-1-E001.md").exists()
+        assert not (workdir /
+                    "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md").exists()
+        assert state["source_digests"]["RHAISTRAT-1"] == ps._sha256_file(
+            str(src))
+
+    def test_unchanged_source_keeps_downstream(self, workdir):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        import pipeline_state as ps
+        (workdir / "tmp/pipeline-active-ids.txt").write_text(
+            "RHAISTRAT-1\n")
+        src = workdir / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_text("---\nworkload_id: rhai-initiative\n---\nv1\n")
+        epic = workdir / "artifacts/epic-tasks/RHAISTRAT-1-E001.md"
+        epic.parent.mkdir(parents=True, exist_ok=True)
+        epic.write_text("keep me\n")
+        state = {"source_digests": {"RHAISTRAT-1": ps._sha256_file(str(src))}}
+        ps._record_source_digests(state)
+        assert epic.exists()   # same digest: nothing invalidated
+
+
+class TestQuarantineUniqueness:
+    """AISDLC-991 WI-07 combined-pass fix (qodo): two unreadable-source
+    quarantines within one second must not overwrite each other."""
+
+    def test_same_second_quarantine_does_not_clobber(self, workdir):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        (workdir / "tmp/pipeline-batch-1-ids.txt").write_text("RHAISTRAT-1\n")
+        src = workdir / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        for body in ("---\n{ broken one\n---\n", "---\n{ broken two\n---\n"):
+            src.write_text(body)
+            state = {"phase": "BATCH_START",
+                     "workload_id": "rhai-initiative",
+                     "source_digests": {}}
+            from workload import load_registry, policy_digests
+            wl = load_registry()["rhai-initiative"]
+            state.update({"workload_digest": wl["_digest"],
+                          "workload_policies": policy_digests(wl)})
+            advance(state)
+        quarantined = sorted(
+            (workdir / "artifacts/strat-tasks").glob(
+                "RHAISTRAT-1.md.unreadable-*"))
+        assert len(quarantined) == 2        # both copies preserved
+        assert b"broken one" in quarantined[0].read_bytes()
+        assert b"broken two" in quarantined[1].read_bytes()
+class TestDispatchDowngradeGuard:
+    """AISDLC-991 WI-12 review fix (qodo): a state that lost its
+    workload_id but kept binding evidence must refuse DISPATCH, not
+    launch a wave on legacy defaults and fail only at a later
+    advance()."""
+
+    def test_binding_evidence_without_id_refuses_dispatch(self, workdir):
+        import pipeline_state as ps
+        ps._save_state({"phase": "DECOMPOSE",
+                        "workload_digest": "deadbeef",
+                        "workload_policies": {"scoring": "x"}})
+        (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
+        with pytest.raises(SystemExit, match="binding changed"):
+            ps.cmd_next_action([])

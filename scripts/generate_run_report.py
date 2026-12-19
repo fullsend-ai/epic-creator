@@ -332,7 +332,8 @@ def _run_context():
     except (OSError, yaml.YAMLError):
         pass
     try:
-        with open("tmp/fetch-skips.yaml") as f:
+        from state import FETCH_SKIPS_PATH
+        with open(FETCH_SKIPS_PATH) as f:
             skips = yaml.safe_load(f) or {}
         if isinstance(skips, dict) and any(skips.values()):
             context["skipped"] = skips

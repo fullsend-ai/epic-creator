@@ -92,33 +92,22 @@ def _load_valid_components():
     is missing (with a warning). The distinction matters: None means
     validation is unavailable (component passthrough), whereas an
     empty set would mean no valid components exist.
+
+    The descriptor-controlled path resolves through _from_workload like
+    every other descriptor value (AISDLC-991 WI-16), and the shared
+    loader (workload.load_component_list) applies the same
+    missing/traversal policy check_components.py grades with — both
+    sides of the pipeline read one list (qodo #18).
     """
-    # The descriptor-controlled path is read as the component allowlist:
-    # keep it repo-relative and traversal-free. The legacy constant is
-    # trusted (and test-patchable with absolute paths).
-    wl = _current_workload()
-    desc_path = (((wl or {}).get("planning") or {})
-                 .get("components") or {}).get("file")
-    if desc_path:
-        if os.path.isabs(desc_path) or ".." in desc_path.split(os.sep):
-            raise SystemExit(
-                f"workload components path {desc_path!r} must be relative")
-        path = desc_path
-    else:
-        path = COMPONENTS_PATH
-    if not os.path.exists(path):
-        if desc_path:
-            # Declared by the descriptor but absent: falling back to
-            # None would silently disable the allowlist under a bound
-            # workload (round-10 review). Fail the submit instead.
-            raise SystemExit(
-                f"workload components file {desc_path!r} does not exist")
-        print(f"  WARNING: {path} not found — "
+    from workload import load_component_list
+    names = load_component_list(
+        _from_workload(("planning", "components", "file"), None),
+        COMPONENTS_PATH)
+    if names is None:
+        print(f"  WARNING: {COMPONENTS_PATH} not found — "
               f"run scripts/fetch_components.py to populate",
               file=sys.stderr)
-        return None
-    with open(path) as f:
-        return {line.strip() for line in f if line.strip()}
+    return names
 
 
 def validate_component(component, valid_components):
@@ -438,17 +427,21 @@ def _reconcile_ambiguous_intent(server, user, token, strat_id, epic_id,
     matching issue is visible (the intent is superseded and the caller
     may create fresh — create_issue's retry_ambiguous=False keeps that
     create non-blind)."""
-    import urllib.parse
     from jira_utils import search_issues_page
     # JQL text fields don't support '=' — search by parent/project (supported),
-    # then filter exact summary in Python. Escape project for JQL.
+    # then filter exact summary in Python. The project value is a JQL
+    # double-quoted literal (AISDLC-991 WI-11): the descriptor's
+    # submission.project is schema-minimal, so quoting — not assuming a
+    # bare JQL word — keeps a value with a space or quote from changing
+    # the query's shape. Escape project for JQL.
     jql_project = intent["project"].replace("\\", "\\\\").replace('"', '\\"')
     # Use the paginated helper: a single maxResults=20 page is not proof of absence
     # for a batch of 25 with 19 Initiative epics. Paginate until isLast.
-    jql_raw = f'parent = {strat_id} AND project = {jql_project}'
+    jql_raw = f'parent = {strat_id} AND project = "{jql_project}"'
     try:
         all_issues = []
         next_token = None
+        seen_tokens = set()
         while True:
             page_issues, next_token = search_issues_page(
                 server, user, token, jql_raw,
@@ -457,6 +450,16 @@ def _reconcile_ambiguous_intent(server, user, token, strat_id, epic_id,
             all_issues.extend(page_issues)
             if next_token is None:
                 break
+            # Cycle guard, mirroring the fetch side's seen_tokens
+            # (AISDLC-991 WI-10, danmacpherson Low): a repeated page
+            # token means the search is cycling — fail closed instead
+            # of spinning forever. An empty page with a FRESH token is
+            # legitimate progress (a match may land past page 1).
+            if next_token in seen_tokens:
+                raise JiraReadError(
+                    "journal reconcile search did not make pagination "
+                    "progress.")
+            seen_tokens.add(next_token)
     except Exception as e:
         # The search itself failed: reconciling is impossible, do not
         # create blind. Fail closed; the rerun reconciles again.
@@ -466,9 +469,13 @@ def _reconcile_ambiguous_intent(server, user, token, strat_id, epic_id,
     # Filter in Python: exact summary + not the source strategy itself.
     # Parent and project are scoped by the JQL itself; this filter adds
     # only the exact-summary match (comment corrected, jctanner round-3).
+    # A revoked key (cleanup_epics, WI-06) is excluded too: adopting a
+    # Closed/Obsolete issue would resurrect what the operator undid.
     expected_title = intent["title"]
+    revoked = _revoked_jira_keys(strat_id, artifacts_dir)
     issues = [i for i in all_issues
               if i.get("key") != strat_id
+              and i.get("key") not in revoked
               and i.get("fields", {}).get("summary") == expected_title]
     if issues:
         # Prefer the one whose parent is the strategy; take first exact match.
@@ -504,9 +511,156 @@ def _unconfirmed_intent(strat_id, epic_id, artifacts_dir="artifacts"):
     return last_intent
 
 
+def _revoked_jira_keys(strat_id, artifacts_dir="artifacts"):
+    """Jira keys whose creates cleanup_epics revoked (AISDLC-991 WI-06).
+
+    A revoke record is the journal's memory that a create was undone by
+    the cleanup tool — those issues are Closed/Obsolete. Recovery must
+    never re-adopt a revoked key, and reconcile must not re-find it:
+    re-decomposition creates fresh.
+    """
+    return {rec.get("jira_key")
+            for rec in _journal_read(strat_id, artifacts_dir)
+            if rec.get("stage") == "revoke" and rec.get("jira_key")}
+
+
 def _now_iso():
     from datetime import datetime, timezone
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _recover_journal_backed_keys(server, user, token, plan, strat_id,
+                                 artifacts_dir="artifacts"):
+    """Recover journal-backed creates into the plan (AISDLC-991 WI-05).
+
+    A crash between the Jira create and the frontmatter save leaves the
+    journal holding a confirmed receipt/adopt — or an unconfirmed intent —
+    while the plan carries no jira_key. Restoring the keys first turns the
+    re-run into a partial-submission resume: _submit_strategy runs this
+    BEFORE the existing-epics preflight, so recovered keys (not only
+    frontmatter-recorded ones) identify a resume instead of a refused
+    fresh breakdown (round-2 #3: reconcile-before-preflight when no
+    frontmatter key was persisted).
+
+    Plan identity (E2) applies unchanged: the NEWEST receipt/adopt for
+    this epic must carry this plan's title, and a later unconfirmed
+    intent defers to the reconcile step below — an old plan's receipt
+    (regenerated E00N ids after a re-decomposition) is never adopted
+    onto a new plan. Records without a title (journals predating E2)
+    keep the unconditional recovery. (finding f_0a2ccbfd07ce51bf)
+
+    Returns ({epic_id: jira_key} recovered here, failed_epic_id,
+    persist_failed). The second is non-None when the reconcile search
+    failed — fail-closed: callers must create nothing new past that
+    point. The third is True when a recovered/adopted key could not be
+    persisted to frontmatter — also fail-closed: an unsaved key is not
+    a resume, and the journal record stays for a later retry. Idempotent:
+    entries with a jira_key (from frontmatter or a prior pass) are
+    skipped, and superseded/adopted journal records make re-runs no-ops.
+    """
+    project = _from_workload(("submission", "project"), TARGET_PROJECT)
+    revoked = _revoked_jira_keys(strat_id, artifacts_dir)
+    recovered: dict = {}
+    failed_epic = None
+    persist_failed = False
+    for entry in plan:
+        # A key recorded in the plan (frontmatter) is KEPT even when
+        # the journal holds a revoke for it (combined-pass rule check,
+        # qodo rule 5135529): the documented resubmission flow —
+        # CLAUDE.md — is that a re-submit from the same artifacts SKIPS
+        # files carrying jira_key (re-linking and re-labeling the
+        # closed epics), and re-decomposition is the operator's path to
+        # fresh creation. Clearing the key here would make every
+        # resubmit-from-cleaned-artifacts mint duplicate Epics. The
+        # revoke guard applies to JOURNAL recovery paths only (crash
+        # windows), where no frontmatter key exists to keep.
+        if entry["jira_key"]:
+            continue
+        epic_id = entry["epic_id"]
+        # Recover from a confirmed receipt/adopt that never made it to
+        # frontmatter (crash between receipt and frontmatter update).
+        # The journal is authoritative; restore the key before deciding
+        # to create.
+        for rec in reversed(_journal_read(strat_id, artifacts_dir)):
+            if rec.get("epic_id") != epic_id:
+                continue
+            stage = rec.get("stage")
+            if stage == "intent":
+                # A later unconfirmed intent exists: recovery must
+                # not adopt an older receipt — reconcile decides.
+                break
+            if stage in ("receipt", "adopt"):
+                if rec.get("title") and rec.get("title") != entry["title"]:
+                    # Another plan's confirmed create: not ours.
+                    break
+                last_key = rec.get("jira_key")
+                if last_key:
+                    if last_key in revoked:
+                        # The create was undone by cleanup_epics (WI-06):
+                        # never re-adopt a revoked key — create fresh.
+                        print(f"  Not adopting {last_key} <- {epic_id} "
+                              f"(revoked by cleanup)")
+                    else:
+                        print(f"  Recovered {last_key} <- {epic_id} "
+                              f"(from journal receipt, before frontmatter)")
+                        try:
+                            update_frontmatter(entry["path"],
+                                               {"jira_key": last_key},
+                                               "epic-task")
+                        except Exception as e:
+                            # An unsaved key is NOT a successful in-memory
+                            # resume (qodo review, AISDLC-991 WI-05): the
+                            # strategy would be skipped as created, labeled,
+                            # and left with no durable key. Fail closed — the
+                            # journal record remains for a later retry.
+                            print(f"  ERROR persisting recovered key "
+                                  f"{last_key} for {epic_id}: {e}",
+                                  file=sys.stderr)
+                            persist_failed = True
+                            break
+                        entry["jira_key"] = last_key
+                break
+        if entry["jira_key"]:
+            recovered[epic_id] = entry["jira_key"]
+            continue
+        # Reconcile any ambiguous PRIOR outcome (ADR 0165) before the
+        # create — checked before this iteration's own intent is
+        # written, or it would detect itself: a prior intent without a
+        # receipt means the run died between "decided to create" and
+        # "confirmed created". Search; adopt a found issue, supersede a
+        # provably-absent one. A prior intent whose title is not this
+        # plan entry's is another plan's record (qodo review, WI-06):
+        # never adopt its issue onto this plan — leave it be and let
+        # the fresh-breakdown guard decide, exactly like a foreign
+        # receipt (E2).
+        prior = _unconfirmed_intent(strat_id, epic_id, artifacts_dir)
+        if prior is not None and (not prior.get("title")
+                                  or prior.get("title") == entry["title"]):
+            try:
+                adopted = _reconcile_ambiguous_intent(
+                    server, user, token, strat_id, epic_id, prior,
+                    project=project, artifacts_dir=artifacts_dir)
+            except JiraReadError as e:
+                print(f"  ERROR reconciling {epic_id}: {e}", file=sys.stderr)
+                failed_epic = epic_id
+                break
+            if adopted:
+                print(f"  Adopted {adopted} <- {epic_id} "
+                      f"(recovered from the intent journal)")
+                try:
+                    update_frontmatter(entry["path"],
+                                       {"jira_key": adopted}, "epic-task")
+                except Exception as e:
+                    # Same fail-closed rule as receipt recovery above
+                    # (qodo review): the adopt record is already durable
+                    # in the journal, so a retry re-recovers it.
+                    print(f"  ERROR persisting adopted key {adopted} "
+                          f"for {epic_id}: {e}", file=sys.stderr)
+                    persist_failed = True
+                    continue
+                entry["jira_key"] = adopted
+                recovered[epic_id] = adopted
+    return recovered, failed_epic, persist_failed
 
 
 def _create_epics(server, user, token, plan, strat_id, assignee_id=None, artifacts_dir="artifacts"):
@@ -528,6 +682,22 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None, artifac
         if entry["jira_key"]:
             id_to_jira_key[entry["epic_id"]] = entry["jira_key"]
 
+    # Recover journal-backed creates (AISDLC-991 WI-05) before any
+    # create: receipts/adopts that never reached frontmatter, plus
+    # adopt-or-supersede reconcile for unconfirmed intents. Shared with
+    # _submit_strategy, which runs the same idempotent recovery before
+    # the fresh-breakdown preflight.
+    recovered, reconcile_failed, persist_failed = _recover_journal_backed_keys(
+        server, user, token, plan, strat_id, artifacts_dir=artifacts_dir)
+    id_to_jira_key.update(recovered)
+    if reconcile_failed is not None or persist_failed:
+        # Fail closed (unchanged semantics for a failed reconcile; the
+        # persist-failure rule is the qodo review's): create nothing new
+        # past a recovery that could not search or could not durably
+        # restore a key — errors here also keep the label off.
+        errors += 1
+        return id_to_jira_key, errors
+
     for entry in plan:
         epic_id = entry["epic_id"]
 
@@ -537,76 +707,6 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None, artifac
                   f"(already created)")
             continue
 
-        # Recover from a confirmed receipt/adopt that never made it to
-        # frontmatter (crash between receipt and frontmatter update).
-        # The journal is authoritative; restore the key before deciding
-        # to create. Plan identity (E2): the NEWEST receipt/adopt for
-        # this epic must carry this plan's title, and a later
-        # unconfirmed intent defers to the reconcile step below — an old
-        # plan's receipt (regenerated E00N ids after a re-decomposition)
-        # is never adopted onto a new plan. Records without a title
-        # (journals predating E2) keep the unconditional recovery.
-        # (finding f_0a2ccbfd07ce51bf)
-        if not entry["jira_key"]:
-            for rec in reversed(_journal_read(strat_id, artifacts_dir)):
-                if rec.get("epic_id") != epic_id:
-                    continue
-                stage = rec.get("stage")
-                if stage == "intent":
-                    # A later unconfirmed intent exists: recovery must
-                    # not adopt an older receipt — reconcile decides.
-                    break
-                if stage in ("receipt", "adopt"):
-                    if rec.get("title") and rec.get("title") != entry["title"]:
-                        # Another plan's confirmed create: not ours.
-                        break
-                    last_key = rec.get("jira_key")
-                    if last_key:
-                        print(f"  Recovered {last_key} <- {epic_id} "
-                              f"(from journal receipt, before frontmatter)")
-                        try:
-                            update_frontmatter(entry["path"],
-                                               {"jira_key": last_key}, "epic-task")
-                        except Exception as e:
-                            print(f"  ERROR persisting recovered key {last_key} "
-                                  f"for {epic_id}: {e}", file=sys.stderr)
-                        entry["jira_key"] = last_key
-                        id_to_jira_key[epic_id] = last_key
-                    break
-            if entry["jira_key"]:
-                print(f"  SKIP {entry['jira_key']} <- {epic_id} "
-                      f"(recovered from journal)")
-                continue
-
-        # Reconcile any ambiguous PRIOR outcome (ADR 0165) before
-        # the create — checked before this iteration's own intent is
-        # written, or it would detect itself:
-        # a prior intent without a receipt means the run died between
-        # "decided to create" and "confirmed created". Search; adopt a
-        # found issue, supersede a provably-absent one.
-        prior = _unconfirmed_intent(strat_id, epic_id, artifacts_dir)
-        if prior is not None:
-            try:
-                adopted = _reconcile_ambiguous_intent(
-                    server, user, token, strat_id, epic_id, prior,
-                    project=project, artifacts_dir=artifacts_dir)
-            except JiraReadError as e:
-                print(f"  ERROR reconciling {epic_id}: {e}", file=sys.stderr)
-                errors += 1
-                break
-            if adopted:
-                print(f"  Adopted {adopted} <- {epic_id} "
-                      f"(recovered from the intent journal)")
-                try:
-                    update_frontmatter(entry["path"],
-                                       {"jira_key": adopted}, "epic-task")
-                except Exception as e:
-                    print(f"  ERROR persisting adopted key {adopted} "
-                          f"for {epic_id}: {e}", file=sys.stderr)
-                    print("  Re-run reconciles it from the journal.",
-                          file=sys.stderr)
-                id_to_jira_key[epic_id] = adopted
-                continue
         # Then this create's intent (ADR 0166/0165): the journal entry
         # is fsync'd before the external create; a crash here is
         # recoverable instead of duplicate-prone.
@@ -1271,6 +1371,24 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
         "jira_key values for partial resumes.")
     try:
         verify_jira_auth(server, user, token)
+        # Recover journal-backed creates BEFORE the fresh-breakdown guard
+        # (AISDLC-991 WI-05): a crash between create and frontmatter-save
+        # leaves receipts in the journal with no keys in the plan, and the
+        # strategy's linked epics would make the guard refuse the resume
+        # as a fresh breakdown — unrecoverable by re-running. The same
+        # idempotent recovery runs again inside _create_epics.
+        _, _, persist_failed = _recover_journal_backed_keys(
+            server, user, token, plan, strat_id,
+            artifacts_dir=artifacts_dir)
+        if persist_failed:
+            # A recovered key that could not be saved to frontmatter is
+            # not a resume (qodo review): the run would skip the epic,
+            # label the strategy, and leave no durable key. Block here —
+            # the journal record remains for a retry.
+            print(f"  ERROR: {strat_id}: recovered jira key(s) could not "
+                  f"be persisted to frontmatter — refusing to submit; "
+                  f"re-run to retry the recovery", file=sys.stderr)
+            return 0, 1
         # A fresh breakdown must still be eligible at the actual write boundary.
         # Recorded keys identify partial submissions that this script can resume.
         if not any(entry["jira_key"] for entry in plan):
@@ -1460,11 +1578,34 @@ def main():
         # Check stateless workload-tagged plan before workload branch
         strat_path = os.path.join(args.artifacts_dir, "strat-tasks",
                                   f"{strat_id}.md")
-        try:
-            source_fm, _ = read_frontmatter(strat_path)
-        except Exception:
-            source_fm = None
+        source_fm = None
+        unreadable_source = False
+        if os.path.isfile(strat_path):
+            try:
+                source_fm, _ = read_frontmatter(strat_path)
+            except Exception:
+                unreadable_source = True
+            if not source_fm:
+                # Present but yields no frontmatter (missing delimiters,
+                # non-mapping YAML — read_frontmatter returns {} rather
+                # than raising): the tag is unknowable exactly as with a
+                # parse failure (qodo review, AISDLC-991 WI-13).
+                unreadable_source = True
         fetched_under = (source_fm or {}).get("workload_id")
+        if unreadable_source and not workload:
+            # AISDLC-991 WI-13 (bot LOW submit.py:1466): a source
+            # artifact that exists but cannot be parsed may carry a
+            # workload tag we cannot read — the legacy fallback would
+            # bypass every gate that proves provenance. Fail closed:
+            # stateless submission requires a readable source. (A
+            # MISSING source file keeps the legacy flow — pinned by the
+            # dry-run/CLI tests as the operator's partial-artifacts
+            # case.)
+            print(f"  ERROR: {strat_id} source artifact {strat_path} is "
+                  f"unreadable and no workload is bound — cannot verify "
+                  f"provenance; refusing", file=sys.stderr)
+            total_errors += 1
+            continue
         if fetched_under and not workload:
             print(f"  ERROR: {strat_id} is workload-tagged ({fetched_under}) "
                   f"but no workload is bound (missing tmp/pipeline-state.yaml) — refusing",

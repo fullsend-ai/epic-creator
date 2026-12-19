@@ -145,6 +145,31 @@ JIRA_USER=your-email@example.com
 JIRA_TOKEN=your-api-token
 ```
 
+## Operator Reporting (skip accounting)
+
+A systemic outage — every strategy attachment failing to download, say — does
+not fail the run: per-ticket content failures skip that ONE ticket
+(`SourceContentError`), the run stays green, and the exit code says nothing
+about the skips. The skip accounting is data, not a nonzero exit
+(AISDLC-991 WI-23):
+
+- `tmp/fetch-skips.yaml` records the counts (`processed_label`,
+  `existing_epics`, `uncheckable_epics`, `missing_attachment`,
+  `download_failed`); it is rewritten at fetch completion and cleared at
+  `init`, so it always reflects the current run. Download failures are
+  their own category (`AttachmentDownloadError`): a transport failure is
+  not a missing attachment, and the report says which it was.
+- The run report (`artifacts/decompose-runs/<start>.yaml`) carries a
+  `skipped` block built from that file, alongside `workload_id` — both the
+  REPORT-phase generator and the post-script publisher include it. **An
+  all-skipped batch publishes as `total: 0` with skip counts — watch the
+  report, not the exit code.**
+- The stderr aggregate covers the selection loop's categories and the
+  write loop's download failures (`Skipped N strategies with attachment
+  download failures`); other write-loop skips (empty attachments) appear
+  only as per-ticket `Skipped <KEY>: …` lines. The yaml file is
+  authoritative.
+
 ## Jira Field Mappings
 
 Accepted source issue types are per workload (ADR 0166): see the
@@ -186,6 +211,12 @@ chooses stays explicit in its descriptor. The workload version,
 descriptor digest, every policy digest, and the fetched sources are
 bound into pipeline state and re-checked at each stage boundary: a
 changed input refuses resume and submission (re-fetch and re-plan).
+The digest covers the descriptor's merged data, not the schema — a
+schema-only widening (new optional field, no default) does not re-bind
+existing runs, but ADDING a default in `_defaults.yaml` changes every
+workload that lacked the field and re-binds them (deliberately; plan it
+like any default edit). See `workloads/README.md` for the
+schema-widening rules.
 Resolution is fail-closed — a workload that is requested but cannot
 be loaded stops the run rather than silently running unchecked.
 
