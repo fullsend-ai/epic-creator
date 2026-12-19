@@ -40,6 +40,10 @@ GOOGLE_APPLICATION_CREDENTIALS=<absolute-path-to-gcp-json-key>
 # `FULLSEND_TASK` accepts `/epic-decompose` with source issue IDs or `--jql`,
 # plus `--workload <id>` (ADR 0166) and `--reprocess` (skip-policy override).
 # The skill's --workload flag binds the workload into pipeline state.
+# Scheduled runs MUST pass --workload explicitly (AISDLC-991 WI-19):
+# the Initiative run is `--workload rhai-initiative` with its own JQL,
+# and the Feature run's JQL keeps `issuetype = Feature`. Auto-selection
+# by the first fetched ticket is for interactive one-off runs only.
 FULLSEND_TASK="/epic-decompose RHAISTRAT-1234"
 JIRA_SERVER=https://redhat.atlassian.net
 JIRA_USER="<email@example.com>"
