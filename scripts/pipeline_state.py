@@ -407,6 +407,16 @@ def check_binding(state, dry_run=False, artifacts_dir="artifacts"):
     """
     wid = state.get("workload_id")
     if not wid:
+        # Downgrade guard, mirroring current_workload's (round-10): a
+        # state that still carries binding evidence without its keying
+        # field did not become a legacy run — returning True here would
+        # silently drop the boundary re-check for the rest of the run
+        # (AISDLC-991 WI-12, bot MEDIUM pipeline_state.py:409).
+        if any(state.get(k) for k in ("workload_digest",
+                                      "workload_policies")):
+            print("binding check: state carries bound-run evidence "
+                  "but no workload_id — refusing", file=sys.stderr)
+            return False
         return True
     try:
         from workload import load_registry, policy_digests
@@ -436,13 +446,14 @@ def check_binding(state, dry_run=False, artifacts_dir="artifacts"):
             return False
     # A source file that exists for an active ID must have been bound:
     # files cannot appear past the FETCH boundary and ride along unbound.
-    # Exemptions: dry runs record nothing by design, and BATCH_START/FETCH
-    # are source-producing — sources are not bound until FETCH completes
-    # (advance() records them). A same-workload file kept by the purge
-    # completes FETCH and is bound at the next boundary. Found by the
-    # grounded e2e: a fresh init over leftover artifacts was refused
-    # before FETCH could re-bind them.
-    if state.get("phase") not in ("BATCH_START", "FETCH"):
+    # Exemptions: dry runs record nothing by design, and INIT/
+    # BATCH_START/FETCH are source-producing — sources are not bound
+    # until FETCH completes (advance() records them), and a fresh init
+    # over leftover artifacts must not be refused before FETCH re-binds
+    # them (the grounded e2e case, extended to the INIT boundary —
+    # AISDLC-991 WI-12, round-2 #7). A same-workload file kept by the
+    # purge completes FETCH and is bound at the next boundary.
+    if state.get("phase") not in ("INIT", "BATCH_START", "FETCH"):
         for sid in ([] if dry_run else
                     _read_ids("tmp/pipeline-active-ids.txt")):
             src = f"{artifacts_dir}/strat-tasks/{sid}.md"
@@ -1025,9 +1036,14 @@ def cmd_next_action(args):
     # template are resolved from the live registry below; if a policy or
     # descriptor changed while a phase was pending, agents would run one
     # wave under the changed rules before advance() rejects the run.
-    # an existing binding is verified first, so a changed run never
-    # dispatches at all.
-    if state.get("workload_id") and not check_binding(state):
+    # An existing binding is verified first, so a changed run never
+    # dispatches at all. The check runs UNCONDITIONALLY (qodo review,
+    # AISDLC-991 WI-12): a state that lost its workload_id but still
+    # carries binding evidence must refuse dispatch HERE — gating on
+    # the id would let a wave launch on legacy defaults before any
+    # later phase-advance check rejects the state. check_binding
+    # accepts clean legacy states, so the legacy flow is unchanged.
+    if not check_binding(state):
         raise SystemExit(
             "binding changed — dispatch refused; re-fetch and re-plan")
 
