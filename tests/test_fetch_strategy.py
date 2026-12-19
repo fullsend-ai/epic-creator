@@ -86,6 +86,21 @@ class TestFindStrategyAttachment:
         fn, url, size = _find_strategy_attachment(attachments, "RHAISTRAT-1234")
         assert url == "https://jira.example.com/att/new"
 
+    def test_empty_newest_revision_is_missing_not_fallback(self):
+        """AISDLC-991 WI-08 (round-3 4a): pick the newest revision first,
+        THEN classify empties — a newer empty KEY-strategy.md must not
+        resurrect an older revision's stale body."""
+        attachments = [
+            {"filename": "RHAISTRAT-1234-strategy.md",
+             "content": "https://jira.example.com/att/old", "size": 2000,
+             "created": "2026-01-01T00:00:00Z"},
+            {"filename": "RHAISTRAT-1234-strategy.md",
+             "content": "https://jira.example.com/att/new", "size": 0,
+             "created": "2026-05-15T00:00:00Z"},
+        ]
+        assert _find_strategy_attachment(
+            attachments, "RHAISTRAT-1234") is None
+
     def test_does_not_match_bare_key_md(self):
         """Only matches -strategy.md, not bare RHAISTRAT-NNNN.md."""
         attachments = [

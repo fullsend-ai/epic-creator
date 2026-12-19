@@ -96,18 +96,20 @@ def _find_strategy_attachment(attachments, key, workload=None):
 
     Matches the workload's attachment_template (default
     RHAISTRAT-NNNN-strategy.md).
-    When multiple exist (e.g. re-uploaded revisions), returns the most
-    recently created one.
-    An attachment that Jira reports as empty (size 0) is not a strategy
-    body: treating it as missing skips the ticket instead of planning on
-    an empty document (jctanner E8).
+    When multiple exist (e.g. re-uploaded revisions), the most recently
+    created one is the strategy body — picked FIRST, then classified:
+    a newest revision that Jira reports as empty (size 0) is not a
+    strategy body, and an older non-empty revision must not be
+    resurrected in its place (AISDLC-991 WI-08, round-3 4a). Treating
+    the newest-empty as missing skips the ticket instead of planning on
+    a stale or empty document (jctanner E8).
     Returns (filename, content_url, size) or None.
     """
     candidates = []
     pattern = re.compile(_attachment_name_pattern(key, workload))
     for a in (attachments or []):
         fn = a.get("filename", "")
-        if pattern.match(fn) and a.get("size", 0):
+        if pattern.match(fn):
             candidates.append(a)
     if not candidates:
         return None
@@ -118,6 +120,10 @@ def _find_strategy_attachment(attachments, key, workload=None):
     best = max(candidates, key=lambda a: (a.get("created", ""),
                                           a.get("id", 0) or 0,
                                           a.get("content", "")))
+    if not best.get("size", 0):
+        # The newest revision is empty: the strategy body is missing —
+        # the older revision is stale content, not a fallback.
+        return None
     return best["filename"], best["content"], best.get("size", 0)
 
 
