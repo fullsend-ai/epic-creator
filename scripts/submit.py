@@ -455,9 +455,13 @@ def _reconcile_ambiguous_intent(server, user, token, strat_id, epic_id,
     # Filter in Python: exact summary + not the source strategy itself.
     # Parent and project are scoped by the JQL itself; this filter adds
     # only the exact-summary match (comment corrected, jctanner round-3).
+    # A revoked key (cleanup_epics, WI-06) is excluded too: adopting a
+    # Closed/Obsolete issue would resurrect what the operator undid.
     expected_title = intent["title"]
+    revoked = _revoked_jira_keys(strat_id, artifacts_dir)
     issues = [i for i in all_issues
               if i.get("key") != strat_id
+              and i.get("key") not in revoked
               and i.get("fields", {}).get("summary") == expected_title]
     if issues:
         # Prefer the one whose parent is the strategy; take first exact match.
@@ -491,6 +495,19 @@ def _unconfirmed_intent(strat_id, epic_id, artifacts_dir="artifacts"):
         elif stage in ("receipt", "adopt", "supersede"):
             last_intent = None
     return last_intent
+
+
+def _revoked_jira_keys(strat_id, artifacts_dir="artifacts"):
+    """Jira keys whose creates cleanup_epics revoked (AISDLC-991 WI-06).
+
+    A revoke record is the journal's memory that a create was undone by
+    the cleanup tool — those issues are Closed/Obsolete. Recovery must
+    never re-adopt a revoked key, and reconcile must not re-find it:
+    re-decomposition creates fresh.
+    """
+    return {rec.get("jira_key")
+            for rec in _journal_read(strat_id, artifacts_dir)
+            if rec.get("stage") == "revoke" and rec.get("jira_key")}
 
 
 def _now_iso():
@@ -528,10 +545,21 @@ def _recover_journal_backed_keys(server, user, token, plan, strat_id,
     skipped, and superseded/adopted journal records make re-runs no-ops.
     """
     project = _from_workload(("submission", "project"), TARGET_PROJECT)
+    revoked = _revoked_jira_keys(strat_id, artifacts_dir)
     recovered: dict = {}
     failed_epic = None
     persist_failed = False
     for entry in plan:
+        # A key recorded in the plan (frontmatter) is KEPT even when
+        # the journal holds a revoke for it (combined-pass rule check,
+        # qodo rule 5135529): the documented resubmission flow —
+        # CLAUDE.md — is that a re-submit from the same artifacts SKIPS
+        # files carrying jira_key (re-linking and re-labeling the
+        # closed epics), and re-decomposition is the operator's path to
+        # fresh creation. Clearing the key here would make every
+        # resubmit-from-cleaned-artifacts mint duplicate Epics. The
+        # revoke guard applies to JOURNAL recovery paths only (crash
+        # windows), where no frontmatter key exists to keep.
         if entry["jira_key"]:
             continue
         epic_id = entry["epic_id"]
@@ -553,22 +581,30 @@ def _recover_journal_backed_keys(server, user, token, plan, strat_id,
                     break
                 last_key = rec.get("jira_key")
                 if last_key:
-                    print(f"  Recovered {last_key} <- {epic_id} "
-                          f"(from journal receipt, before frontmatter)")
-                    try:
-                        update_frontmatter(entry["path"],
-                                           {"jira_key": last_key}, "epic-task")
-                    except Exception as e:
-                        # An unsaved key is NOT a successful in-memory
-                        # resume (qodo review, AISDLC-991 WI-05): the
-                        # strategy would be skipped as created, labeled,
-                        # and left with no durable key. Fail closed — the
-                        # journal record remains for a later retry.
-                        print(f"  ERROR persisting recovered key {last_key} "
-                              f"for {epic_id}: {e}", file=sys.stderr)
-                        persist_failed = True
-                        break
-                    entry["jira_key"] = last_key
+                    if last_key in revoked:
+                        # The create was undone by cleanup_epics (WI-06):
+                        # never re-adopt a revoked key — create fresh.
+                        print(f"  Not adopting {last_key} <- {epic_id} "
+                              f"(revoked by cleanup)")
+                    else:
+                        print(f"  Recovered {last_key} <- {epic_id} "
+                              f"(from journal receipt, before frontmatter)")
+                        try:
+                            update_frontmatter(entry["path"],
+                                               {"jira_key": last_key},
+                                               "epic-task")
+                        except Exception as e:
+                            # An unsaved key is NOT a successful in-memory
+                            # resume (qodo review, AISDLC-991 WI-05): the
+                            # strategy would be skipped as created, labeled,
+                            # and left with no durable key. Fail closed — the
+                            # journal record remains for a later retry.
+                            print(f"  ERROR persisting recovered key "
+                                  f"{last_key} for {epic_id}: {e}",
+                                  file=sys.stderr)
+                            persist_failed = True
+                            break
+                        entry["jira_key"] = last_key
                 break
         if entry["jira_key"]:
             recovered[epic_id] = entry["jira_key"]
@@ -578,9 +614,14 @@ def _recover_journal_backed_keys(server, user, token, plan, strat_id,
         # written, or it would detect itself: a prior intent without a
         # receipt means the run died between "decided to create" and
         # "confirmed created". Search; adopt a found issue, supersede a
-        # provably-absent one.
+        # provably-absent one. A prior intent whose title is not this
+        # plan entry's is another plan's record (qodo review, WI-06):
+        # never adopt its issue onto this plan — leave it be and let
+        # the fresh-breakdown guard decide, exactly like a foreign
+        # receipt (E2).
         prior = _unconfirmed_intent(strat_id, epic_id, artifacts_dir)
-        if prior is not None:
+        if prior is not None and (not prior.get("title")
+                                  or prior.get("title") == entry["title"]):
             try:
                 adopted = _reconcile_ambiguous_intent(
                     server, user, token, strat_id, epic_id, prior,

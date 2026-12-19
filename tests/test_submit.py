@@ -1701,6 +1701,109 @@ class TestJournalRecovery:
         assert receipt["title"] == plan[0]["title"]
 
 
+class TestJournalRevocation:
+    """AISDLC-991 WI-06: cleanup_epics records a revoke per cleaned epic;
+    recovery never re-adopts a revoked key and reconcile never re-finds
+    it — re-decomposition creates fresh."""
+
+    def _plan(self, epic_count=1):
+        _setup_strategy(epic_count=epic_count)
+        epics = _scan_epics("artifacts", "RHAISTRAT-9999")
+        return _build_plan(epics, set())
+
+    def test_revoked_receipt_not_adopted_creates_fresh(self, tmp_dir):
+        """A receipt whose key was revoked by cleanup: recovery refuses
+        it and the create runs fresh."""
+        plan = self._plan()
+        import submit as S
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "receipt", "epic_id": "RHAISTRAT-9999-E001",
+            "jira_key": "RHAI-501", "title": plan[0]["title"], "ts": "t"})
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "revoke", "strat_id": "RHAISTRAT-9999",
+            "jira_key": "RHAI-501", "title": plan[0]["title"], "ts": "t2"})
+        with patch("submit.create_issue", return_value="RHAI-777") as c, \
+             patch("submit.markdown_to_adf", return_value={}):
+            id_map, errors = _create_epics("s", "u", "t", plan,
+                                           "RHAISTRAT-9999")
+        c.assert_called_once()
+        assert errors == 0
+        assert id_map["RHAISTRAT-9999-E001"] == "RHAI-777"
+
+    def test_reconcile_supersedes_when_only_match_is_revoked(self, tmp_dir):
+        """The search's only exact-summary match is a revoked (closed)
+        epic: reconcile supersedes the intent, never adopting it."""
+        plan = self._plan()
+        import submit as S
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "intent", "strat_id": "RHAISTRAT-9999",
+            "epic_id": "RHAISTRAT-9999-E001", "title": plan[0]["title"],
+            "project": S.TARGET_PROJECT, "issue_type": S.TARGET_ISSUE_TYPE,
+            "parent": "RHAISTRAT-9999", "ts": "t"})
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "revoke", "strat_id": "RHAISTRAT-9999",
+            "jira_key": "RHAI-42", "title": plan[0]["title"], "ts": "t2"})
+        with patch("jira_utils.search_issues_page", return_value=(
+                [{"key": "RHAI-42",
+                  "fields": {"summary": plan[0]["title"],
+                             "parent": {"key": "RHAISTRAT-9999"},
+                             "project": {"key": S.TARGET_PROJECT}}}], None)), \
+             patch("submit.create_issue", return_value="RHAI-888") as c, \
+             patch("submit.markdown_to_adf", return_value={}):
+            id_map, errors = _create_epics("s", "u", "t", plan,
+                                           "RHAISTRAT-9999")
+        c.assert_called_once()
+        assert id_map["RHAISTRAT-9999-E001"] == "RHAI-888"
+        stages = [r["stage"] for r in S._journal_read("RHAISTRAT-9999")]
+        assert "supersede" in stages
+
+    def test_revoked_plan_key_kept_for_resubmit(self, tmp_dir):
+        """Combined-pass rule check (qodo rule 5135529): a file already
+        carrying jira_key never produces a second Epic on resubmit,
+        even after cleanup revoked it — CLAUDE.md's documented flow is
+        skip-and-relink from the same artifacts; re-decomposition is
+        the operator's path to fresh creation."""
+        _setup_strategy(epic_count=1)
+        _run_fm("set", "artifacts/epic-tasks/RHAISTRAT-9999-E001.md",
+                "jira_key=RHAI-501")
+        plan = _build_plan(_scan_epics("artifacts", "RHAISTRAT-9999"), set())
+        assert plan[0]["jira_key"] == "RHAI-501"
+        import submit as S
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "revoke", "strat_id": "RHAISTRAT-9999",
+            "jira_key": "RHAI-501", "title": plan[0]["title"], "ts": "t"})
+        with patch("submit.create_issue") as c, \
+             patch("submit.markdown_to_adf", return_value={}):
+            id_map, errors = _create_epics("s", "u", "t", plan,
+                                           "RHAISTRAT-9999")
+        c.assert_not_called()        # skipped as already created
+        assert id_map["RHAISTRAT-9999-E001"] == "RHAI-501"
+        data, _ = read_frontmatter(plan[0]["path"])
+        assert data["jira_key"] == "RHAI-501"
+
+    def test_reconcile_ignores_foreign_title_intent(self, tmp_dir):
+        """qodo review (WI-06): a pending intent from another plan (same
+        epic id, different title) is never reconciled onto this plan —
+        no adoption, no supersede; the create proceeds fresh."""
+        plan = self._plan()
+        import submit as S
+        S._journal_append("RHAISTRAT-9999", {
+            "stage": "intent", "strat_id": "RHAISTRAT-9999",
+            "epic_id": "RHAISTRAT-9999-E001", "title": "Old plan title",
+            "project": S.TARGET_PROJECT, "issue_type": S.TARGET_ISSUE_TYPE,
+            "parent": "RHAISTRAT-9999", "ts": "t"})
+        with patch("jira_utils.search_issues_page") as search, \
+             patch("submit.create_issue", return_value="RHAI-777") as c, \
+             patch("submit.markdown_to_adf", return_value={}):
+            id_map, errors = _create_epics("s", "u", "t", plan,
+                                           "RHAISTRAT-9999")
+        search.assert_not_called()   # a foreign intent is not ours to settle
+        c.assert_called_once()
+        assert id_map["RHAISTRAT-9999-E001"] == "RHAI-777"
+        stages = [r["stage"] for r in S._journal_read("RHAISTRAT-9999")]
+        assert "supersede" not in stages
+
+
 class TestLiveSourceRecheckEdgeCases:
     """E6/E8 pins the recheck's refusal surface beyond description
     mode."""
