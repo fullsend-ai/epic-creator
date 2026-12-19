@@ -178,7 +178,7 @@ def build_row(root, strat_id):
 
 
 def load_inputs(root):
-    """Return (start_time, batch_size, ids) from the pipeline state."""
+    """Return (start_time, batch_size, ids, state) from the pipeline state."""
     text = _read_text(root, "tmp/pipeline-state.yaml")
     if text is None:
         raise ReportError("no pipeline state to publish a report for")
@@ -218,7 +218,57 @@ def load_inputs(root):
     dupes = sorted({i for i in ids if ids.count(i) > 1})
     if dupes:
         raise ReportError(f"duplicate strategy IDs: {dupes!r}")
-    return start, batch_size, ids
+    return start, batch_size, ids, state
+
+
+def _run_context(root, state):
+    """Workload and skip context for the report header (jctanner E8),
+    mirroring generate_run_report's _run_context (AISDLC-991 WI-21,
+    danmacpherson Medium 2): the publisher's rebuilt report previously
+    dropped both fields, so an all-skipped batch still published green
+    ``total: 0`` with no skip accounting. Both fields derive from disk
+    state the pipeline wrote; anything absent is simply omitted — a
+    legacy run's report keeps its exact former shape. An unparseable
+    skip file is omitted like the report generator does; a symlink on
+    its path still refuses (the publisher's read trust model).
+    """
+    context = {}
+    wid = state.get("workload_id")
+    if isinstance(wid, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", wid):
+        context["workload_id"] = wid
+    # workload_id is agent-writable state: anything not matching the
+    # descriptor-id shape is dropped, not published (qodo review,
+    # AISDLC-991 WI-21 combined pass).
+    try:
+        text = _read_text(root, "tmp/fetch-skips.yaml")
+    except UnicodeDecodeError as exc:
+        # An agent-writable file with malformed bytes must fail through
+        # the publisher's controlled path — ReportError, main's failure
+        # handler, and the stale-report cleanup — not an uncaught
+        # UnicodeDecodeError (qodo review, AISDLC-991 WI-21).
+        raise ReportError("tmp/fetch-skips.yaml is not valid UTF-8") from exc
+    if text is not None:
+        try:
+            skips = safe_load(text)
+        except yaml.YAMLError:
+            skips = None
+        if isinstance(skips, dict):
+            # The skips file is agent-writable: only the known skip
+            # categories with non-bool integer counts >= 0 are
+            # published — arbitrary keys, nested structures, or huge
+            # strings never reach the committed report (qodo review,
+            # AISDLC-991 WI-21 combined pass). An unusable file is
+            # omitted, matching generate_run_report's leniency.
+            clean = {}
+            for key in ("processed_label", "existing_epics",
+                        "uncheckable_epics", "missing_attachment",
+                        "download_failed"):
+                value = skips.get(key)
+                if (_is_int(value) and value >= 0):
+                    clean[key] = value
+            if any(clean.values()):
+                context["skipped"] = clean
+    return context
 
 
 def write_report(root, rel, report):
@@ -250,7 +300,7 @@ def write_report(root, rel, report):
 
 
 def publish(root):
-    start, batch_size, ids = load_inputs(root)
+    start, batch_size, ids, state = load_inputs(root)
     rel = f"artifacts/decompose-runs/{start.replace(':', '-')}.yaml"
     rows = [build_row(root, strat_id) for strat_id in ids]
     report = {
@@ -260,6 +310,7 @@ def publish(root):
         "total": len(ids),
         "results": rows,
     }
+    report.update(_run_context(root, state))
     write_report(root, rel, report)
     # Verify what was actually written against the artifacts, re-read.
     text = _read_text(root, rel)

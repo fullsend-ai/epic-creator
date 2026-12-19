@@ -530,6 +530,40 @@ class TestLateWriterAfterDone:
         assert (row["epic_count"], row["status"], row["score"]) == (
             7, "failed", 12)
 
+    def test_publisher_carries_workload_and_skip_context(
+            self, pipeline_dir, tmp_path):
+        """AISDLC-991 WI-21 (danmacpherson Medium 2): the rebuilt report
+        carries workload_id and the fetch-skip accounting — an
+        all-skipped batch must not publish as a bare green total: 0."""
+        _summary(pipeline_dir, 12)
+        _review(pipeline_dir, score=13, **{"pass": True})
+        assert _pipeline(pipeline_dir, "set-phase", "DONE").returncode == 0
+        state_path = pipeline_dir / "tmp/pipeline-state.yaml"
+        state = yaml.safe_load(state_path.read_text())
+        state["workload_id"] = "rhai-initiative"
+        state_path.write_text(yaml.dump(state))
+        (pipeline_dir / "tmp/fetch-skips.yaml").write_text(yaml.dump(
+            {"missing_attachment": 2, "existing_epics": 0}))
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode == 0, result.stderr + result.stdout
+        published = yaml.safe_load((target / REPORT).read_text())
+        assert published["workload_id"] == "rhai-initiative"
+        assert published["skipped"] == {"missing_attachment": 2,
+                                        "existing_epics": 0}
+
+    def test_publisher_omits_absent_context_legacy_shape(
+            self, pipeline_dir, tmp_path):
+        """A legacy run (no workload, no recorded skips) keeps the exact
+        former report shape — absent fields are omitted, not null."""
+        _summary(pipeline_dir, 12)
+        _review(pipeline_dir, score=13, **{"pass": True})
+        assert _pipeline(pipeline_dir, "set-phase", "DONE").returncode == 0
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode == 0, result.stderr + result.stdout
+        published = yaml.safe_load((target / REPORT).read_text())
+        assert "workload_id" not in published
+        assert "skipped" not in published
+
     def test_validator_gate_blocks_direct_set_phase_done(
             self, pipeline_dir, tmp_path):
         """The real gate: a DONE state with no report fails validation."""
@@ -553,6 +587,47 @@ class TestLateWriterAfterDone:
         row = yaml.safe_load((target / REPORT).read_text())["results"][0]
         assert (row["epic_count"], row["status"], row["score"]) == (
             7, "failed", 12)
+
+    def test_invalid_skip_bytes_fail_the_post_script(
+            self, pipeline_dir, tmp_path):
+        """AISDLC-991 WI-21 review fix (qodo): a fetch-skips file with
+        malformed bytes fails through the publisher's controlled path —
+        ReportError, nonzero exit, stale report removed — instead of an
+        uncaught UnicodeDecodeError."""
+        self._reach_done(pipeline_dir)
+        (pipeline_dir / "tmp/fetch-skips.yaml").write_bytes(
+            b"missing_attachment: \xff\xfe\n")
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode != 0
+        assert "not valid UTF-8" in result.stderr
+        assert not (target / REPORT).exists()
+
+    def test_publisher_validates_agent_writable_context(
+            self, pipeline_dir, tmp_path):
+        """AISDLC-991 WI-21 combined-pass fix (qodo security): the
+        skips file and pipeline state are agent-writable — only the
+        known skip categories with non-bool integer counts and a
+        well-formed workload_id reach the published report."""
+        _summary(pipeline_dir, 12)
+        _review(pipeline_dir, score=13, **{"pass": True})
+        assert _pipeline(pipeline_dir, "set-phase", "DONE").returncode == 0
+        state_path = pipeline_dir / "tmp/pipeline-state.yaml"
+        state = yaml.safe_load(state_path.read_text())
+        state["workload_id"] = 'evil "id"\\n<html>\\n'
+        state_path.write_text(yaml.dump(state))
+        (pipeline_dir / "tmp/fetch-skips.yaml").write_text(yaml.dump({
+            "missing_attachment": 2,
+            "junk_key": {"nested": ["arbitrary", "data"]},
+            "existing_epics": "not-a-count",
+            "uncheckable_epics": -1,
+            "processed_label": True,
+            "huge": "x" * 5000,
+        }))
+        target, result = _publish_with_post_script(tmp_path, pipeline_dir)
+        assert result.returncode == 0, result.stderr + result.stdout
+        published = yaml.safe_load((target / REPORT).read_text())
+        assert "workload_id" not in published       # malformed id dropped
+        assert published["skipped"] == {"missing_attachment": 2}
 
     def test_unpublishable_artifacts_fail_the_post_script(
             self, pipeline_dir, tmp_path):
