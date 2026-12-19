@@ -26,6 +26,13 @@ Usage:
 import os
 import sys
 
+# Shared tmp/ file locations (AISDLC-991 WI-09, qodo review): the
+# fetch-skip accounting is written by fetch_strategy.py, read by
+# generate_run_report.py and the post-script publisher, and cleared at
+# init by pipeline_state.py — one constant, not four literals that can
+# drift apart.
+FETCH_SKIPS_PATH = "tmp/fetch-skips.yaml"
+
 
 def cmd_init(args):
     """Create tmp/ and write a fresh config file with key=value pairs."""
