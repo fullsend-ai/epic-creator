@@ -86,6 +86,13 @@ The scheduled run selects these strategies with a JQL query in the runner;
 `epic-creator` itself doesn't check the labels or the Target Version. Strategies
 named explicitly (eval runs, one-off runs by the team) are decomposed as given.
 
+**Two separate scheduled runs (AISDLC-991 WI-19, jctanner round-4):** the
+Feature run's JQL keeps its explicit `issuetype = Feature` filter, and the
+Initiative run is its own run that passes `--workload rhai-initiative`
+explicitly with its own JQL — the workload is never left to auto-selection
+from the first fetched ticket in a scheduled run, so a mixed or reordered
+batch cannot bind the wrong workload for the whole run.
+
 ## When we don't create epics
 
 We deliberately stay out of the way in these cases:
