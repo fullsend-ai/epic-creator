@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import glob
 import http.client
 import os
 import re
@@ -367,12 +368,15 @@ def _write_strategy(issue_data, output_dir="artifacts/strat-tasks",
     # A file left over from an earlier run must never survive a failed
     # fetch under a bound workload: FETCH completion is file existence,
     # so a stale artifact would be bound past the checks below. Remove
-    # it up front; success rewrites it in full. Legacy runs keep the
-    # overwrite-in-place semantics they always had.
+    # it up front; success rewrites it in full. A re-fetch also purges
+    # the DOWNSTREAM artifacts (WI-04): the plan built from the
+    # previous fetch is stale against the new source, whatever it says.
+    # Legacy runs keep the overwrite-in-place semantics they always had.
     if workload:
         stale = os.path.join(output_dir, f"{key}.md")
         if os.path.exists(stale):
             os.remove(stale)
+            _purge_downstream_artifacts(key, output_dir)
     _check_intake(issue_data, workload)
 
     # Planning content (ADR 0166): shared resolver — fetch and the
@@ -448,6 +452,34 @@ def _search_issues(server, user, token, jql, limit=100):
 def _guarded_key(key):
     """Only well-formed tracker keys may shape filesystem paths."""
     return bool(re.fullmatch(r"[A-Z][A-Z0-9]*-\d+", key or ""))
+
+
+def _purge_downstream_artifacts(key, output_dir="artifacts/strat-tasks"):
+    """Remove a strategy's downstream artifacts (AISDLC-991 WI-04,
+    tracked follow-up #1).
+
+    A re-fetch under the bound workload invalidates the plan built from
+    the previous fetch: a stale decomposition/review must never be
+    published against a re-fetched source. The epic files, reviews, and
+    repo-resolution records are removed so DECOMPOSE re-plans from the
+    new content. The submission journal is deliberately NOT touched —
+    crash-window recovery and cleanup revokes still apply to the
+    previously created epics.
+    """
+    if not _guarded_key(key):
+        # The same rule as _write_fetch_refusal: a crafted key must not
+        # turn the purge into a path traversal.
+        print(f"  refusing to purge downstream of malformed key {key!r}",
+              file=sys.stderr)
+        return
+    root = os.path.dirname(os.path.normpath(output_dir)) or "."
+    for pattern in (f"{root}/epic-tasks/{key}-*.md",
+                    f"{root}/epic-reviews/{key}-*",
+                    f"{root}/repo-resolution/{key}-*"):
+        for stale in sorted(glob.glob(pattern)):
+            os.remove(stale)
+            print(f"  removed stale {stale} (re-fetched {key})",
+                  file=sys.stderr)
 
 
 def _write_fetch_refusal(key, reason):

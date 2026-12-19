@@ -1028,6 +1028,54 @@ class TestFetchFailClosedEdges:
             _write_strategy(issue)
         assert not stale.exists()
 
+    def test_refetch_purges_stale_downstream(self, workload_run, capsys):
+        """AISDLC-991 WI-04 (tracked follow-up #1): a re-fetch under the
+        bound workload invalidates the plan built from the previous
+        fetch — the stale decomposition/review must never be published
+        against a re-fetched source. The submission journal survives."""
+        prev = workload_run / "artifacts/strat-tasks/RHAISTRAT-1.md"
+        prev.parent.mkdir(parents=True, exist_ok=True)
+        prev.write_text("---\nworkload_id: rhai-initiative\n---\nold\n")
+        for rel in ("artifacts/epic-tasks/RHAISTRAT-1-E001.md",
+                    "artifacts/epic-tasks/RHAISTRAT-1-decomposition.md",
+                    "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md",
+                    "artifacts/repo-resolution/RHAISTRAT-1-result.json"):
+            p = workload_run / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("stale plan\n")
+        journal = workload_run / "artifacts/submission-journal/RHAISTRAT-1.jsonl"
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        journal.write_text('{"stage": "receipt"}\n')
+        issue = self._issue("RHAISTRAT-1",
+                            attachments=[self._attach("RHAISTRAT-1")])
+        with patch("fetch_strategy.download_attachment", return_value=b"x"):
+            path = _write_strategy(issue, server="s", user="u", token="t")
+        assert path.endswith("RHAISTRAT-1.md")
+        assert (workload_run / "artifacts/strat-tasks/RHAISTRAT-1.md").exists()
+        assert not (workload_run /
+                    "artifacts/epic-tasks/RHAISTRAT-1-E001.md").exists()
+        assert not (workload_run /
+                    "artifacts/epic-tasks/RHAISTRAT-1-decomposition.md").exists()
+        assert not (workload_run /
+                    "artifacts/epic-reviews/RHAISTRAT-1-decomp-review.md").exists()
+        assert not (workload_run /
+                    "artifacts/repo-resolution/RHAISTRAT-1-result.json").exists()
+        assert journal.exists()   # recovery records survive a re-fetch
+        assert "re-fetched RHAISTRAT-1" in capsys.readouterr().err
+
+    def test_first_fetch_never_touches_downstream(self, workload_run):
+        """No previous source file: nothing is purged (the downstream
+        may belong to other strategies sharing the tree)."""
+        for rel in ("artifacts/epic-tasks/OTHER-9-E001.md",):
+            p = workload_run / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("unrelated\n")
+        issue = self._issue("RHAISTRAT-1",
+                            attachments=[self._attach("RHAISTRAT-1")])
+        with patch("fetch_strategy.download_attachment", return_value=b"x"):
+            _write_strategy(issue, server="s", user="u", token="t")
+        assert (workload_run / "artifacts/epic-tasks/OTHER-9-E001.md").exists()
+
     def test_attachment_missing_skips_ticket_not_batch(self, workload_run,
                                                        capsys):
         """ADR-conformance audit C4: a missing attachment under content
