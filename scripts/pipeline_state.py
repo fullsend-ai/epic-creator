@@ -1036,9 +1036,14 @@ def cmd_next_action(args):
     # template are resolved from the live registry below; if a policy or
     # descriptor changed while a phase was pending, agents would run one
     # wave under the changed rules before advance() rejects the run.
-    # an existing binding is verified first, so a changed run never
-    # dispatches at all.
-    if state.get("workload_id") and not check_binding(state):
+    # An existing binding is verified first, so a changed run never
+    # dispatches at all. The check runs UNCONDITIONALLY (qodo review,
+    # AISDLC-991 WI-12): a state that lost its workload_id but still
+    # carries binding evidence must refuse dispatch HERE — gating on
+    # the id would let a wave launch on legacy defaults before any
+    # later phase-advance check rejects the state. check_binding
+    # accepts clean legacy states, so the legacy flow is unchanged.
+    if not check_binding(state):
         raise SystemExit(
             "binding changed — dispatch refused; re-fetch and re-plan")
 

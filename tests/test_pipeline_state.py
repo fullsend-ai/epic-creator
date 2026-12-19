@@ -714,3 +714,19 @@ class TestArtifactTemplateVar:
         out = yaml.safe_load(buf.getvalue())
         assert ("ARTIFACT_TEMPLATE=workloads/policies/rhai/v1/artifacts.md"
                 in out["agents"][0]["vars"])
+
+
+class TestDispatchDowngradeGuard:
+    """AISDLC-991 WI-12 review fix (qodo): a state that lost its
+    workload_id but kept binding evidence must refuse DISPATCH, not
+    launch a wave on legacy defaults and fail only at a later
+    advance()."""
+
+    def test_binding_evidence_without_id_refuses_dispatch(self, workdir):
+        import pipeline_state as ps
+        ps._save_state({"phase": "DECOMPOSE",
+                        "workload_digest": "deadbeef",
+                        "workload_policies": {"scoring": "x"}})
+        (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
+        with pytest.raises(SystemExit, match="binding changed"):
+            ps.cmd_next_action([])

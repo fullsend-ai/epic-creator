@@ -30,12 +30,16 @@ fetch time. Dict defaults merge per key — a descriptor overriding one
 submission label keeps the other four; explicit values always win.
 
 `attachment_template` is matched exactly (only `{key}` is substituted,
-and the whole filename must match) under a bound workload, so an
+and the whole filename must match) under a bound workload in the
+`attachment` and `attachment-else-description` content modes, so an
 attachment named for a different issue is never picked as this
-issue's strategy body. The legacy flow (no bound workload) is
-deliberately wider — it matches any `RHAISTRAT-<n>-strategy.md`
-revision on the issue, preserving the pre-workload behavior
-byte for byte (round-2 #5, AISDLC-991 WI-12).
+issue's strategy body. The `combined` mode is the exception (qodo
+review, AISDLC-991 WI-12): its contract is that everything on the
+ticket is content, so every Markdown/text attachment is included and
+`attachment_template` does not filter. The legacy flow (no bound
+workload) is deliberately wider — it matches any
+`RHAISTRAT-<n>-strategy.md` revision on the issue, preserving the
+pre-workload behavior byte for byte (round-2 #5, AISDLC-991 WI-12).
 
 A changed default changes the effective descriptor, so its digest —
 and any run bound to it — changes too.
