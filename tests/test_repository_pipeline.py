@@ -124,6 +124,21 @@ class TestVerificationGate:
         assert (workdir / "tmp/pipeline-active-ids.txt").read_text().split() == \
             ["RHAISTRAT-1", "RHAISTRAT-3"]
 
+    def test_invalid_id_exits_before_any_deletion(self, workdir, monkeypatch):
+        """A wildcard ID must not reach the cleanup globs."""
+        (workdir / "tmp/pipeline-active-ids.txt").write_text(
+            "RHAISTRAT-1\n*\n")
+        epics = workdir / "artifacts/epic-tasks"
+        epics.mkdir(parents=True, exist_ok=True)
+        (epics / "RHAISTRAT-1-E001.md").write_text("x")
+        monkeypatch.setattr(repository_resolution, "verify_strategy",
+                            lambda i: {"strat_id": i, "verified": False,
+                                       "errors": ["bad"]})
+        with pytest.raises(SystemExit) as exc:
+            advance({"phase": "RESOLVE_REPOSITORIES", "repository_mode": True})
+        assert exc.value.code == 2
+        assert (epics / "RHAISTRAT-1-E001.md").exists()
+
     def test_dropped_strategy_loses_epic_and_sidecar_files(self, workdir,
                                                            monkeypatch):
         """A rejected resolution removes the strategy's per-epic files,
@@ -144,6 +159,10 @@ class TestVerificationGate:
                      "RHAISTRAT-2-BRANCH-A-E002-ai-signals.md",
                      "RHAISTRAT-2-decomposition.md"):
             (epics / name).write_text("x")
+        # RHAISTRAT-1's decomposition is complete, so it is not re-decomposed
+        # and DECOMPOSE entry leaves its epic files alone.
+        (epics / "RHAISTRAT-1-decomposition.md").write_text(
+            "---\nepic_count: 1\ndecompose_complete: true\n---\nbody\n")
         reviews = workdir / "artifacts/epic-reviews"
         reviews.mkdir(parents=True)
         (reviews / "RHAISTRAT-2-decomp-review.md").write_text("x")
@@ -165,8 +184,38 @@ class TestVerificationGate:
         def fail(i):
             raise OSError("manifest missing")
         monkeypatch.setattr(repository_resolution, "verify_strategy", fail)
-        with pytest.raises(SystemExit):
+        epic = workdir / "artifacts/epic-tasks/RHAISTRAT-1-E001.md"
+        epic.parent.mkdir(parents=True)
+        epic.write_text("x")
+        with pytest.raises(SystemExit) as exc:
             advance({"phase": "RESOLVE_REPOSITORIES", "repository_mode": True})
+        assert exc.value.code == 2
+        assert epic.exists()
+
+    def test_verified_strategy_without_summary_loses_its_epic_files(
+            self, workdir, monkeypatch):
+        """Verified but never decomposed to completion: its epic files are
+        stale on DECOMPOSE entry, and a rejected sibling's artifacts go too."""
+        (workdir / "tmp/pipeline-active-ids.txt").write_text(
+            "RHAISTRAT-1\nRHAISTRAT-2\n")
+        verdicts = {"RHAISTRAT-1": True, "RHAISTRAT-2": False}
+        monkeypatch.setattr(repository_resolution, "verify_strategy",
+                            lambda i: {"strat_id": i, "verified": verdicts[i],
+                                       "errors": [] if verdicts[i]
+                                       else ["bad quote"]})
+        epics = workdir / "artifacts/epic-tasks"
+        epics.mkdir(parents=True)
+        names = ("RHAISTRAT-1-E001.md", "RHAISTRAT-1-E001-ai-signals.md",
+                 "RHAISTRAT-2-E001.md", "RHAISTRAT-2-E001-ai-signals.md",
+                 "RHAISTRAT-2-decomposition.md")
+        for name in names:
+            (epics / name).write_text("x")
+        nxt, summary = advance({"phase": "RESOLVE_REPOSITORIES",
+                                "repository_mode": True})
+        assert nxt == "DECOMPOSE"
+        assert "invalid=1" in summary
+        for name in names:
+            assert not (epics / name).exists()
 
 
 class TestVerifyCLI:
