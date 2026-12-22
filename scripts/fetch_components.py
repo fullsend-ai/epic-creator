@@ -16,7 +16,8 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(__file__))
-from jira_utils import require_env, api_call_with_retry
+from jira_utils import (JiraReadError, require_env, api_call_with_retry,
+                        verify_jira_auth)
 
 PROJECT = "RHAI"
 OUTPUT_PATH = os.path.join(".context", "rhai-components.txt")
@@ -50,6 +51,15 @@ def main():
     if not all([server, user, token]):
         print("Error: JIRA_SERVER, JIRA_USER, and JIRA_TOKEN env vars "
               "required.", file=sys.stderr)
+        sys.exit(1)
+
+    # Jira serves an invalid or expired token the anonymous view, so the
+    # component read would fail as a misleading "no project" 404. Confirm
+    # the identity first so a credentials problem is reported as one.
+    try:
+        verify_jira_auth(server, user, token)
+    except JiraReadError as e:
+        print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
 
     try:

@@ -16,7 +16,8 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
-from jira_utils import (JiraReadError, create_issue, has_existing_epics,
+from jira_utils import (JiraAuthError, JiraReadError, api_call_with_retry,
+                        create_issue, has_existing_epics, make_request,
                         search_issues_page, verify_jira_auth)
 
 
@@ -173,6 +174,81 @@ class TestVerifyJiraAuth:
         assert type(error).__name__ in output
         assert TOKEN not in output
         assert "private-response" not in output
+
+
+AUTH_FAILED = {"X-Seraph-LoginReason": "AUTHENTICATED_FAILED"}
+PROJECT_URL = f"{SERVER}/rest/api/3/project/RHAI/components"
+ANONYMOUS_BODY = b'{"errorMessages":["No project could be found with key \'RHAI\'."]}'
+
+
+def _http_error(status, headers):
+    return urllib.error.HTTPError(PROJECT_URL, status, "Not Found", headers,
+                                  io.BytesIO(ANONYMOUS_BODY))
+
+
+class TestLoginReason:
+    """Jira answers a rejected token with the anonymous view, not a 401."""
+
+    def test_success_status_with_failed_login_raises_auth_error(self):
+        response = _response([{"name": "Anonymous view"}])
+        response.headers = AUTH_FAILED
+        with patch("urllib.request.urlopen", return_value=response):
+            with pytest.raises(JiraAuthError, match="rejected the credentials"):
+                make_request(PROJECT_URL, USER, TOKEN)
+        response.read.assert_not_called()
+
+    def test_not_found_with_failed_login_raises_auth_error_not_http_error(self):
+        with patch("urllib.request.urlopen",
+                   side_effect=_http_error(404, AUTH_FAILED)):
+            with pytest.raises(JiraAuthError) as failure:
+                make_request(PROJECT_URL, USER, TOKEN)
+
+        message = str(failure.value)
+        assert "AUTHENTICATED_FAILED" in message
+        assert "JIRA_TOKEN" in message
+        assert TOKEN not in message
+        assert AUTH not in message
+        assert "No project could be found" not in message
+        assert isinstance(failure.value, JiraReadError)
+        assert not isinstance(failure.value, urllib.error.HTTPError)
+
+    @pytest.mark.parametrize("headers", [{}, None])
+    def test_not_found_without_header_keeps_http_error(self, headers):
+        with patch("urllib.request.urlopen",
+                   side_effect=_http_error(404, headers)):
+            with pytest.raises(urllib.error.HTTPError) as failure:
+                make_request(PROJECT_URL, USER, TOKEN)
+        assert failure.value.code == 404
+
+    @pytest.mark.parametrize("reason", ["OK", "ok", " OK "])
+    def test_ok_login_returns_result(self, reason):
+        response = _response([{"name": "Widget"}])
+        response.headers = {"X-Seraph-LoginReason": reason}
+        with patch("urllib.request.urlopen", return_value=response):
+            assert make_request(PROJECT_URL, USER, TOKEN) == [{"name": "Widget"}]
+
+    @pytest.mark.parametrize("reason", ["AUTHENTICATION_DENIED", "OK, OUT"])
+    def test_any_reason_other_than_ok_raises(self, reason):
+        response = _response({})
+        response.headers = {"X-Seraph-LoginReason": reason}
+        with patch("urllib.request.urlopen", return_value=response):
+            with pytest.raises(JiraAuthError):
+                make_request(PROJECT_URL, USER, TOKEN)
+
+    def test_auth_error_is_not_retried(self):
+        with patch("urllib.request.urlopen",
+                   side_effect=_http_error(404, AUTH_FAILED)) as request, \
+             patch("jira_utils.time.sleep") as sleep:
+            with pytest.raises(JiraAuthError):
+                api_call_with_retry(SERVER, "/project/RHAI/components", USER, TOKEN)
+        assert request.call_count == 1
+        sleep.assert_not_called()
+
+    def test_identity_check_reports_auth_error_message(self):
+        with patch("urllib.request.urlopen",
+                   side_effect=_http_error(401, AUTH_FAILED)):
+            with pytest.raises(JiraAuthError, match="rejected the credentials"):
+                verify_jira_auth(SERVER, USER, TOKEN)
 
 
 class TestSearchIssuesPage:
