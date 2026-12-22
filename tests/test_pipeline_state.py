@@ -375,6 +375,9 @@ class TestPolicyFileInjection:
         return yaml.safe_load(buf.getvalue())
 
     def test_decompose_wave_carries_policy_file(self, workdir):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"), workdir / "workloads")
         out = self._next_action(workdir, {"phase": "DECOMPOSE"})
         assert out["action"] == "launch_wave"
         assert out["phase"] == "DECOMPOSE"
@@ -677,6 +680,9 @@ class TestBindingStrictness:
 
 class TestArtifactTemplateVar:
     def test_decompose_wave_carries_artifact_template(self, workdir):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"), workdir / "workloads")
         import pipeline_state as ps
         ps._save_state({"phase": "DECOMPOSE"})
         (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")

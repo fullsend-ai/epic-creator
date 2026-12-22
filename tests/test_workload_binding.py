@@ -301,3 +301,64 @@ class TestNextActionAroundFetch:
         # The advance bound the freshly fetched source.
         state = ps._load_state()
         assert "RHAISTRAT-1234" in state["source_digests"]
+
+
+class TestMissingPolicyRefusal:
+    """Dispatch refuses to bind policy paths missing from disk.
+
+    The #152 incident ran end-to-end with POLICY_FILE pointing at nothing:
+    the agents searched for it in vain and improvised a blind
+    decomposition — exit 0, plausible output. The bound-workload path
+    already refuses inside load_registry; these pin the legacy fallback
+    and the binding choke point.
+    """
+
+    def test_legacy_fallback_missing_policy_refuses(self, tmp_path, monkeypatch):
+        """No workloads/ at all (the #152 workspace): dispatch must refuse
+        rather than bind a path that does not exist."""
+        monkeypatch.chdir(tmp_path)  # empty dir — no workloads anywhere
+        from pipeline_state import _policy_file_for
+        with pytest.raises(SystemExit, match="does not exist"):
+            _policy_file_for({"workload_id": None}, "decompose")
+
+    def test_legacy_fallback_missing_artifact_template_refuses(
+            self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        from pipeline_state import _artifact_template_for
+        with pytest.raises(SystemExit, match="does not exist"):
+            _artifact_template_for({"workload_id": None})
+
+    def test_legacy_fallback_present_policy_passes(self, workdir):
+        """The guard does not break the normal legacy flow."""
+        from pipeline_state import _policy_file_for
+        path = _policy_file_for({"workload_id": None}, "decompose")
+        assert os.path.isfile(path)
+
+    def test_bound_workload_missing_policy_file_refuses(self, workdir):
+        """A registry with a deleted policy file stays fail-closed at the
+        binding, naming the failure."""
+        state = _bound_state()  # bind while the file is still present
+        os.remove(os.path.join(workdir, "workloads/policies/rhai/v1/revise.md"))
+        from pipeline_state import _policy_file_for
+        with pytest.raises(SystemExit):
+            _policy_file_for(state, "revise")
+
+    def test_undecodable_policy_content_does_not_crash_the_guard(
+            self, tmp_path, monkeypatch):
+        """The guard verifies access, not content (qodo, PR #158).
+
+        _require_readable used to open the policy in text mode with the
+        process-default encoding: under an ASCII locale the shipped UTF-8
+        decompose.md raised a raw UnicodeDecodeError (a ValueError, not
+        the OSError the guard catches) and dispatch crashed with a
+        traceback instead of a controlled message. The registry reads
+        policies as raw bytes; the guard must too. Pinned with bytes that
+        no encoding decodes, so it fails on any host locale.
+        """
+        monkeypatch.chdir(tmp_path)
+        policy = tmp_path / "policy.md"
+        policy.write_bytes(b"# policy\n\xff\xfe undecodable\n")
+        from pipeline_state import _require_readable
+        # Readable is readable: the guard passes the path through; any
+        # content validation belongs to the registry, which reads bytes.
+        assert _require_readable(str(policy), "test policy") == str(policy)
