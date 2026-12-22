@@ -501,7 +501,12 @@ def _require_readable(path, what):
             f"dispatch: {what} {path!r} does not exist in the working "
             f"directory — refusing to launch agents without their policy")
     try:
-        with open(path) as f:
+        # Binary, like the registry's raw-byte policy reads: the guard
+        # verifies access, not content. Text mode would decode with the
+        # process-default encoding, so an ASCII locale turned the shipped
+        # UTF-8 policies into a raw UnicodeDecodeError (a ValueError, not
+        # the OSError caught below) mid-dispatch (qodo, PR #158).
+        with open(path, "rb") as f:
             f.read()
     except OSError as e:
         raise SystemExit(f"dispatch: {what} {path!r} is not readable: {e}")

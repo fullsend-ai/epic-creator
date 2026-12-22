@@ -342,3 +342,23 @@ class TestMissingPolicyRefusal:
         from pipeline_state import _policy_file_for
         with pytest.raises(SystemExit):
             _policy_file_for(state, "revise")
+
+    def test_undecodable_policy_content_does_not_crash_the_guard(
+            self, tmp_path, monkeypatch):
+        """The guard verifies access, not content (qodo, PR #158).
+
+        _require_readable used to open the policy in text mode with the
+        process-default encoding: under an ASCII locale the shipped UTF-8
+        decompose.md raised a raw UnicodeDecodeError (a ValueError, not
+        the OSError the guard catches) and dispatch crashed with a
+        traceback instead of a controlled message. The registry reads
+        policies as raw bytes; the guard must too. Pinned with bytes that
+        no encoding decodes, so it fails on any host locale.
+        """
+        monkeypatch.chdir(tmp_path)
+        policy = tmp_path / "policy.md"
+        policy.write_bytes(b"# policy\n\xff\xfe undecodable\n")
+        from pipeline_state import _require_readable
+        # Readable is readable: the guard passes the path through; any
+        # content validation belongs to the registry, which reads bytes.
+        assert _require_readable(str(policy), "test policy") == str(policy)
