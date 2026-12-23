@@ -248,6 +248,11 @@
       "type": "string",
       "minLength": 1,
       "description": "Optional org tag, matching rfe-creator/strat-creator descriptors (org: rhai); reserved for usage telemetry so adding it later costs no schema change"
+    },
+    "group": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$",
+      "description": "The ADR-0176 configuration group whose resolver.yaml this workload's sources come from (config/<group>/resolver.yaml). Absent means the default single-group configuration at config/resolver.yaml."
     }
   }
 }

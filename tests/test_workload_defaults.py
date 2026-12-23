@@ -95,7 +95,8 @@ class TestRegistryDefaults:
     def test_defaults_file_is_not_a_descriptor(self, workdir):
         """_-prefixed files are registry metadata, never workloads."""
         reg = load_registry()
-        assert set(reg) == {"rhaistrat-strategy", "rhai-initiative"}
+        assert set(reg) == {"rhaistrat-strategy", "rhai-initiative",
+                           "konflux-feature"}
 
     def test_id_pattern_derives_from_project(self, workdir):
         _add_minimal(workdir)

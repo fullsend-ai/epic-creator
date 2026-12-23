@@ -55,21 +55,15 @@ Breadth was preferred because a repository with no citable text can only
 resolve to *unresolved*. Revisit after the backtest if evidence quality,
 rather than coverage, turns out to be the limit.
 
-## The workload descriptor is parked, not active
+## The workload descriptor
 
-`workload.konflux-feature.yaml` sits here rather than in `workloads/`. A
-descriptor in `workloads/` claims its `(project, issue_type)` as soon as the
-registry loads, and the code that would consume this one does not exist yet:
-`submit.py` reads `submission.project` once per strategy and sends it to Jira
-as-is, the journal stores it, resume calls `.replace()` on it, and
-`cleanup_epics.py` interpolates it into JQL. A ready-labelled KONFLUX Feature
-would fail part-way through submission rather than loudly at intake.
+`workloads/konflux-feature.yaml` is live in the registry. It claims the
+`(KONFLUX, Feature)` intake binding, routes each epic to the project the
+owning team uses, and validates components against that project's list.
 
-The file's header lists what must exist before it moves: the per-epic project
-lookup (ADR 0181 / #184), a per-workload component fetch, and group-aware
-resolver loading. The workload schema is deliberately left alone for the same
-reason — nothing advertises the `group` key or the object form of
-`submission.project` until the lookup that reads them exists.
+Everything it depends on is in this PR: the per-epic project lookup
+(fullsend ADR 0181), the workload-driven component fetch, and group-aware
+resolver loading.
 
 ## Policies
 

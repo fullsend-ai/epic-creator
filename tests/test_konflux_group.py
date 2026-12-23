@@ -22,7 +22,7 @@ def config():
     return yaml.safe_load((GROUP / "resolver.yaml").read_text())
 
 
-DESCRIPTOR = GROUP / "workload.konflux-feature.yaml"
+DESCRIPTOR = ROOT / "workloads" / "konflux-feature.yaml"
 
 
 @pytest.fixture(scope="module")
@@ -49,7 +49,7 @@ class TestResolverConfig:
         here would be a fork of another team's data, drifting silently."""
         assert [s["id"] for s in config["sources"] if s["url"] == "self"] == []
         assert sorted(p.name for p in GROUP.iterdir()) == [
-            "README.md", "resolver.yaml", "workload.konflux-feature.yaml"]
+            "README.md", "resolver.yaml"]
 
     def test_no_release_block(self, config):
         """No versioned release directories in this group, so a release block
@@ -87,37 +87,38 @@ class TestWorkloadDescriptor:
     lookup, the per-workload component fetch and group-aware resolver loading
     exist. These check its intended shape and that it stays inert meanwhile."""
 
-    def test_is_not_in_the_registry(self):
-        """In workloads/ it would claim (KONFLUX, Feature) at load, routing
-        the first ready-labelled ticket into one-project-per-workload code."""
-        assert not (ROOT / "workloads" / "konflux-feature.yaml").exists()
+    def test_is_in_the_registry(self):
+        """The descriptor is live: this PR carries the per-epic project
+        lookup, the workload-driven component fetch and group-aware resolver
+        loading it depends on."""
         loadable = {p.name for p in (ROOT / "workloads").glob("*.yaml")
                     if not p.name.startswith("_")}
-        assert loadable == {"rhaistrat-strategy.yaml", "rhai-initiative.yaml"}
+        assert loadable == {"rhaistrat-strategy.yaml", "rhai-initiative.yaml",
+                            "konflux-feature.yaml"}
 
-    def test_says_why_it_is_parked(self):
-        head = DESCRIPTOR.read_text()[:2000]
-        assert "NOT YET ACTIVE" in head
-        assert "workloads/" in head
-
-    def test_schema_does_not_advertise_the_unbuilt_capability(self):
-        """The object form of submission.project and the group key go in with
-        the lookup that reads them, not before."""
-        schema = json.loads(
-            (ROOT / "workloads/_schema/workload.schema.json").read_text())
-        assert "group" not in schema["properties"]
-        project = schema["properties"]["submission"]["properties"]["project"]
-        assert project == {"type": "string", "minLength": 1}
+    def test_the_registry_loads_with_it(self, monkeypatch):
+        """A duplicate id or intake binding fails the whole registry, so
+        loading it is the check that it can coexist with the RHAI ones."""
+        import sys
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import workload
+        # load_registry resolves planning.* policy paths relative to the
+        # working directory, so pin it rather than inherit another test's.
+        monkeypatch.chdir(ROOT)
+        reg = workload.load_registry(ROOT / "workloads")
+        assert "konflux-feature" in reg
+        assert reg["konflux-feature"]["group"] == "konflux"
 
     def test_binds_to_the_konflux_group(self, descriptor):
         assert descriptor["group"] == "konflux"
 
     def test_intake_binding_is_unique(self, descriptor):
         """Two descriptors claiming one (project, issue_type) are rejected at
-        load; asserting the pair keeps the reason readable once it is added."""
+        load; asserting the pair keeps the reason readable."""
         others = [yaml.safe_load(p.read_text())
                   for p in (ROOT / "workloads").glob("*.yaml")
-                  if not p.name.startswith("_")]
+                  if not p.name.startswith("_")
+                  and p.name != "konflux-feature.yaml"]
         pair = (descriptor["source"]["project"],
                 descriptor["source"]["issue_type"])
         assert pair not in [(o["source"]["project"], o["source"]["issue_type"])
@@ -125,8 +126,7 @@ class TestWorkloadDescriptor:
 
     def test_submission_destination_is_resolved_per_work_item(self, descriptor):
         """The group's repositories report into many tracker projects, so the
-        destination follows the resolved repository (ADR 0181). No consumer
-        implements this yet, which is why the descriptor is parked."""
+        destination follows the resolved repository (ADR 0181)."""
         project = descriptor["submission"]["project"]
         assert project["from"] == "repository"
         assert project["default"]

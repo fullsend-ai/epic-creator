@@ -1,25 +1,3 @@
-# Konflux workload descriptor — NOT YET ACTIVE.
-#
-# Deliberately parked here instead of in `workloads/`. The registry claims
-# (project, issue_type) the moment a descriptor is loaded, so putting this in
-# `workloads/` would route the first ready-labelled KONFLUX Feature through
-# code that still assumes one Jira project per workload: submit.py reads
-# `submission.project` once per strategy and sends it to Jira as-is, the
-# journal stores it, resume calls .replace() on it, and cleanup_epics.py
-# interpolates it into JQL.
-#
-# Move this into `workloads/` only once all of the following exist:
-#   1. the per-epic project lookup (fullsend ADR 0181, epic-creator#184) —
-#      submit, the journal, resume and cleanup all resolving per epic
-#   2. a per-workload component fetch, so `.context/konflux-components.txt`
-#      is actually produced (fetch_components.py hardcodes RHAI today)
-#   3. group-aware resolver loading, so `group: konflux` is read rather than
-#      ignored in favour of config/resolver.yaml
-#
-# Moving it also needs the workload schema widened again for `group` and the
-# object form of `submission.project`; both were reverted with this file, so
-# nothing in the schema advertises a capability no consumer implements.
-
 schema_version: 1
 org: konflux
 group: konflux

@@ -50,7 +50,8 @@ class TestValidRegistry:
         """Positive control: both descriptors load with digests and the
         parsed scoring policy attached."""
         reg = _load(workdir)
-        assert set(reg) == {"rhaistrat-strategy", "rhai-initiative"}
+        assert set(reg) == {"rhaistrat-strategy", "rhai-initiative",
+                           "konflux-feature"}
         wl = reg["rhai-initiative"]
         assert wl["_digest"]
         assert wl["_scoring"]["pass_score"] >= 1
