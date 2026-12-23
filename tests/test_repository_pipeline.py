@@ -2,6 +2,7 @@
 """Tests for the RESOLVE_REPOSITORIES phase and the repository-mode flag (ADR-0176)."""
 import json
 import os
+import pathlib
 import sys
 
 import pytest
@@ -940,3 +941,58 @@ class TestHarnessWiring:
     def test_pre_script_stops_on_malformed_flag(self, workdir):
         code, calls = self._pre_script(workdir, "yes")
         assert code != 0 and calls == []
+
+
+
+class TestGroupAwareConfigSelection:
+    """Selecting a configuration group on the host (epic-creator#185 point 4).
+
+    The sources load in bootstrap, before the sandbox exists and so before any
+    workload is bound. The group therefore cannot come from a descriptor; it
+    is named the same way EPIC_CREATOR_REPOSITORY_MODE already is.
+    """
+
+    def test_unset_group_keeps_the_default_config(self):
+        assert repository_resolution.resolver_config_path(env={}) == \
+            repository_resolution.CONFIG_PATH
+
+    def test_blank_group_is_treated_as_unset(self):
+        assert repository_resolution.resolver_config_path(
+            env={"EPIC_CREATOR_GROUP": "  "}) == \
+            repository_resolution.CONFIG_PATH
+
+    def test_named_group_selects_its_config(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "config" / "konflux").mkdir(parents=True)
+        (tmp_path / "config" / "konflux" / "resolver.yaml").touch()
+        assert repository_resolution.resolver_config_path(
+            env={"EPIC_CREATOR_GROUP": "konflux"}) == \
+            os.path.join("config", "konflux", "resolver.yaml")
+
+    def test_unknown_group_fails_loudly(self, tmp_path, monkeypatch):
+        """Better than silently resolving against another group's sources."""
+        monkeypatch.chdir(tmp_path)
+        with pytest.raises(repository_resolution.GroupError):
+            repository_resolution.resolver_config_path(
+                env={"EPIC_CREATOR_GROUP": "nosuch"})
+
+    @pytest.mark.parametrize("bad", ["../etc", "a/b", "/abs", "Konflux",
+                                     "-lead", "kon flux"])
+    def test_group_name_cannot_escape_config(self, bad):
+        with pytest.raises(repository_resolution.GroupError):
+            repository_resolution.resolver_config_path(group=bad)
+
+    def test_cli_accepts_both_group_spellings(self):
+        assert repository_resolution._group_arg(
+            ["--group", "konflux"]) == "konflux"
+        assert repository_resolution._group_arg(
+            ["--group=konflux"]) == "konflux"
+        assert repository_resolution._group_arg([]) is None
+        with pytest.raises(ValueError):
+            repository_resolution._group_arg(["--nope"])
+
+    def test_bootstrap_passes_the_group_through(self):
+        script = (pathlib.Path(__file__).resolve().parent.parent
+                  / "scripts" / "bootstrap.sh").read_text()
+        assert "EPIC_CREATOR_GROUP" in script
+        assert "--group" in script
