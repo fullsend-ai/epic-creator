@@ -340,6 +340,17 @@ def _assign_projects(plan, snapshot_root=None):
     declared = _from_workload(("submission", "project"), TARGET_PROJECT)
     table = None
     if submission_project.is_lookup(declared):
+        # A derived destination needs a resolved repository to derive from
+        # (ADR 0181). With repository mode off there is none, and every epic
+        # would quietly take the fallback project.
+        from repository_resolution import repository_mode
+        if not repository_mode():
+            raise submission_project.ProjectResolutionError(
+                "this workload resolves the submission project from each "
+                "epic's repository, which requires "
+                "EPIC_CREATOR_REPOSITORY_MODE=true; with it off there is no "
+                "resolved repository and every epic would fall back to the "
+                "default project")
         table = submission_project.load_map(declared, snapshot_root)
     for entry in plan:
         project, why = submission_project.resolve(
@@ -350,6 +361,67 @@ def _assign_projects(plan, snapshot_root=None):
             print(f"  NOTE: {entry['epic_id']} -> {project} — {why}",
                   file=sys.stderr)
     return submission_project.destinations(plan)
+
+
+def _destination_components(server, user, token, project, cache):
+    """The component names `project` defines, or None if it defines any but
+    they cannot be read. An empty set means the project has no components."""
+    if project not in cache:
+        try:
+            raw = api_call_with_retry(
+                server, f"/project/{project}/components", user, token)
+        except Exception as e:
+            print(f"  WARNING: could not read {project} components "
+                  f"({safe_error_message(e)}) — leaving its epics' "
+                  f"components as planned", file=sys.stderr)
+            cache[project] = None
+        else:
+            cache[project] = {c.get("name", "").strip()
+                              for c in (raw or [])
+                              if isinstance(c, dict) and c.get("name")}
+    return cache[project]
+
+
+def _apply_destination_components(server, user, token, plan):
+    """Re-check each epic's component against the project it will land in.
+
+    Jira components are defined per project (fullsend ADR 0181). The
+    decomposer chooses from the source project's list, which is the right
+    vocabulary only when the epic lands there. Under a lookup it usually does
+    not, so the component is re-checked here, at the write boundary, against
+    the destination's own list:
+
+    - the destination defines no components -> the epic is created without
+      one, which is the only thing that project accepts
+    - the component is not in the destination's list -> dropped and flagged
+      for human review, rather than rejected by Jira mid-batch
+
+    Both are flagged rather than fatal: a wrong component is a label a human
+    can fix, while failing here would strand a reviewed plan.
+    """
+    label_needs_component = _from_workload(
+        ("submission", "labels", "needs_component"),
+        "epic-creator-needs-component")
+    cache = {}
+    adjusted = 0
+    for entry in plan:
+        component = entry.get("component")
+        if not component:
+            continue
+        allowed = _destination_components(server, user, token,
+                                          entry["project"], cache)
+        if allowed is None or component in allowed:
+            continue
+        reason = ("defines no components" if not allowed
+                  else f"does not define {component!r}")
+        print(f"  NOTE: {entry['epic_id']} -> {entry['project']} "
+              f"{reason}; creating it without a component",
+              file=sys.stderr)
+        entry["component"] = None
+        if label_needs_component not in entry["labels"]:
+            entry["labels"].append(label_needs_component)
+        adjusted += 1
+    return adjusted
 
 
 def _plan_destinations(plan):
@@ -1432,6 +1504,10 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
                                       TARGET_PROJECT)
             issue_type = _from_workload(("submission", "issue_type"),
                                         TARGET_ISSUE_TYPE)
+            if submission_project.is_lookup(declared):
+                # Components are per project; the decomposer chose from the
+                # source's list (ADR 0181). Re-check before the first write.
+                _apply_destination_components(server, user, token, plan)
             for project in _plan_destinations(plan):
                 # Under a lookup the epics go somewhere the workload does
                 # not name, so establish the run can create there at all —

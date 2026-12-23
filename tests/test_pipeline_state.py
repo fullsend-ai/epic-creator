@@ -688,3 +688,55 @@ class TestArtifactTemplateVar:
         out = yaml.safe_load(buf.getvalue())
         assert ("ARTIFACT_TEMPLATE=workloads/policies/rhai/v1/artifacts.md"
                 in out["agents"][0]["vars"])
+
+
+class TestSubmissionMapBinding:
+    """The repository -> project map is bound to the run (ADR 0181).
+
+    Without this a map that moves between planning and submission is used
+    unnoticed, and a retry after an ambiguous create can search a project the
+    map no longer names.
+    """
+
+    def test_a_changed_map_refuses_the_run(self, monkeypatch):
+        import pipeline_state
+        monkeypatch.setattr(pipeline_state, "_submission_map_fingerprint",
+                            lambda wid: "bbbb")
+        state = {"workload_id": "w", "workload_digest": "d",
+                 "workload_policies": {}, "submission_map_digest": "aaaa"}
+        monkeypatch.setattr(pipeline_state, "load_registry", None,
+                            raising=False)
+        assert pipeline_state.check_binding(state) is False
+
+    def test_an_unchanged_map_passes(self, monkeypatch, tmp_path):
+        import pipeline_state, workload
+        monkeypatch.setattr(pipeline_state, "_submission_map_fingerprint",
+                            lambda wid: "aaaa")
+        monkeypatch.setattr(
+            workload, "load_registry",
+            lambda *a, **k: {"w": {"id": "w", "_digest": "d"}})
+        monkeypatch.setattr(workload, "policy_digests", lambda wl: {})
+        state = {"workload_id": "w", "workload_digest": "d",
+                 "workload_policies": {}, "submission_map_digest": "aaaa",
+                 "phase": "SUBMIT"}
+        assert pipeline_state.check_binding(state, dry_run=True) is True
+
+    def test_a_run_that_never_recorded_one_is_not_failed(self, monkeypatch):
+        """A scalar workload records nothing; absence is not a mismatch."""
+        import pipeline_state, workload
+        monkeypatch.setattr(pipeline_state, "_submission_map_fingerprint",
+                            lambda wid: "whatever")
+        monkeypatch.setattr(
+            workload, "load_registry",
+            lambda *a, **k: {"w": {"id": "w", "_digest": "d"}})
+        monkeypatch.setattr(workload, "policy_digests", lambda wl: {})
+        state = {"workload_id": "w", "workload_digest": "d",
+                 "workload_policies": {}, "phase": "SUBMIT"}
+        assert pipeline_state.check_binding(state, dry_run=True) is True
+
+    def test_fingerprint_is_none_for_a_scalar_workload(self, monkeypatch):
+        import pipeline_state, workload
+        monkeypatch.setattr(
+            workload, "load_registry",
+            lambda *a, **k: {"w": {"submission": {"project": "RHAI"}}})
+        assert pipeline_state._submission_map_fingerprint("w") is None

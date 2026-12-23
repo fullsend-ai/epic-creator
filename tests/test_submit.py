@@ -1961,8 +1961,14 @@ class TestPerEpicDestination:
         assert submit_module._assign_projects(plan) == ["RHAI"]
         assert [e["project"] for e in plan] == ["RHAI", "RHAI"]
 
+    def _repo_mode_on(self, monkeypatch):
+        import repository_resolution
+        monkeypatch.setattr(repository_resolution, "repository_mode",
+                            lambda *a, **k: True)
+
     def test_lookup_routes_each_epic_by_its_repository(self, tmp_path,
                                                        monkeypatch):
+        self._repo_mode_on(monkeypatch)
         refs = tmp_path / "arch" / "refs"
         refs.mkdir(parents=True)
         (refs / "map.yaml").write_text(
@@ -1980,6 +1986,7 @@ class TestPerEpicDestination:
 
     def test_unmapped_repository_blocks_before_any_write(self, tmp_path,
                                                          monkeypatch):
+        self._repo_mode_on(monkeypatch)
         refs = tmp_path / "arch" / "refs"
         refs.mkdir(parents=True)
         (refs / "map.yaml").write_text("repositories:\n  known: STONEBLD\n")
@@ -2008,3 +2015,91 @@ class TestPerEpicDestination:
                             if path == ("submission", "project") else legacy)
         with pytest.raises(ValueError):
             submit_module._plan_destinations(self._plan([None]))
+
+    def test_lookup_refuses_when_repository_mode_is_off(self, monkeypatch):
+        """Without a resolved repository there is nothing to look up, so
+        every epic would quietly take the default project (ADR 0181)."""
+        import repository_resolution
+        monkeypatch.setattr(repository_resolution, "repository_mode",
+                            lambda *a, **k: False)
+        declared = {"from": "repository", "via": "m.yaml", "default": "X"}
+        monkeypatch.setattr(submit_module, "_from_workload",
+                            lambda path, legacy: declared
+                            if path == ("submission", "project") else legacy)
+        with pytest.raises(
+                submit_module.submission_project.ProjectResolutionError) as e:
+            submit_module._assign_projects(self._plan(["build-service"]))
+        assert "EPIC_CREATOR_REPOSITORY_MODE" in str(e.value)
+
+
+class TestDestinationComponents:
+    """Components are per project (ADR 0181): the decomposer chooses from
+    the source's list, which is the wrong vocabulary once the epic routes
+    elsewhere."""
+
+    def _plan(self, pairs):
+        return [{"epic_id": f"E{i:03d}", "project": proj, "component": comp,
+                 "labels": []}
+                for i, (proj, comp) in enumerate(pairs, start=1)]
+
+    def _patch(self, monkeypatch, components):
+        monkeypatch.setattr(submit_module, "_from_workload",
+                            lambda path, legacy: legacy)
+        monkeypatch.setattr(
+            submit_module, "api_call_with_retry",
+            lambda s, path, u, t: [{"name": n} for n in
+                                   components[path.split("/")[2]]])
+
+    def test_component_absent_from_the_destination_is_dropped(
+            self, monkeypatch):
+        self._patch(monkeypatch, {"STONEBLD": ["build-service"]})
+        plan = self._plan([("STONEBLD", "Build")])
+        assert submit_module._apply_destination_components(
+            "s", "u", "t", plan) == 1
+        assert plan[0]["component"] is None
+        assert "epic-creator-needs-component" in plan[0]["labels"]
+
+    def test_component_present_in_the_destination_is_kept(self, monkeypatch):
+        self._patch(monkeypatch, {"STONEBLD": ["Build", "build-service"]})
+        plan = self._plan([("STONEBLD", "Build")])
+        assert submit_module._apply_destination_components(
+            "s", "u", "t", plan) == 0
+        assert plan[0]["component"] == "Build"
+        assert plan[0]["labels"] == []
+
+    def test_a_destination_with_no_components_takes_none(self, monkeypatch):
+        """KFLUXUI defines zero components; an epic routed there cannot
+        carry one at all."""
+        self._patch(monkeypatch, {"KFLUXUI": []})
+        plan = self._plan([("KFLUXUI", "UI")])
+        assert submit_module._apply_destination_components(
+            "s", "u", "t", plan) == 1
+        assert plan[0]["component"] is None
+
+    def test_unreadable_components_leave_the_plan_alone(self, monkeypatch):
+        """Dropping a component on a failed read would lose good data."""
+        monkeypatch.setattr(submit_module, "_from_workload",
+                            lambda path, legacy: legacy)
+
+        def boom(*a, **k):
+            raise RuntimeError("403")
+        monkeypatch.setattr(submit_module, "api_call_with_retry", boom)
+        plan = self._plan([("STONEBLD", "Build")])
+        assert submit_module._apply_destination_components(
+            "s", "u", "t", plan) == 0
+        assert plan[0]["component"] == "Build"
+
+    def test_each_destination_is_read_once(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(submit_module, "_from_workload",
+                            lambda path, legacy: legacy)
+
+        def api(s, path, u, t):
+            calls.append(path)
+            return [{"name": "Build"}]
+        monkeypatch.setattr(submit_module, "api_call_with_retry", api)
+        submit_module._apply_destination_components(
+            "s", "u", "t",
+            self._plan([("STONEBLD", "X"), ("STONEBLD", "Y"),
+                        ("KFLUXUI", "Z")]))
+        assert len(calls) == 2

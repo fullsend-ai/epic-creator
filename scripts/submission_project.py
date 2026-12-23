@@ -14,6 +14,7 @@ The lookup fails closed. A resolved repository the map does not cover stops
 the run before anything is written; `default` covers only epics that have no
 resolved repository at all, and every use of it is recorded.
 """
+import hashlib
 import os
 
 import yaml
@@ -115,6 +116,25 @@ def resolve(declared, repository_key, table=None, epic_id=None):
             f"epic. The default project covers only epics with no resolved "
             f"repository.")
     return project, f"map ({repository_key})"
+
+
+def map_fingerprint(declared, snapshot_root):
+    """A digest of the map this run will route by, or None when not routing.
+
+    Binds the map to the run the way ADR 0166 binds the descriptor and the
+    policies. Without it a map that moves between planning and submission is
+    used unnoticed, and a retry after an ambiguous create can search a
+    project the map no longer names (fullsend ADR 0181).
+
+    The content is digested rather than the source commit: the map may share
+    a commit with unrelated files, and what matters is whether the routing
+    changed.
+    """
+    if not is_lookup(declared):
+        return None
+    table = load_map(declared, snapshot_root)
+    canonical = "\n".join(f"{k}={table[k]}" for k in sorted(table))
+    return hashlib.sha256(canonical.encode()).hexdigest()
 
 
 def destinations(plan):
