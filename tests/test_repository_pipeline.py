@@ -955,37 +955,70 @@ class TestHarnessWiring:
 
 
 
-class TestGroupAwareConfigSelection:
-    """Selecting a configuration group on the host (epic-creator#185 point 4).
+class TestGroupFromWorkload:
+    """The resolver config follows the selected workload's group.
 
-    The sources load in bootstrap, before the sandbox exists and so before any
-    workload is bound. The group therefore cannot come from a descriptor; it
-    is named the same way EPIC_CREATOR_REPOSITORY_MODE already is.
+    The group is a property of the workload, not a separate input: the
+    descriptor already declares it, so nothing else has to be told.
     """
 
-    def test_unset_group_keeps_the_default_config(self):
+    def _registry(self, monkeypatch, mapping):
+        import workload
+        monkeypatch.setattr(workload, "load_registry",
+                            lambda *a, **k: mapping)
+
+    def test_no_workload_keeps_the_default_config(self, monkeypatch):
         assert repository_resolution.resolver_config_path(env={}) == \
             repository_resolution.CONFIG_PATH
 
-    def test_blank_group_is_treated_as_unset(self):
+    def test_a_workload_with_no_group_keeps_the_default(self, monkeypatch):
+        self._registry(monkeypatch, {"rhaistrat-strategy": {"id": "x"}})
         assert repository_resolution.resolver_config_path(
-            env={"EPIC_CREATOR_GROUP": "  "}) == \
+            workload_id="rhaistrat-strategy", env={}) == \
             repository_resolution.CONFIG_PATH
 
-    def test_named_group_selects_its_config(self, tmp_path, monkeypatch):
+    def test_the_workloads_group_selects_its_config(self, tmp_path,
+                                                    monkeypatch):
         monkeypatch.chdir(tmp_path)
         (tmp_path / "config" / "konflux").mkdir(parents=True)
         (tmp_path / "config" / "konflux" / "resolver.yaml").touch()
+        self._registry(monkeypatch,
+                       {"konflux-feature": {"group": "konflux"}})
         assert repository_resolution.resolver_config_path(
-            env={"EPIC_CREATOR_GROUP": "konflux"}) == \
+            workload_id="konflux-feature", env={}) == \
             os.path.join("config", "konflux", "resolver.yaml")
 
-    def test_unknown_group_fails_loudly(self, tmp_path, monkeypatch):
+    def test_the_group_is_read_from_the_task_string(self, tmp_path,
+                                                    monkeypatch):
+        """On the host there is no pipeline state, so FULLSEND_TASK is
+        where the selected workload is named."""
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "config" / "konflux").mkdir(parents=True)
+        (tmp_path / "config" / "konflux" / "resolver.yaml").touch()
+        self._registry(monkeypatch,
+                       {"konflux-feature": {"group": "konflux"}})
+        env = {"FULLSEND_TASK": "/epic-decompose K-1 --workload konflux-feature"}
+        assert repository_resolution.resolver_config_path(env=env) == \
+            os.path.join("config", "konflux", "resolver.yaml")
+
+    def test_a_declared_group_with_no_config_fails_loudly(self, tmp_path,
+                                                          monkeypatch):
         """Better than silently resolving against another group's sources."""
         monkeypatch.chdir(tmp_path)
+        self._registry(monkeypatch, {"w": {"group": "nosuch"}})
         with pytest.raises(repository_resolution.GroupError):
-            repository_resolution.resolver_config_path(
-                env={"EPIC_CREATOR_GROUP": "nosuch"})
+            repository_resolution.resolver_config_path(workload_id="w",
+                                                       env={})
+
+    def test_an_unreadable_registry_falls_back(self, monkeypatch):
+        """At bootstrap an absent or broken registry is normal."""
+        import workload
+        def boom(*a, **k):
+            raise RuntimeError("no registry")
+        monkeypatch.setattr(workload, "load_registry", boom)
+        assert repository_resolution.resolver_config_path(
+            workload_id="anything", env={}) == \
+            repository_resolution.CONFIG_PATH
 
     @pytest.mark.parametrize("bad", ["../etc", "a/b", "/abs", "Konflux",
                                      "-lead", "kon flux"])
@@ -993,20 +1026,24 @@ class TestGroupAwareConfigSelection:
         with pytest.raises(repository_resolution.GroupError):
             repository_resolution.resolver_config_path(group=bad)
 
-    def test_cli_accepts_both_group_spellings(self):
-        assert repository_resolution._group_arg(
-            ["--group", "konflux"]) == "konflux"
-        assert repository_resolution._group_arg(
-            ["--group=konflux"]) == "konflux"
-        assert repository_resolution._group_arg([]) is None
-        with pytest.raises(ValueError):
-            repository_resolution._group_arg(["--nope"])
+    @pytest.mark.parametrize("task,want", [
+        ("/epic-decompose K-1 --workload konflux-feature", "konflux-feature"),
+        ("--workload=konflux-feature", "konflux-feature"),
+        ("/epic-decompose K-1", None),
+        ("", None),
+    ])
+    def test_task_string_parsing(self, task, want):
+        assert repository_resolution.workload_from_task(task) == want
 
-    def test_bootstrap_passes_the_group_through(self):
-        script = (pathlib.Path(__file__).resolve().parent.parent
-                  / "scripts" / "bootstrap.sh").read_text()
-        assert "EPIC_CREATOR_GROUP" in script
-        assert "--group" in script
+    def test_cli_accepts_both_workload_spellings(self):
+        assert repository_resolution._workload_arg(
+            ["--workload", "konflux-feature"]) == "konflux-feature"
+        assert repository_resolution._workload_arg(
+            ["--workload=konflux-feature"]) == "konflux-feature"
+        assert repository_resolution._workload_arg([]) is None
+        with pytest.raises(ValueError):
+            repository_resolution._workload_arg(["--nope"])
+
 
 
 class TestConsumerConfigValidatedBeforeResolution:

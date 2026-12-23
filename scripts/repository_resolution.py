@@ -57,9 +57,7 @@ from sources import (  # noqa: E402,F401
 )
 
 FLAG = "EPIC_CREATOR_REPOSITORY_MODE"
-GROUP_ENV = "EPIC_CREATOR_GROUP"
-# The default single-group configuration. A group named on the host selects
-# config/<group>/resolver.yaml instead; see resolver_config_path().
+# The default configuration, used when no workload names a group.
 CONFIG_PATH = "config/resolver.yaml"
 GROUP_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 # Marker string inside the warning comment submit.py leaves on unresolved
@@ -71,30 +69,57 @@ class GroupError(ValueError):
     """The configuration group name is unusable."""
 
 
-def group_name(env=None):
-    """The configuration group named on the host, or None.
+def group_for_workload(workload_id):
+    """The configuration group a workload declares, or None.
 
-    Delivered the same way the repository-mode flag is: an env.runner
-    variable that reaches the host pre-script before the sandbox exists,
-    which is where the sources are loaded and before any workload is bound.
+    The group is a property of the workload, not a separate input: the
+    descriptor already says which one it belongs to. This reads it from the
+    registry on disk without binding anything, so it works on the host at
+    bootstrap, before a workload is selected into pipeline state.
+
+    Returns None when the id is unknown or the registry cannot be read —
+    the caller falls back to the default configuration rather than failing
+    a run that never asked for a group.
     """
-    value = (os.environ if env is None else env).get(GROUP_ENV, "").strip()
-    if not value:
+    if not workload_id:
         return None
-    if not GROUP_RE.match(value):
-        raise GroupError(
-            f"{GROUP_ENV} must match {GROUP_RE.pattern}, got {value!r}")
-    return value
+    try:
+        from workload import load_registry
+        wl = load_registry().get(workload_id)
+    except Exception:
+        return None
+    return (wl or {}).get("group")
 
 
-def resolver_config_path(group=None, env=None):
+def workload_from_task(task):
+    """The `--workload <id>` a task string carries, or None.
+
+    The fullsend pre-script runs on the host with FULLSEND_TASK set but no
+    pipeline state, so the task string is where the selected workload is
+    named at that point.
+    """
+    if not task:
+        return None
+    parts = str(task).split()
+    for i, part in enumerate(parts):
+        if part == "--workload" and i + 1 < len(parts):
+            return parts[i + 1]
+        if part.startswith("--workload="):
+            return part.split("=", 1)[1]
+    return None
+
+
+def resolver_config_path(group=None, env=None, workload_id=None):
     """The resolver configuration this run should read.
 
-    An explicit group wins, then %s from the environment, then the default
-    single-group file. A group name is restricted to a flat lowercase slug,
-    so it cannot escape config/.
-    """ % GROUP_ENV
-    group = group or group_name(env)
+    An explicit group wins, then the group the named workload declares,
+    then the default configuration. A group name is restricted to a flat
+    lowercase slug, so it cannot escape config/.
+    """
+    environ = os.environ if env is None else env
+    if not group:
+        group = group_for_workload(
+            workload_id or workload_from_task(environ.get("FULLSEND_TASK")))
     if not group:
         return CONFIG_PATH
     if not GROUP_RE.match(group):
@@ -553,19 +578,20 @@ def cmd_flag(args):
     print("on" if repository_mode() else "off")
 
 
-def _group_arg(args):
-    """Read an optional `--group <name>` from a command's arguments."""
+def _workload_arg(args):
+    """Read an optional `--workload <id>` from a command's arguments."""
     if not args:
         return None
-    if args[0] == "--group" and len(args) == 2:
+    if args[0] == "--workload" and len(args) == 2:
         return args[1]
-    if args[0].startswith("--group="):
+    if args[0].startswith("--workload="):
         return args[0].split("=", 1)[1]
     raise ValueError(f"unexpected arguments: {' '.join(args)}")
 
 
 def cmd_load(args):
-    print(load_sources(config=resolver_config_path(_group_arg(args))))
+    print(load_sources(
+        config=resolver_config_path(workload_id=_workload_arg(args))))
 
 
 def cmd_ensure_loaded(args):
@@ -578,11 +604,12 @@ def cmd_ensure_loaded(args):
     host, where the sources are reachable — never leaving the reload to a
     sandbox that cannot fetch.
 
-    The group may be named with `--group`, or through the environment; both
-    reach the host pre-script before any workload is bound, which is the only
-    point at which this runs.
+    The workload may be named with `--workload`, or left to FULLSEND_TASK;
+    either way the group comes from that workload's descriptor rather than
+    from a separate input.
     """
-    print(ensure_sources(config=resolver_config_path(_group_arg(args))))
+    print(ensure_sources(
+        config=resolver_config_path(workload_id=_workload_arg(args))))
 
 
 def cmd_prepare(args):
