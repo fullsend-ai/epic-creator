@@ -127,6 +127,21 @@ def repository_mode(env=None):
     raise FlagError(f"{FLAG} must be 'true' or 'false' (or unset), got {value!r}")
 
 
+def validate_consumer_config(config_path):
+    """Check epic-creator's own section of a group's resolver config.
+
+    ADR-0176 makes a missing Jira field ID a configuration error that "stops
+    the run with an error" *before resolution starts*, alongside a malformed
+    declaration or an unfetchable source — not something discovered at
+    submission after every repository has been resolved. The skill's own
+    validation cannot cover this: `jira` is epic-creator's consumer section
+    and the shipped schema knows nothing about it.
+
+    Raises ValueError naming the group's config. Returns the field id.
+    """
+    return _jira_field_id(config_path)
+
+
 def load_sources(config=None, out=None):
     """Validate the resolver config and snapshot every declared source.
 

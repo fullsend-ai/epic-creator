@@ -885,7 +885,8 @@ def cmd_init(args):
     # host pre-script already loaded them), so a broken config or an
     # unfetchable source stops the run before any work starts.
     from repository_resolution import (
-        FlagError, SourceError, ensure_sources, repository_mode)
+        FlagError, GroupError, SourceError, ensure_sources, repository_mode,
+        resolver_config_path, validate_consumer_config)
     try:
         repo_mode = repository_mode()
     except FlagError as e:
@@ -893,6 +894,19 @@ def cmd_init(args):
         sys.exit(2)  # configuration failure — same contract as verify.py
     manifest = None
     if repo_mode:
+        # ADR-0176: "a missing Jira field ID stops the run with an error",
+        # alongside a malformed declaration or an unfetchable source, and
+        # before resolution starts. Checked here rather than at submission,
+        # where it would surface only after every repository was resolved.
+        # The loader cannot check it: `jira` is epic-creator's consumer
+        # section and the skill's shipped schema knows nothing about it.
+        try:
+            validate_consumer_config(resolver_config_path())
+        except (GroupError, ValueError) as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            print("Either declare the field for this group, or run with "
+                  "EPIC_CREATOR_REPOSITORY_MODE off.", file=sys.stderr)
+            sys.exit(2)  # configuration failure — same contract as verify.py
         try:
             manifest = ensure_sources()
         except SourceError as e:
