@@ -128,7 +128,7 @@ class TestWorkloadDescriptor:
         """The group's repositories report into many tracker projects, so the
         destination follows the resolved repository (ADR 0181)."""
         project = descriptor["submission"]["project"]
-        assert project["from"] == "repository"
+        assert project["via"]
         assert project["default"]
 
     def test_submission_routing_resolves_inside_a_declared_source(

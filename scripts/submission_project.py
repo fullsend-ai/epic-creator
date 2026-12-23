@@ -6,7 +6,6 @@ destination for every epic it creates, or a lookup:
 
     submission:
       project:
-        from: repository
         via: <path to the map, inside the group's pinned sources>
         default: <project for work items with no resolved repository>
 

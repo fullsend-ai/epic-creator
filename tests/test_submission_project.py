@@ -8,7 +8,7 @@ import yaml
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 import submission_project as sp  # noqa: E402
 
-LOOKUP = {"from": "repository", "via": "refs/map.yaml", "default": "KONFLUX"}
+LOOKUP = {"via": "refs/map.yaml", "default": "KONFLUX"}
 TABLE = {"build-service": "STONEBLD", "konflux-ui": "KFLUXUI"}
 
 
@@ -35,7 +35,7 @@ class TestResolve:
         assert "E001" in str(e.value)
 
     def test_no_repository_and_no_default_refuses(self):
-        declared = {"from": "repository", "via": "refs/map.yaml"}
+        declared = {"via": "refs/map.yaml"}
         with pytest.raises(sp.ProjectResolutionError):
             sp.resolve(declared, None, TABLE)
 

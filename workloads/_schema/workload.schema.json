@@ -119,14 +119,10 @@
               "type": "object",
               "additionalProperties": false,
               "required": [
-                "from",
                 "via",
                 "default"
               ],
               "properties": {
-                "from": {
-                  "const": "repository"
-                },
                 "via": {
                   "type": "string",
                   "pattern": "^(?!.*\\.\\.)[A-Za-z0-9.][A-Za-z0-9./_-]*$",

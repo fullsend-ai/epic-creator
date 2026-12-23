@@ -1973,8 +1973,7 @@ class TestPerEpicDestination:
         refs.mkdir(parents=True)
         (refs / "map.yaml").write_text(
             "repositories:\n  build-service: STONEBLD\n  konflux-ui: KFLUXUI\n")
-        declared = {"from": "repository", "via": "refs/map.yaml",
-                    "default": "KONFLUX"}
+        declared = {"via": "refs/map.yaml", "default": "KONFLUX"}
         monkeypatch.setattr(submit_module, "_from_workload",
                             lambda path, legacy: declared
                             if path == ("submission", "project") else legacy)
@@ -1990,8 +1989,7 @@ class TestPerEpicDestination:
         refs = tmp_path / "arch" / "refs"
         refs.mkdir(parents=True)
         (refs / "map.yaml").write_text("repositories:\n  known: STONEBLD\n")
-        declared = {"from": "repository", "via": "refs/map.yaml",
-                    "default": "KONFLUX"}
+        declared = {"via": "refs/map.yaml", "default": "KONFLUX"}
         monkeypatch.setattr(submit_module, "_from_workload",
                             lambda path, legacy: declared
                             if path == ("submission", "project") else legacy)
@@ -2009,7 +2007,7 @@ class TestPerEpicDestination:
         assert submit_module._plan_destinations(self._plan([None])) == ["RHAI"]
 
     def test_destinations_refuse_to_guess_under_a_lookup(self, monkeypatch):
-        declared = {"from": "repository", "via": "m.yaml", "default": "X"}
+        declared = {"via": "m.yaml", "default": "X"}
         monkeypatch.setattr(submit_module, "_from_workload",
                             lambda path, legacy: declared
                             if path == ("submission", "project") else legacy)
@@ -2022,7 +2020,7 @@ class TestPerEpicDestination:
         import repository_resolution
         monkeypatch.setattr(repository_resolution, "repository_mode",
                             lambda *a, **k: False)
-        declared = {"from": "repository", "via": "m.yaml", "default": "X"}
+        declared = {"via": "m.yaml", "default": "X"}
         monkeypatch.setattr(submit_module, "_from_workload",
                             lambda path, legacy: declared
                             if path == ("submission", "project") else legacy)

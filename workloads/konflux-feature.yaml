@@ -23,13 +23,12 @@ submission:
   # of the 36 teams in the group's ownership data, one names KONFLUX and the
   # rest name their own. See fullsend ADR 0181 and epic-creator#184.
   project:
-    from: repository
     # Resolved inside the group's pinned sources (ADR 0181: "declared
     # source data, loaded and pinned by the same mechanism as ADR-0176's
     # optional component mapping"), not a path in this repository.
     via: skills/red-hat-konflux-teams/references/repository-projects.yaml
-    # Used for unresolved work items, which have no repository to derive
-    # from, and for a resolved repository the mapping does not cover.
+    # Only for work items with no resolved repository. A resolved
+    # repository the map does not cover refuses the run instead.
     default: KONFLUX
 planning:
   # Policies are bound per document, and ADR 0166 states a family "names a
