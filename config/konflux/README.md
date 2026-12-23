@@ -79,9 +79,21 @@ component list by path — so that one is forked to
 `workloads/policies/konflux/v1/`. ADR 0166 allows this: a family "names a
 policy set, not a group of workloads".
 
+The fork carries two changes, both because `.context/architecture-context/`
+is a fixed path whose contents are whichever group's corpus was fetched:
+
+- it names this group's component list rather than RHAI's
+- it detects a new component from `repo-owners.yaml` rather than from "a
+  per-component document exists". This group's architecture context is one
+  ownership file plus service docs for a subset of repositories, so under the
+  rhai rule every real Konflux repository would look absent and the
+  decomposer would fire the `repo-onboarding` / `konflux-onboarding` chain
+  for all of them
+
 Follow-up: let the policy name the component list through the descriptor's
-`planning.components.file` instead of hardcoding a path, and the fork
-disappears.
+`planning.components.file` instead of hardcoding a path. That removes the
+first difference; the second is a genuine divergence in how the two groups'
+sources are organised and will stay.
 
 ## Known gaps
 

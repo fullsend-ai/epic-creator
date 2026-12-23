@@ -9,7 +9,7 @@ Read the strategy file. Run these checks in order; first match terminates the fl
 
 If neither escape condition applies: produce a single epic file `artifacts/epic-tasks/{ID}-E001.md` (with full frontmatter and body per Step 8) and a decomposition summary. Then stop — no DAG, no multi-step decomposition. Do not proceed to Steps 1-8. In particular, Step 4's priority-split logic does not apply: a below-threshold strategy stays as one epic even if its HLRs span multiple priority levels.
 
-**Check 2 — Documentation only**: If all affected components have "No code changes" or "reference only": produce a single epic file with `implementation_type: docs-authoring`, a content outline under its `## Scope` section, and mandatory accuracy validation against architecture context. Write the decomposition summary. Then stop.
+**Check 2 — Documentation only**: If all affected components have "No code changes" or "reference only": produce a single epic file with `implementation_type: docs-authoring`, a content outline under its `## Scope` section, and mandatory accuracy validation against the group's architecture context. Write the decomposition summary. Then stop.
 
 For either triage path, write the epic file per Step 8b, then set summary frontmatter and the completion sentinel:
 
@@ -58,9 +58,16 @@ For each (component, change, owner team) tuple from the Affected Components tabl
 - **Exception**: If a different team validates the passive component → generate a separate validation Implementation epic owned by that team
 
 **New component detection:**
-- Check `.context/architecture-context/` for component existence
-- Component is "in platform" if an architecture context file exists for it
-- Component NOT in architecture context → create:
+- Check the group's ownership data for the repository: `repo-owners.yaml`
+  under `.context/architecture-context/skills/red-hat-konflux-teams/data/`,
+  which lists every repository in the group as `org/repo` with its owning
+  team and a one-line clarification
+- A component is "in platform" if its repository has an entry there. Do NOT
+  judge this by whether a per-component document exists — this group's
+  architecture context is one ownership file plus service docs for a subset
+  of repositories, so most in-platform repositories have no document of
+  their own and absence of a document means nothing
+- Repository NOT in the ownership data → create:
   - Implementation epic(s) for provisioning with appropriate `implementation_type`
   - Investigation epic if dependency availability needs validation
 
@@ -126,7 +133,7 @@ Apply these rules to construct edges between epics:
 
 ### Epic Generation Rules
 19. Safety-critical strategy (guardrails, sandboxing, RBAC) → generate fail-mode Investigation + security Investigation, both blocking main Implementation
-20. New component not in architecture context → generate onboarding chain: `repo-onboarding` + `license-validation` (parallel start) → `konflux-onboarding` (after repo-onboarding) → general implementation (after license-validation; parallel with konflux-onboarding). For new container image in existing repo: skip repo-onboarding, start with image build Implementation + `konflux-onboarding` (parallel).
+20. New component whose repository is absent from the group's ownership data (see Step 2's new component detection — not merely lacking a service document) → generate onboarding chain: `repo-onboarding` + `license-validation` (parallel start) → `konflux-onboarding` (after repo-onboarding) → general implementation (after license-validation; parallel with konflux-onboarding). For new container image in existing repo: skip repo-onboarding, start with image build Implementation + `konflux-onboarding` (parallel).
 21. External community dependency where team submits PR/RFC and acceptance gates downstream → generate upstream Implementation epic, evaluate tiered delivery. If viable fallback exists (cherry-pick, fork) → note as AC, not separate epic. If third party resolves → model as precondition with tiered delivery, no separate epic.
 22. Infrastructure not in platform inventory → generate validation Investigation (does it exist/work?) + provisioning Implementation
 
@@ -181,7 +188,7 @@ Evaluate each as +1 (favorable), 0 (neutral/N/A), or -1 (unfavorable). Write the
 | 6 | External dependency | `external_dependency` | None | Upstream contribution or vendor coordination needed |
 | 7 | Human process gates | `human_process_gates` | None | Requires human approval step |
 | 8 | Repo access | `repo_access` | AI can clone and modify target repo | Repo inaccessible or special access required |
-| 9 | Architecture claims | `architecture_claims` | Strategy cites specific architecture context files/APIs | Unsubstantiated architecture claims |
+| 9 | Architecture claims | `architecture_claims` | Strategy cites specific architecture context files/APIs, i.e. the service docs and ADRs the group's `konflux-architecture` skill points at | Unsubstantiated architecture claims |
 
 #### Investigation epics → `investigation_signals` (5 signals)
 

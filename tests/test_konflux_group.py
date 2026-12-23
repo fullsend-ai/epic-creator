@@ -160,3 +160,16 @@ class TestWorkloadDescriptor:
         text = (ROOT / descriptor["planning"]["decompose"]).read_text()
         assert descriptor["planning"]["components"]["file"] in text
         assert "rhai-components.txt" not in text
+
+    def test_forked_policy_detects_components_the_way_this_group_stores_them(
+            self, descriptor):
+        """`.context/architecture-context/` is a fixed path whose contents are
+        whichever group's corpus was fetched. The rhai policy treats "a
+        per-component document exists" as "in platform"; this group keeps one
+        ownership file instead, so that test would mark every real repository
+        as new and fire the onboarding chain."""
+        text = (ROOT / descriptor["planning"]["decompose"]).read_text()
+        assert "repo-owners.yaml" in text
+        assert "absence of a document means nothing" in text
+        assert 'Component is "in platform" if an architecture context file' \
+            not in text
