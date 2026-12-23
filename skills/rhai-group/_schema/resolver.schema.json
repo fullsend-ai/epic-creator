@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "resolver.schema.json",
   "title": "Repository resolution configuration — epic-creator (consumer override)",
-  "description": "The schema shipped with the resolver skill (skills/repository-resolution/schema/resolver.schema.json), extended with epic-creator's consumer-side jira section. The skill itself is consumer-agnostic; this override is what config/resolver.yaml is validated against. Keep it in sync with the shipped schema when the skill's contract changes.",
+  "description": "The schema shipped with the resolver skill (skills/repository-resolution/schema/resolver.schema.json), extended with epic-creator's consumer-side jira section. The skill itself is consumer-agnostic; this override is what the group skill frontmatter is validated against. Keep it in sync with the shipped schema when the skill's contract changes.",
   "type": "object",
   "additionalProperties": false,
   "required": ["version", "group", "sources", "repository_data"],

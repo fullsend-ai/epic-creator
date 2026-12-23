@@ -35,6 +35,8 @@ import yaml
 from repository_paths import MANIFEST_PATH, marker_path, request_path, result_path
 
 STATE_FILE = "tmp/pipeline-state.yaml"
+# The legacy (unbound) workload's group skill (fullsend ADR 0184).
+DEFAULT_GROUP_SKILL = "skills/rhai-group/SKILL.md"
 REPROCESS_MARKER = "tmp/fetch-reprocess"
 WAVE_IDS_FILE = "tmp/pipeline-wave-ids.txt"
 DISPATCH_MARKER = "tmp/.dispatch-marker"
@@ -503,6 +505,23 @@ def _policy_file_for(state, stage):
         raise SystemExit(f"dispatch: workload {wid} has no planning.{stage} policy")
     return path
 
+
+
+def _group_skill_file_for(state):
+    """Resolve the group skill from the bound workload (ADR 0184).
+
+    The decomposer reads the group skill for its group's architecture
+    reading manual. A run without a bound workload gets the legacy
+    workload's group skill; a bound workload that declares none stops
+    dispatch rather than running without its group's reading manual.
+    """
+    wid = state.get("workload_id")
+    wl = _bound_workload_or_exit(
+        state, lambda: {"group_skill": DEFAULT_GROUP_SKILL})
+    path = wl.get("group_skill")
+    if not path:
+        raise SystemExit(f"dispatch: workload {wid} has no group_skill")
+    return path
 
 
 def _artifact_template_for(state):
@@ -1137,6 +1156,8 @@ def cmd_next_action(args):
                 if config.get("policy_stage"):
                     agent_vars["POLICY_FILE"] = _policy_file_for(
                         state, config["policy_stage"])
+                    agent_vars["GROUP_SKILL_FILE"] = _group_skill_file_for(
+                        state)
                     agent_vars["ARTIFACT_TEMPLATE"] = _artifact_template_for(
                         state)
                 for k, v in agent_vars.items():

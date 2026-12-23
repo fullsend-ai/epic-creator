@@ -785,6 +785,8 @@ class TestWorkloadIntake:
         repo = os.path.join(os.path.dirname(__file__), "..")
         monkeypatch.chdir(tmp_path)
         shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                        tmp_path / "skills" / "rhai-group")
         (tmp_path / "tmp").mkdir(exist_ok=True)
         (tmp_path / "tmp/pipeline-state.yaml").write_text(
             yaml.safe_dump({"workload_id": "rhai-initiative"}))
@@ -911,6 +913,8 @@ class TestSkipPolicy:
         repo = os.path.join(os.path.dirname(__file__), "..")
         monkeypatch.chdir(tmp_path)
         shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                        tmp_path / "skills" / "rhai-group")
         (tmp_path / "tmp").mkdir(exist_ok=True)
         (tmp_path / "tmp/pipeline-state.yaml").write_text(
             yaml.safe_dump({"workload_id": "rhai-initiative"}))
@@ -978,6 +982,8 @@ class TestIntakeStrictness:
         repo = os.path.join(os.path.dirname(__file__), "..")
         monkeypatch.chdir(tmp_path)
         shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                        tmp_path / "skills" / "rhai-group")
         _bind_workload(tmp_path, "rhai-initiative")
         issue = {"key": "RHAISTRAT-1",
                  "fields": {"summary": "s", "description": "d", "labels": [],
@@ -1002,6 +1008,8 @@ class TestFetchFailClosedEdges:
         repo = os.path.join(os.path.dirname(__file__), "..")
         monkeypatch.chdir(tmp_path)
         shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                        tmp_path / "skills" / "rhai-group")
         (tmp_path / "tmp").mkdir(exist_ok=True)
         (tmp_path / "tmp/pipeline-state.yaml").write_text(
             yaml.safe_dump({"workload_id": "rhai-initiative"}))
@@ -1155,6 +1163,8 @@ class TestChildEpicsPolicy:
         repo = os.path.join(os.path.dirname(__file__), "..")
         monkeypatch.chdir(tmp_path)
         shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                        tmp_path / "skills" / "rhai-group")
         (tmp_path / "tmp").mkdir(exist_ok=True)
         (tmp_path / "tmp/pipeline-state.yaml").write_text(
             yaml.safe_dump({"workload_id": "rhai-initiative"}))
@@ -1167,6 +1177,8 @@ class TestChildEpicsPolicy:
         repo = os.path.join(os.path.dirname(__file__), "..")
         monkeypatch.chdir(tmp_path)
         shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                        tmp_path / "skills" / "rhai-group")
         _bind_workload(tmp_path, "rhaistrat-strategy")
         issue = {"key": "RHAISTRAT-1",
                  "fields": {"summary": "s", "description": "d",
@@ -1215,6 +1227,8 @@ class TestWorkloadFetchEdges:
         repo = os.path.join(os.path.dirname(__file__), "..")
         monkeypatch.chdir(tmp_path)
         shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                        tmp_path / "skills" / "rhai-group")
         _bind_workload(tmp_path, "rhai-initiative")
         issue = {"key": "RHAISTRAT-1",
                  "fields": {"summary": "s", "description": "d",
@@ -1237,6 +1251,8 @@ class TestWorkloadFetchEdges:
         repo = os.path.join(os.path.dirname(__file__), "..")
         monkeypatch.chdir(tmp_path)
         shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                        tmp_path / "skills" / "rhai-group")
         _bind_workload(tmp_path, "rhaistrat-strategy")
         issue = {"key": "RHAISTRAT-1",
                  "fields": {"summary": "s", "description": "d",
@@ -1279,6 +1295,8 @@ class TestContentModes:
         repo = os.path.join(os.path.dirname(__file__), "..")
         monkeypatch.chdir(tmp_path)
         shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                        tmp_path / "skills" / "rhai-group")
         # patch the descriptor's content mode
         d = tmp_path / "workloads/rhaistrat-strategy.yaml"
         d.write_text(d.read_text().replace(
@@ -1330,6 +1348,8 @@ class TestContentModes:
         repo = os.path.join(os.path.dirname(__file__), "..")
         monkeypatch.chdir(tmp_path)
         shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                        tmp_path / "skills" / "rhai-group")
         d = tmp_path / "workloads/rhaistrat-strategy.yaml"
         d.write_text(d.read_text().replace(
             "content: attachment-else-description", "content: attachment"))
@@ -1365,6 +1385,8 @@ class TestAutoSelection:
         repo = os.path.join(os.path.dirname(__file__), "..")
         monkeypatch.chdir(tmp_path)
         shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
+        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                        tmp_path / "skills" / "rhai-group")
         return tmp_path
 
     def _issue(self, key, labels, itype="Initiative"):
@@ -1516,6 +1538,8 @@ class TestEmptyAttachmentIsMissing:
         monkeypatch.chdir(tmp_path)
         shutil.copytree(os.path.join(repo, "workloads"),
                         tmp_path / "workloads")
+        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                        tmp_path / "skills" / "rhai-group")
         d = tmp_path / "workloads/rhaistrat-strategy.yaml"
         d.write_text(d.read_text().replace(
             "content: attachment-else-description", f"content: {mode}"))
@@ -1562,6 +1586,8 @@ class TestEmptyAttachmentIsMissing:
         monkeypatch.chdir(tmp_path)
         shutil.copytree(os.path.join(repo, "workloads"),
                         tmp_path / "workloads")
+        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                        tmp_path / "skills" / "rhai-group")
         good = self._issue(key="RHAISTRAT-1", body=b"real body")
         empty = self._issue(key="RHAISTRAT-2", body=b"")
         ids_file = str(tmp_path / "ids.txt")
@@ -1586,6 +1612,8 @@ class TestEmptyAttachmentIsMissing:
         monkeypatch.chdir(tmp_path)
         shutil.copytree(os.path.join(repo, "workloads"),
                         tmp_path / "workloads")
+        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                        tmp_path / "skills" / "rhai-group")
         (tmp_path / "tmp").mkdir(exist_ok=True)
         (tmp_path / "tmp/fetch-skips.yaml").write_text(
             "missing_attachment: 5\n")
@@ -1629,6 +1657,8 @@ class TestFetchOneRefusalMarkers:
         monkeypatch.chdir(tmp_path)
         shutil.copytree(os.path.join(repo, "workloads"),
                         tmp_path / "workloads")
+        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                        tmp_path / "skills" / "rhai-group")
         if bind:
             _bind_workload(tmp_path, bind)
 
@@ -1727,6 +1757,8 @@ class TestBatchSkipsUnhealthyTicket:
         monkeypatch.chdir(tmp_path)
         shutil.copytree(os.path.join(repo, "workloads"),
                         tmp_path / "workloads")
+        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                        tmp_path / "skills" / "rhai-group")
         good = self._issue("RHAISTRAT-1", b"real body")
         bad = self._issue("RHAISTRAT-2", b"   \n")  # nonzero size, empty
         ids_file = str(tmp_path / "ids.txt")

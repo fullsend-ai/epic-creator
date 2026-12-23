@@ -67,7 +67,7 @@ The caller gives you:
 If the caller has not loaded sources yet, load them first:
 
 ```bash
-python3 "$SKILL_DIR/scripts/sources.py" load --config config/resolver.yaml --out <work-dir>/sources
+python3 "$SKILL_DIR/scripts/sources.py" load --config skills/rhai-group/SKILL.md --out <work-dir>/sources
 ```
 
 A loader failure is a configuration error. Stop and report it. Do not

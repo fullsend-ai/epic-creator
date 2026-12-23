@@ -73,13 +73,27 @@ class TestResolved:
         [error] = verify.verify(manifest, root, _request(), result)
         assert "canonical relative path" in error
 
+    def test_evidence_from_a_second_architecture_source_passes(self, env):
+        """ADR 0184: a group may declare several architecture sources, and
+        evidence may be cited from any of them."""
+        manifest, root = env
+        second = copy.deepcopy(manifest["sources"][0])
+        second.update(id="architecture2", snapshot="architecture2",
+                      paths=["architecture/v1"])
+        manifest["sources"].append(second)
+        doc = root / "architecture2" / DASHBOARD_DOC
+        doc.parent.mkdir(parents=True)
+        doc.write_text(DASHBOARD_TEXT)
+        result = _resolved(evidence=[_evidence(source="architecture2")])
+        assert verify.verify(manifest, root, _request(), result) == []
+
     def test_citation_from_mapping_source_is_rejected(self, env):
         manifest, root = env
         result = _resolved(evidence=[_evidence(source="mapping", path=
                                                "config/rhai/component-repositories.yaml",
                                                quote="odh-dashboard")])
         [error] = verify.verify(manifest, root, _request(), result)
-        assert "only the architecture context" in error
+        assert "only architecture sources" in error
 
     def test_model_built_url_must_match_repository_data(self, env):
         manifest, root = env

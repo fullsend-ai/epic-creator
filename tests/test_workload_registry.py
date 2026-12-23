@@ -28,6 +28,8 @@ def workdir(tmp_path, monkeypatch):
     """A copy of the real registry — tests mutate one file at a time."""
     monkeypatch.chdir(tmp_path)
     shutil.copytree(os.path.join(REPO, "workloads"), tmp_path / "workloads")
+    shutil.copytree(os.path.join(REPO, "skills", "rhai-group"),
+                    tmp_path / "skills" / "rhai-group")
     return tmp_path
 
 
@@ -140,6 +142,49 @@ class TestPolicyPaths:
             "submission": {"project": "RHAI"},
             "planning": {"decompose":
                          "workloads/policies/rhai/v1/../../../../outside.md"},
+        }))
+        with pytest.raises(ValueError, match="escapes"):
+            load_registry(wdir)
+
+
+class TestGroupSkill:
+    """ADR 0184: the group skill is digest-bound like a policy and confined
+    to skills/."""
+
+    def test_registry_binds_the_group_skill_digest(self, workdir):
+        reg = _load(workdir)
+        for wid in ("rhai-initiative", "rhaistrat-strategy"):
+            assert reg[wid]["group_skill"] == "skills/rhai-group/SKILL.md"
+            assert reg[wid]["_digest_group_skill"]
+
+    def test_schema_rejects_a_group_skill_outside_skills(self, workdir):
+        data = _read(workdir, "rhai-initiative.yaml")
+        data["group_skill"] = "config/resolver.yaml"
+        _write(workdir, "rhai-initiative.yaml", data)
+        with pytest.raises(jsonschema.ValidationError):
+            _load(workdir)
+
+    def test_missing_group_skill_file_rejects(self, workdir):
+        (workdir / "skills" / "rhai-group" / "SKILL.md").unlink()
+        with pytest.raises(ValueError, match="policy not found"):
+            _load(workdir)
+
+    def test_group_skill_path_escape_rejects(self, tmp_path, monkeypatch):
+        """Second line of defense (the schema pattern is the first): a path
+        that resolves outside skills/ is refused even when it exists."""
+        monkeypatch.chdir(tmp_path)
+        wdir = tmp_path / "workloads"
+        (wdir / "_schema").mkdir(parents=True)
+        (wdir / "_schema" / "workload.schema.json").write_text(
+            '{"type": "object"}')
+        (tmp_path / "skills").mkdir()
+        (tmp_path / "outside").mkdir()
+        (tmp_path / "outside" / "SKILL.md").write_text("escaped skill\n")
+        (wdir / "escape.yaml").write_text(yaml.dump({
+            "id": "escape", "schema_version": 1, "version": 1,
+            "source": {"project": "P", "issue_type": "T",
+                       "id_pattern": "^P-\\d+$"},
+            "group_skill": "skills/../outside/SKILL.md",
         }))
         with pytest.raises(ValueError, match="escapes"):
             load_registry(wdir)

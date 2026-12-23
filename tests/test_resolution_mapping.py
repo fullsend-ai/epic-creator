@@ -25,7 +25,11 @@ class TestShippedMapping:
         jsonschema.validate(data, json.loads(SCHEMA.read_text()))
 
     def test_is_declared_as_mapping_source(self):
-        config = yaml.safe_load((ROOT / "config" / "resolver.yaml").read_text())
+        sys.path.insert(0, str(ROOT / "skills" / "repository-resolution"
+                               / "scripts"))
+        import sources
+        config, _ = sources.read_config(ROOT / "skills" / "rhai-group"
+                                        / "SKILL.md")
         [mapping] = [s for s in config["sources"] if s["role"] == "mapping"]
         assert mapping["url"] == "self" and mapping["ref"] == "HEAD"
         assert mapping["paths"] == ["config/rhai/component-repositories.yaml"]

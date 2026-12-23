@@ -381,11 +381,18 @@ class TestPolicyFileInjection:
         assert ("POLICY_FILE=workloads/policies/rhai/v1/decompose.md"
                 in out["agents"][0]["vars"])
 
+    def test_decompose_wave_carries_group_skill_file(self, workdir):
+        out = self._next_action(workdir, {"phase": "DECOMPOSE"})
+        assert ("GROUP_SKILL_FILE=skills/rhai-group/SKILL.md"
+                in out["agents"][0]["vars"])
+
     def test_bound_workload_resolves_its_policy(self, workdir):
         import shutil
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
                         workdir / "workloads")
+        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                        workdir / "skills" / "rhai-group")
         # Binding before dispatch (qodo #1): a bound run's next-action
         # verifies its saved binding first, so the synthetic state needs
         # the same full record init --workload writes.
@@ -401,6 +408,53 @@ class TestPolicyFileInjection:
         assert ("POLICY_FILE=workloads/policies/rhai/v1/decompose.md"
                 in out["agents"][0]["vars"])
 
+    def test_bound_workload_resolves_its_group_skill(self, workdir):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"), workdir / "workloads")
+        for name in ("rhai-group", "other-group"):
+            shutil.copytree(
+                os.path.join(repo, "skills", "rhai-group"),
+                workdir / "skills" / name)
+        raw = (workdir / "workloads/rhai-initiative.yaml").read_text()
+        variant = (raw
+                   .replace("id: rhai-initiative", "id: other-group")
+                   .replace("issue_type: Initiative", "issue_type: Other")
+                   .replace("skills/rhai-group/SKILL.md",
+                            "skills/other-group/SKILL.md"))
+        (workdir / "workloads/other-group.yaml").write_text(variant)
+        from workload import load_registry, policy_digests
+        wl = load_registry()["other-group"]
+        out = self._next_action(workdir, {
+            "phase": "DECOMPOSE",
+            "workload_id": "other-group",
+            "workload_version": wl["version"],
+            "workload_digest": wl["_digest"],
+            "workload_policies": policy_digests(wl),
+            "source_digests": {}})
+        assert ("GROUP_SKILL_FILE=skills/other-group/SKILL.md"
+                in out["agents"][0]["vars"])
+
+    def test_bound_workload_without_group_skill_stops_dispatch(self, workdir):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"), workdir / "workloads")
+        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                        workdir / "skills" / "rhai-group")
+        path = workdir / "workloads/rhai-initiative.yaml"
+        path.write_text(path.read_text().replace(
+            "group_skill: skills/rhai-group/SKILL.md\n", ""))
+        from workload import load_registry, policy_digests
+        wl = load_registry()["rhai-initiative"]
+        with pytest.raises(SystemExit, match="has no group_skill"):
+            self._next_action(workdir, {
+                "phase": "DECOMPOSE",
+                "workload_id": "rhai-initiative",
+                "workload_version": wl["version"],
+                "workload_digest": wl["_digest"],
+                "workload_policies": policy_digests(wl),
+                "source_digests": {}})
+
     def test_changed_policy_refuses_dispatch_before_waves(self, workdir):
         """qodo #1 regression: a policy file edited mid-run must stop
         dispatch itself — not launch one more wave under the changed
@@ -409,6 +463,8 @@ class TestPolicyFileInjection:
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
                         workdir / "workloads")
+        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                        workdir / "skills" / "rhai-group")
         from workload import load_registry, policy_digests
         wl = load_registry()["rhai-initiative"]
         import pipeline_state as ps
@@ -435,6 +491,8 @@ class TestPolicyFileInjection:
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
                         workdir / "workloads")
+        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                        workdir / "skills" / "rhai-group")
         # A workload id not in the registry must stop dispatch, not
         # silently launch agents against an unknown policy.
         with pytest.raises(SystemExit):
@@ -458,6 +516,8 @@ class TestRoutingGate:
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
                         workdir / "workloads")
+        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                        workdir / "skills" / "rhai-group")
         strict = (workdir / "workloads/rhai-initiative.yaml").read_text()
         strict = strict.replace("id: rhai-initiative", "id: strict-workload")
         strict = strict.replace("issue_type: Initiative", "issue_type: Strict")
@@ -568,6 +628,8 @@ class TestBatchStartPurge:
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
                         workdir / "workloads")
+        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                        workdir / "skills" / "rhai-group")
         (workdir / "tmp/pipeline-batch-1-ids.txt").write_text(
             "RHAISTRAT-1\nRHAISTRAT-2\nRHAISTRAT-3\n")
         self._strat(workdir, "RHAISTRAT-1", workload_id="rhaistrat-strategy")
@@ -593,6 +655,8 @@ class TestBatchStartPurge:
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
                         workdir / "workloads")
+        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                        workdir / "skills" / "rhai-group")
         (workdir / "tmp/pipeline-batch-1-ids.txt").write_text("RHAISTRAT-1\n")
         self._strat(workdir, "RHAISTRAT-1", workload_id="rhaistrat-strategy")
         for rel in ("artifacts/epic-tasks/RHAISTRAT-1-E001.md",
@@ -615,6 +679,8 @@ class TestBindingStrictness:
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
                         workdir / "workloads")
+        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                        workdir / "skills" / "rhai-group")
         from workload import load_registry, policy_digests
         wl = load_registry()["rhai-initiative"]
         policies = policy_digests(wl)
@@ -634,6 +700,8 @@ class TestBindingStrictness:
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
                         workdir / "workloads")
+        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                        workdir / "skills" / "rhai-group")
         from workload import load_registry, policy_digests
         wl = load_registry()["rhai-initiative"]
         (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
@@ -660,6 +728,8 @@ class TestBindingStrictness:
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
                         workdir / "workloads")
+        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                        workdir / "skills" / "rhai-group")
         from workload import load_registry, policy_digests
         wl = load_registry()["rhai-initiative"]
         (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")

@@ -30,7 +30,8 @@ python3 scripts/pipeline_state.py init [--batch-size N] [--headless] [--announce
 ```
 
 When `EPIC_CREATOR_REPOSITORY_MODE=true` (ADR-0176), init also loads the
-resolution sources declared in `config/resolver.yaml` (or reuses the ones the
+resolution sources declared in the bound workload's group skill
+(`skills/rhai-group/SKILL.md` for rhai) (or reuses the ones the
 host pre-script already loaded) and the pipeline runs a `RESOLVE_REPOSITORIES`
 phase — one resolve agent per strategy, before decomposition — so every epic
 carries a verified repository assignment. When the flag is unset or `false`,

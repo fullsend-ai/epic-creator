@@ -90,18 +90,18 @@ def arch_repo(tmp_path):
 
 class TestRealConfig:
     def test_shipped_config_is_valid(self):
-        config, _ = sources.read_config(ROOT / "config" / "resolver.yaml")
+        config, _ = sources.read_config(ROOT / "skills" / "rhai-group" / "SKILL.md")
         assert config["group"] == "rhai"
 
     def test_consumer_override_is_the_shipped_schema_plus_jira(self):
-        """config/_schema/resolver.schema.json is a hand-maintained copy of
-        the skill's shipped schema, extended with the consumer jira
-        section. This pins the copy to the original: a change to the
+        """skills/rhai-group/_schema/resolver.schema.json is a hand-maintained
+        copy of the skill's shipped schema, extended with the consumer
+        jira section. This pins the copy to the original: a change to the
         shipped contract must be carried over deliberately or this fails,
         so the two cannot drift apart silently."""
         shipped = json.loads((ROOT / "skills/repository-resolution/schema" /
                               "resolver.schema.json").read_text())
-        override = json.loads((ROOT / "config/_schema" /
+        override = json.loads((ROOT / "skills" / "rhai-group" / "_schema" /
                                "resolver.schema.json").read_text())
         jira = override["properties"].pop("jira")
         for meta in ("$id", "title", "description"):
@@ -109,6 +109,76 @@ class TestRealConfig:
             override.pop(meta, None)
         assert override == shipped
         assert jira["required"] == ["repository_url_field"]
+
+
+class TestGroupSkill:
+    """ADR 0184: a group skill's frontmatter is the source declaration and
+    its body is the reading manual; the digest covers the whole file."""
+    SKILL = ROOT / "skills" / "rhai-group" / "SKILL.md"
+    OVERRIDE = ROOT / "skills" / "rhai-group" / "_schema" / "resolver.schema.json"
+
+    def test_reads_frontmatter_and_drops_skill_only_keys(self, tmp_path):
+        frontmatter = (
+            "name: test-group\n"
+            "description: A test group skill\n"
+            "allowed-tools: Read\n"
+            "version: 1\n"
+            "group: test\n"
+            "sources:\n"
+            "  - id: architecture\n"
+            "    url: https://github.com/example/arch\n"
+            "    ref: main\n"
+            "    paths: [architecture/v1/]\n"
+            "    role: architecture\n"
+            "repository_data:\n"
+            "  source: architecture\n"
+            "  path: architecture/v1/component-map.json\n"
+            "  host: github.com\n")
+        skill = tmp_path / "SKILL.md"
+        skill.write_text("---\n" + frontmatter + "---\n\n# Manual\n")
+        config, raw = sources.read_config(skill)
+        assert config["group"] == "test"
+        for key in ("name", "description", "allowed-tools"):
+            assert key not in config
+        assert raw == skill.read_bytes()
+
+    def test_body_changes_the_digest(self, tmp_path):
+        text = self.SKILL.read_text()
+        _, frontmatter, body = text.split("---", 2)
+        values = []
+        for suffix in ("A\n", "B\n"):
+            d = tmp_path / suffix.strip()
+            d.mkdir()
+            skill = d / "SKILL.md"
+            skill.write_text("---" + frontmatter + "---" + body + suffix)
+            config, raw = sources.read_config(skill, self.OVERRIDE)
+            assert config["group"] == "rhai"
+            values.append(raw)
+        assert values[0] != values[1]
+
+    def test_missing_closing_delimiter_is_a_config_error(self, tmp_path):
+        skill = tmp_path / "SKILL.md"
+        skill.write_text("---\nversion: 1\n")
+        with pytest.raises(SourceConfigError, match="no closing"):
+            sources.read_config(skill)
+
+    def test_non_mapping_frontmatter_is_a_config_error(self, tmp_path):
+        skill = tmp_path / "SKILL.md"
+        skill.write_text("---\n- a\n- b\n---\nbody\n")
+        with pytest.raises(SourceConfigError, match="not a mapping"):
+            sources.read_config(skill)
+
+    def test_invalid_frontmatter_yaml_is_a_config_error(self, tmp_path):
+        skill = tmp_path / "SKILL.md"
+        skill.write_text("---\nsources: [broken\n---\nbody\n")
+        with pytest.raises(SourceConfigError, match="invalid frontmatter"):
+            sources.read_config(skill)
+
+    def test_missing_architecture_source_names_the_minimum(self):
+        config = _config()
+        config["sources"][0]["role"] = "mapping"
+        with pytest.raises(SourceConfigError, match="at least 1"):
+            sources.validate_config(config, SCHEMA)
 
 
 class TestSchemaPriority:
@@ -201,11 +271,15 @@ class TestValidation:
         config["sources"].append(dict(config["sources"][0], role="mapping"))
         self._invalid(config, "duplicate source ids")
 
-    def test_requires_exactly_one_architecture_source(self):
-        config = _config()
-        config["sources"].append(dict(config["sources"][0], id="arch2"))
-        self._invalid(config, "role 'architecture'")
+    def test_requires_at_least_one_architecture_source(self):
         self._invalid(self._with_source(role="mapping"), "role 'architecture'")
+
+    def test_multiple_architecture_sources_are_allowed(self):
+        """ADR 0184: a group's knowledge may span several repositories."""
+        config = _config()
+        config["sources"].append(dict(config["sources"][0], id="arch2",
+                                      url="https://github.com/example/other"))
+        sources.validate_config(config, SCHEMA)
 
     def test_repository_data_must_name_declared_source(self):
         config = _config()
@@ -226,10 +300,10 @@ class TestValidation:
         self._invalid(config, "jira")
 
     def test_consumer_override_requires_the_jira_field(self):
-        """epic-creator's consumer-side schema (config/_schema/) is what
-        validates its own config: the jira section is required there, and
+        """epic-creator's consumer-side schema (skills/rhai-group/_schema/) is
+        what validates its own config: the jira section is required there, and
         a jira section without repository_url_field is rejected."""
-        override = ROOT / "config" / "_schema" / "resolver.schema.json"
+        override = ROOT / "skills" / "rhai-group" / "_schema" / "resolver.schema.json"
         config = _config()
         config["jira"] = {"repository_url_field": "customfield_10933"}
         sources.validate_config(config, override)
@@ -383,7 +457,7 @@ class TestCli:
 
     def test_validate_ok(self, capsys):
         assert sources.main(["validate", "--config",
-                             str(ROOT / "config" / "resolver.yaml")]) == 0
+                             str(ROOT / "skills" / "rhai-group" / "SKILL.md")]) == 0
         assert "is valid" in capsys.readouterr().out
 
 
@@ -630,7 +704,7 @@ class TestReleaseConfig:
             sources.validate_config(config, permissive)
 
     def test_shipped_config_selects_the_newest_release_without_a_pin(self):
-        path = ROOT / "config" / "resolver.yaml"
+        path = ROOT / "skills" / "rhai-group" / "SKILL.md"
         config, _ = sources.read_config(path)
         [arch] = [s for s in config["sources"] if s["role"] == "architecture"]
         assert arch["release"] == {"directory": "architecture", "prefix": "rhoai-"}

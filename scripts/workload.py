@@ -23,6 +23,9 @@ STATE_FILE = pathlib.Path("tmp/pipeline-state.yaml")
 
 # Planning keys whose referenced documents are digest-bound individually.
 POLICY_KEYS = ("artifact_template", "scoring", "decompose", "review", "revise")
+# The group skill is digest-bound like a policy document (ADR 0184), but
+# confined to skills/ rather than the policy subtree.
+GROUP_SKILL_KEY = "group_skill"
 
 
 def _digest(obj: dict) -> str:
@@ -148,7 +151,16 @@ def load_registry(workloads_dir: pathlib.Path = WORKLOADS_DIR) -> dict:
         # Policy paths are followed as instructions ($POLICY_FILE) —
         # confine them under workloads/policies no matter what the
         # descriptor says (the schema pattern is the first line of
-        # defense; this is the second).
+        # defense; this is the second). The group skill is confined to
+        # skills/ for the same reason (ADR 0184).
+        gs = data.get(GROUP_SKILL_KEY)
+        if gs:
+            data[f"_digest_{GROUP_SKILL_KEY}"] = _policy_digest(gs)
+            skills_root = (pathlib.Path(workloads_dir).parent / "skills").resolve()
+            if not pathlib.Path(gs).resolve().is_relative_to(skills_root):
+                raise ValueError(
+                    f"workload {wid}: group_skill path {gs!r} escapes "
+                    f"{skills_root}")
         policies_root = (pathlib.Path(workloads_dir) / "policies").resolve()
         for pk in POLICY_KEYS:
             pp = data.get("planning", {}).get(pk)
@@ -187,8 +199,11 @@ def policy_digests(wl: dict) -> dict:
     one policy file is caught at a stage boundary even when the
     descriptor itself is unchanged.
     """
-    return {pk: wl[f"_digest_{pk}"] for pk in POLICY_KEYS
-            if f"_digest_{pk}" in wl}
+    digests = {pk: wl[f"_digest_{pk}"] for pk in POLICY_KEYS
+               if f"_digest_{pk}" in wl}
+    if f"_digest_{GROUP_SKILL_KEY}" in wl:
+        digests[GROUP_SKILL_KEY] = wl[f"_digest_{GROUP_SKILL_KEY}"]
+    return digests
 
 
 def select_workload(workload_id: str | None = None,

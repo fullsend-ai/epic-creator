@@ -54,8 +54,9 @@ class TestInit:
         assert "resolution_manifest" not in state
 
     def test_flag_off_survives_broken_resolver_config(self, workdir, monkeypatch):
-        (workdir / "config").mkdir()
-        (workdir / "config/resolver.yaml").write_text("sources: [broken\n")
+        (workdir / "skills" / "rhai-group").mkdir(parents=True)
+        (workdir / "skills" / "rhai-group" / "SKILL.md").write_text(
+            "sources: [broken\n")
         monkeypatch.setenv(FLAG, "false")
         assert _init(monkeypatch)["repository_mode"] is False
 
@@ -317,19 +318,25 @@ class TestReleaseLoadEndToEnd:
             release = {"directory": "architecture", "prefix": "rhoai-"}
             if version:
                 release["version"] = version
-            (workdir / "config").mkdir(exist_ok=True)
-            (workdir / "config/resolver.yaml").write_text(yaml.safe_dump({
-                "version": 1, "group": "rhai",
-                "sources": [
-                    {"id": "architecture", "url": self.ARCH_URL, "ref": "main",
-                     "release": release, "paths": ["architecture/{release}/"],
-                     "role": "architecture"},
-                    {"id": "mapping", "url": "self", "ref": "HEAD",
-                     "paths": ["config/mapping.yaml"], "role": "mapping"}],
-                "repository_data": {
-                    "source": "architecture",
-                    "path": "architecture/{release}/component-map.json",
-                    "host": "github.com", "preferred_org": "opendatahub-io"}}))
+            skill_dir = workdir / "skills" / "rhai-group"
+            skill_dir.mkdir(parents=True, exist_ok=True)
+            (skill_dir / "SKILL.md").write_text(
+                "---\n" + yaml.safe_dump({
+                    "name": "test-group",
+                    "description": "test group skill",
+                    "version": 1, "group": "rhai",
+                    "sources": [
+                        {"id": "architecture", "url": self.ARCH_URL,
+                         "ref": "main", "release": release,
+                         "paths": ["architecture/{release}/"],
+                         "role": "architecture"},
+                        {"id": "mapping", "url": "self", "ref": "HEAD",
+                         "paths": ["config/mapping.yaml"], "role": "mapping"}],
+                    "repository_data": {
+                        "source": "architecture",
+                        "path": "architecture/{release}/component-map.json",
+                        "host": "github.com",
+                        "preferred_org": "opendatahub-io"}}) + "---\n\n# Group\n")
         return configure
 
     def _manifest(self, workdir):
@@ -475,6 +482,7 @@ class TestDecomposeVars:
         assert self._next_action(workdir, False, capsys) == (
             "ID=RHAISTRAT-9001\n"
             "POLICY_FILE=workloads/policies/rhai/v1/decompose.md\n"
+            "GROUP_SKILL_FILE=skills/rhai-group/SKILL.md\n"
             "ARTIFACT_TEMPLATE=workloads/policies/rhai/v1/artifacts.md\n")
 
 
@@ -858,8 +866,9 @@ class TestHarnessWiring:
         """resolver.yaml selects the release at load (newest by the shared
         rule, optional pin) instead of hardcoding a version folder; the
         component map is the selected release's."""
-        with open(os.path.join(self.ROOT, "config/resolver.yaml")) as f:
-            config = yaml.safe_load(f)
+        from repository_resolution import sources as resolver_sources
+        config, _ = resolver_sources.read_config(os.path.join(
+            self.ROOT, "skills/rhai-group/SKILL.md"))
         source = next(s for s in config["sources"] if s["id"] == "architecture")
         assert source["release"] == {"directory": "architecture",
                                      "prefix": "rhoai-"}
@@ -940,3 +949,49 @@ class TestHarnessWiring:
     def test_pre_script_stops_on_malformed_flag(self, workdir):
         code, calls = self._pre_script(workdir, "yes")
         assert code != 0 and calls == []
+
+
+class TestDeclarationPath:
+    """ADR 0184: the group skill is the source declaration; a bound
+    workload names it, and the default covers unbound runs."""
+
+    def _workload_env(self, workdir):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"), workdir / "workloads")
+        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                        workdir / "skills" / "rhai-group")
+
+    def test_defaults_to_the_rhai_group_when_unbound(self, workdir):
+        assert repository_resolution.declaration_path() == \
+            "skills/rhai-group/SKILL.md"
+
+    def test_bound_workload_names_the_skill(self, workdir):
+        self._workload_env(workdir)
+        (workdir / "tmp/pipeline-state.yaml").write_text(
+            yaml.safe_dump({"workload_id": "rhai-initiative"}))
+        assert repository_resolution.declaration_path() == \
+            "skills/rhai-group/SKILL.md"
+
+    @pytest.mark.parametrize("task", [
+        "decompose --workload rhai-initiative --headless",
+        "decompose --workload=rhai-initiative",
+    ])
+    def test_host_task_flag_selects_the_workload(self, workdir, task):
+        self._workload_env(workdir)
+        assert repository_resolution.declaration_path(
+            env={"FULLSEND_TASK": task}) == "skills/rhai-group/SKILL.md"
+
+    def test_explicit_workload_skill_is_used(self, workdir):
+        path = "skills/other-group/SKILL.md"
+        (workdir / "skills/other-group").mkdir(parents=True)
+        (workdir / path).write_text("x")
+        assert repository_resolution.declaration_path(
+            workload={"group_skill": path}) == path
+
+    @pytest.mark.parametrize("bad", [
+        "/etc/passwd", "skills/../SKILL.md", "skills/nope/SKILL.md"])
+    def test_unusable_workload_skill_rejects(self, workdir, bad):
+        with pytest.raises(ValueError):
+            repository_resolution.declaration_path(
+                workload={"group_skill": bad})
