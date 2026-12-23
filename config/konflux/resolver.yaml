@@ -1,0 +1,75 @@
+# Repository resolution configuration for the `konflux` group (ADR-0176).
+#
+# Read only when EPIC_CREATOR_REPOSITORY_MODE=true, and only when the run
+# selects this group. The RHAI group's file at config/resolver.yaml is
+# unaffected.
+#
+# Validated before any source is fetched, against config/_schema/resolver.schema.json.
+#
+# Every source is declared and pinned; this repository holds no copy of the
+# group's data. The group's facts live where their owners maintain them, in
+# konflux-ci/agent-plugins, and are fetched and hashed by the loader.
+
+version: 1
+
+group: konflux
+
+sources:
+  # The group's architecture context is the Konflux team's own ownership and
+  # architecture skills, not a generated architecture-context corpus. ADR-0176:
+  # "Any configuration group points at its own architecture repository — the
+  # resolution logic does not change."
+  #
+  # skills/red-hat-konflux-teams/ carries, for every repository, the owning
+  # team and a one-line clarification of what it does; skills/konflux-architecture/
+  # carries the reading guidance for the Konflux service documentation. Each
+  # skill's SKILL.md is the source's own guidance, which Phase 2 reads first.
+  - id: architecture
+    url: https://github.com/konflux-ci/agent-plugins
+    ref: main
+    paths:
+      - skills/red-hat-konflux-teams/
+      - skills/konflux-architecture/
+    role: architecture
+
+  # Jira component -> repository keys (Phase 1 hints). Generated upstream from
+  # the same ownership data, beside the reference files that skill already
+  # publishes, so the hints are maintained by the team that owns the facts.
+  - id: mapping
+    url: https://github.com/konflux-ci/agent-plugins
+    ref: main
+    paths:
+      - skills/red-hat-konflux-teams/references/component-repositories.yaml
+    role: mapping
+
+  # The approved repository inventory (ADR-0176, optional per group). Every
+  # resolved repository must appear here, checked in code before any Jira
+  # write. The konflux-ci organization is wide, so the group takes the
+  # boundary rather than relying on the evidence requirement alone.
+  - id: inventory
+    url: https://github.com/konflux-ci/agent-plugins
+    ref: main
+    paths:
+      - skills/red-hat-konflux-teams/references/repositories.yaml
+    role: inventory
+
+# Repository keys are bare repository names; namespace and name come from each
+# entry's single-element lineage. The repository data comes from the
+# architecture source, as it does for the RHAI group — there are no release
+# directories here, so no `release` block is declared and no {release} token
+# is used.
+repository_data:
+  source: architecture
+  path: skills/red-hat-konflux-teams/references/component-map.json
+  host: github.com
+  preferred_org: konflux-ci
+
+# NOTE: no `jira.repository_url_field` yet.
+#
+# ADR-0176 makes the Jira URL field group configuration ("a group's Jira
+# project may already have a suitable field, and others configure their own").
+# The KONFLUX project has no such field today: customfield_10933 ("URL") is on
+# RHAI's Epic screen but is absent from KONFLUX's Epic and Feature create
+# metadata. Until a field exists, this group cannot publish resolved
+# repository URLs, and the key is deliberately omitted rather than pointed at
+# a wrong field.

@@ -534,6 +534,11 @@ def _load_into(config, raw, out_dir, repo_root, fetcher):
     """Snapshot every source into the empty `out_dir` and write the manifest."""
     sources = []
     selected = {}
+    # A ref like `main` resolves per fetch, so two sources declaring the same
+    # url and ref can land on different commits when the branch moves between
+    # them — a torn snapshot whose halves disagree. Resolve each distinct
+    # (url, ref) once and pin every later source to that commit.
+    pinned = {}
     for source in config["sources"]:
         paths = [canonical_path(p) for p in source["paths"]]
         spec = source.get("release")
@@ -542,12 +547,29 @@ def _load_into(config, raw, out_dir, repo_root, fetcher):
         with tempfile.TemporaryDirectory(prefix="resolver-source-") as tmp:
             if source["url"] == SELF:
                 git_dir, sha = resolve_self(repo_root)
-            elif spec is not None:
-                git_dir, sha = fetcher(source["url"], source["ref"], paths,
-                                       Path(tmp) / "repo", release=spec)
             else:
-                git_dir, sha = fetcher(source["url"], source["ref"], paths,
-                                       Path(tmp) / "repo")
+                key = (source["url"], source["ref"])
+                want = pinned.get(key, source["ref"])
+                kwargs = {"release": spec} if spec is not None else {}
+                try:
+                    git_dir, sha = fetcher(source["url"], want, paths,
+                                           Path(tmp) / "repo", **kwargs)
+                except SourceFetchError:
+                    if want == source["ref"]:
+                        raise
+                    # The server may refuse to serve an explicit commit.
+                    # Fall back to the declared ref and verify below that it
+                    # still points where the first source found it.
+                    git_dir, sha = fetcher(source["url"], source["ref"], paths,
+                                           Path(tmp) / "repo", **kwargs)
+                if key in pinned and sha != pinned[key]:
+                    raise SourceFetchError(
+                        f"source '{source['id']}' resolved {source['url']} at "
+                        f"{source['ref']} to {sha[:12]}, but an earlier source "
+                        f"sharing that ref resolved it to {pinned[key][:12]}; "
+                        f"the ref moved during the load. Re-run, or pin a "
+                        f"commit in the configuration.")
+                pinned[key] = sha
             if len(sha) != _FULL_SHA_LEN:
                 raise SourceFetchError(
                     f"source '{source['id']}' did not resolve to a full commit SHA")

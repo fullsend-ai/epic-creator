@@ -14,6 +14,11 @@
 #   3. The RHAI component list. Skipped when EPIC_SKIP_COMPONENT_FETCH is set,
 #      i.e. a launcher that pre-provisioned it.
 #
+# Step 1 reads the configuration group's resolver config. The group comes
+# from the selected workload's descriptor — named by `--workload` in
+# FULLSEND_TASK, which the host has — so there is no separate input for it.
+# A run that names no workload reads the default config/resolver.yaml.
+#
 # Safe to run repeatedly: every step reuses what is already valid.
 set -euo pipefail
 
@@ -31,6 +36,8 @@ case "${EPIC_CREATOR_REPOSITORY_MODE:-}" in
     # whose sandbox has no network) owns this step: skip it rather than
     # re-validating or reloading into an offline fetch.
     if [ -z "${EPIC_SKIP_BOOTSTRAP:-}" ]; then
+      # The group comes from the selected workload's descriptor; the
+      # resolver reads --workload from FULLSEND_TASK when not given one.
       python3 scripts/repository_resolution.py ensure-loaded
     fi
     ;;

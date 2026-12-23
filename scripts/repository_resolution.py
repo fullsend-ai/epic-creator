@@ -57,10 +57,80 @@ from sources import (  # noqa: E402,F401
 )
 
 FLAG = "EPIC_CREATOR_REPOSITORY_MODE"
+# The default configuration, used when no workload names a group.
 CONFIG_PATH = "config/resolver.yaml"
+GROUP_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 # Marker string inside the warning comment submit.py leaves on unresolved
 # epics; its presence is how a re-run recognizes its own earlier warning.
 COMMENT_MARKER = "Repository resolution (epic-creator): unresolved"
+
+
+class GroupError(ValueError):
+    """The configuration group name is unusable."""
+
+
+def group_for_workload(workload_id):
+    """The configuration group a workload declares, or None.
+
+    The group is a property of the workload, not a separate input: the
+    descriptor already says which one it belongs to. This reads it from the
+    registry on disk without binding anything, so it works on the host at
+    bootstrap, before a workload is selected into pipeline state.
+
+    Returns None when the id is unknown or the registry cannot be read —
+    the caller falls back to the default configuration rather than failing
+    a run that never asked for a group.
+    """
+    if not workload_id:
+        return None
+    try:
+        from workload import load_registry
+        wl = load_registry().get(workload_id)
+    except Exception:
+        return None
+    return (wl or {}).get("group")
+
+
+def workload_from_task(task):
+    """The `--workload <id>` a task string carries, or None.
+
+    The fullsend pre-script runs on the host with FULLSEND_TASK set but no
+    pipeline state, so the task string is where the selected workload is
+    named at that point.
+    """
+    if not task:
+        return None
+    parts = str(task).split()
+    for i, part in enumerate(parts):
+        if part == "--workload" and i + 1 < len(parts):
+            return parts[i + 1]
+        if part.startswith("--workload="):
+            return part.split("=", 1)[1]
+    return None
+
+
+def resolver_config_path(group=None, env=None, workload_id=None):
+    """The resolver configuration this run should read.
+
+    An explicit group wins, then the group the named workload declares,
+    then the default configuration. A group name is restricted to a flat
+    lowercase slug, so it cannot escape config/.
+    """
+    environ = os.environ if env is None else env
+    if not group:
+        group = group_for_workload(
+            workload_id or workload_from_task(environ.get("FULLSEND_TASK")))
+    if not group:
+        return CONFIG_PATH
+    if not GROUP_RE.match(group):
+        raise GroupError(
+            f"configuration group must match {GROUP_RE.pattern}, "
+            f"got {group!r}")
+    path = os.path.join("config", group, "resolver.yaml")
+    if not os.path.exists(path):
+        raise GroupError(
+            f"configuration group {group!r} has no {path}")
+    return path
 
 
 class FlagError(ValueError):
@@ -82,6 +152,21 @@ def repository_mode(env=None):
     raise FlagError(f"{FLAG} must be 'true' or 'false' (or unset), got {value!r}")
 
 
+def validate_consumer_config(config_path):
+    """Check epic-creator's own section of a group's resolver config.
+
+    ADR-0176 makes a missing Jira field ID a configuration error that "stops
+    the run with an error" *before resolution starts*, alongside a malformed
+    declaration or an unfetchable source — not something discovered at
+    submission after every repository has been resolved. The skill's own
+    validation cannot cover this: `jira` is epic-creator's consumer section
+    and the shipped schema knows nothing about it.
+
+    Raises ValueError naming the group's config. Returns the field id.
+    """
+    return _jira_field_id(config_path)
+
+
 def load_sources(config=None, out=None):
     """Validate the resolver config and snapshot every declared source.
 
@@ -89,7 +174,7 @@ def load_sources(config=None, out=None):
     Paths default at call time (not definition time), so a test or caller
     rebinding CONFIG_PATH/SOURCES_DIR on this module is honored.
     """
-    config = config or CONFIG_PATH
+    config = config or resolver_config_path()
     out = out or SOURCES_DIR
     if os.path.exists(out):
         shutil.rmtree(out)
@@ -111,7 +196,7 @@ def ensure_sources(config=None, out=None):
     tracks this repository's HEAD, which can advance between runs in the
     same workspace).
     """
-    config = config or CONFIG_PATH
+    config = config or resolver_config_path()
     out = out or SOURCES_DIR
     manifest_path = f"{out}/manifest.json"
     if os.path.exists(manifest_path):
@@ -403,7 +488,7 @@ def _jira_field_id(config_path=None):
     reads the consumer section of epic-creator's own resolver configuration,
     not the skill's manifest. Raises ValueError when it is not declared.
     """
-    config_path = config_path or CONFIG_PATH
+    config_path = config_path or resolver_config_path()
     try:
         config = yaml.safe_load(Path(config_path).read_text())
     except (OSError, yaml.YAMLError) as e:
@@ -493,8 +578,20 @@ def cmd_flag(args):
     print("on" if repository_mode() else "off")
 
 
+def _workload_arg(args):
+    """Read an optional `--workload <id>` from a command's arguments."""
+    if not args:
+        return None
+    if args[0] == "--workload" and len(args) == 2:
+        return args[1]
+    if args[0].startswith("--workload="):
+        return args[0].split("=", 1)[1]
+    raise ValueError(f"unexpected arguments: {' '.join(args)}")
+
+
 def cmd_load(args):
-    print(load_sources())
+    print(load_sources(
+        config=resolver_config_path(workload_id=_workload_arg(args))))
 
 
 def cmd_ensure_loaded(args):
@@ -506,8 +603,13 @@ def cmd_ensure_loaded(args):
     and no `self` source has advanced. Anything else reloads here, on the
     host, where the sources are reachable — never leaving the reload to a
     sandbox that cannot fetch.
+
+    The workload may be named with `--workload`, or left to FULLSEND_TASK;
+    either way the group comes from that workload's descriptor rather than
+    from a separate input.
     """
-    print(ensure_sources())
+    print(ensure_sources(
+        config=resolver_config_path(workload_id=_workload_arg(args))))
 
 
 def cmd_prepare(args):
@@ -560,7 +662,8 @@ def main(argv=None):
         return 1
     try:
         return handler(args) or 0
-    except (FlagError, SourceError, ResolutionError, ValueError, OSError) as e:
+    except (FlagError, GroupError, SourceError, ResolutionError, ValueError,
+            OSError) as e:
         # Same shape as the skill CLIs: ERROR [<kind>] for classified
         # failures, plain ERROR for the rest.
         kind = getattr(e, "kind", None)

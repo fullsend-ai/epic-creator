@@ -1,0 +1,47 @@
+schema_version: 1
+org: konflux
+group: konflux
+id: konflux-feature
+source:
+  project: KONFLUX
+  issue_type: Feature
+  # Konflux has no Strategy Creator writing a {key}-strategy.md attachment;
+  # Features carry their plan in the description.
+  content: description
+  skip_policy: child-epics
+  # PLACEHOLDER — not yet agreed with the Konflux team. The registry default
+  # is RHAI's upstream station's labels, which no KONFLUX Feature carries.
+  # This must be replaced with the label the Konflux team adopts before the
+  # workload is run against production tickets.
+  ready_labels: [konflux-epic-creator-ready]
+  handoff_type: konflux-feature
+  identity_fields: [jira_key]
+submission:
+  # Resolved per work item rather than fixed for the workload: a Konflux epic
+  # belongs to the project of the team that owns the repository the epic
+  # targets. KONFLUX is the intake and triage project, not where epics live —
+  # of the 36 teams in the group's ownership data, one names KONFLUX and the
+  # rest name their own. See fullsend ADR 0181 and epic-creator#184.
+  project:
+    # Resolved inside the group's pinned sources (ADR 0181: "declared
+    # source data, loaded and pinned by the same mechanism as ADR-0176's
+    # optional component mapping"), not a path in this repository.
+    via: skills/red-hat-konflux-teams/references/repository-projects.yaml
+    # Only for work items with no resolved repository. A resolved
+    # repository the map does not cover refuses the run instead.
+    default: KONFLUX
+planning:
+  # Policies are bound per document, and ADR 0166 states a family "names a
+  # policy set, not a group of workloads: any descriptor may reference any
+  # family". Only decompose.md actually differs — it names the canonical
+  # component list by path — so it is forked; the other four are identical
+  # and group-neutral, and are referenced from rhai/v1 rather than copied.
+  # Follow-up: let the policy name the component list through the
+  # descriptor's planning.components.file instead of hardcoding a path, and
+  # this fork disappears.
+  artifact_template: workloads/policies/rhai/v1/artifacts.md
+  scoring: workloads/policies/rhai/v1/scoring.yaml
+  decompose: workloads/policies/konflux/v1/decompose.md
+  review: workloads/policies/rhai/v1/review.md
+  revise: workloads/policies/rhai/v1/revise.md
+  components: {project: KONFLUX, file: .context/konflux-components.txt}

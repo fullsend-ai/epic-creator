@@ -92,7 +92,7 @@ class TestDescriptorDriven:
 
 
 class TestJql:
-    def test_search_filters_by_target_project_type_and_label(self):
+    def test_search_filters_by_parent_type_and_label_not_project(self):
         target = {"project": "MYSUB", "issue_type": "Story",
                   "created_label": "custom-created",
                   "processed_label": "x", "id_pattern": "y"}
@@ -112,7 +112,11 @@ class TestJql:
         finally:
             cleanup_epics.api_call_with_retry = monkeypatched
         jql = up.unquote(out["path"])
-        assert "project = MYSUB" in jql
         assert "issuetype = Story" in jql
         assert "labels = custom-created" in jql
         assert "parent = MYPROJ-1" in jql
+        # No project clause (ADR 0181): a strategy's epics are spread over
+        # every project its repositories map to, so filtering on the
+        # workload's single project would miss most of them and leave the
+        # strategy impossible to re-decompose cleanly.
+        assert "project =" not in jql

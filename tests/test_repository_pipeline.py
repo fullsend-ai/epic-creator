@@ -2,6 +2,7 @@
 """Tests for the RESOLVE_REPOSITORIES phase and the repository-mode flag (ADR-0176)."""
 import json
 import os
+import pathlib
 import sys
 
 import pytest
@@ -43,6 +44,15 @@ class TestFlag:
             repository_mode({FLAG: value})
 
 
+def _write_min_resolver_config(workdir):
+    """Minimal consumer config: repository mode now requires the Jira field
+    at init (ADR-0176: a missing field ID stops the run before resolution)."""
+    (workdir / "config").mkdir(exist_ok=True)
+    (workdir / "config/resolver.yaml").write_text(
+        "version: 1\ngroup: test\n"
+        "jira:\n  repository_url_field: customfield_10933\n")
+
+
 class TestInit:
     def test_flag_off_never_reads_resolver_config(self, workdir, monkeypatch):
         def fail(*a, **k):
@@ -67,6 +77,7 @@ class TestInit:
 
     def test_flag_on_loads_sources_at_init(self, workdir, monkeypatch):
         monkeypatch.setenv(FLAG, "true")
+        _write_min_resolver_config(workdir)
         monkeypatch.setattr(repository_resolution, "ensure_sources",
                             lambda: "tmp/repo-resolution/sources/manifest.json")
         state = _init(monkeypatch)
@@ -75,6 +86,7 @@ class TestInit:
 
     def test_flag_on_with_unloadable_sources_stops_the_run(self, workdir, monkeypatch,
                                                            capsys):
+        _write_min_resolver_config(workdir)
         from repository_resolution import SourceFetchError
 
         def fail():
@@ -940,3 +952,132 @@ class TestHarnessWiring:
     def test_pre_script_stops_on_malformed_flag(self, workdir):
         code, calls = self._pre_script(workdir, "yes")
         assert code != 0 and calls == []
+
+
+
+class TestGroupFromWorkload:
+    """The resolver config follows the selected workload's group.
+
+    The group is a property of the workload, not a separate input: the
+    descriptor already declares it, so nothing else has to be told.
+    """
+
+    def _registry(self, monkeypatch, mapping):
+        import workload
+        monkeypatch.setattr(workload, "load_registry",
+                            lambda *a, **k: mapping)
+
+    def test_no_workload_keeps_the_default_config(self, monkeypatch):
+        assert repository_resolution.resolver_config_path(env={}) == \
+            repository_resolution.CONFIG_PATH
+
+    def test_a_workload_with_no_group_keeps_the_default(self, monkeypatch):
+        self._registry(monkeypatch, {"rhaistrat-strategy": {"id": "x"}})
+        assert repository_resolution.resolver_config_path(
+            workload_id="rhaistrat-strategy", env={}) == \
+            repository_resolution.CONFIG_PATH
+
+    def test_the_workloads_group_selects_its_config(self, tmp_path,
+                                                    monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "config" / "konflux").mkdir(parents=True)
+        (tmp_path / "config" / "konflux" / "resolver.yaml").touch()
+        self._registry(monkeypatch,
+                       {"konflux-feature": {"group": "konflux"}})
+        assert repository_resolution.resolver_config_path(
+            workload_id="konflux-feature", env={}) == \
+            os.path.join("config", "konflux", "resolver.yaml")
+
+    def test_the_group_is_read_from_the_task_string(self, tmp_path,
+                                                    monkeypatch):
+        """On the host there is no pipeline state, so FULLSEND_TASK is
+        where the selected workload is named."""
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "config" / "konflux").mkdir(parents=True)
+        (tmp_path / "config" / "konflux" / "resolver.yaml").touch()
+        self._registry(monkeypatch,
+                       {"konflux-feature": {"group": "konflux"}})
+        env = {"FULLSEND_TASK": "/epic-decompose K-1 --workload konflux-feature"}
+        assert repository_resolution.resolver_config_path(env=env) == \
+            os.path.join("config", "konflux", "resolver.yaml")
+
+    def test_a_declared_group_with_no_config_fails_loudly(self, tmp_path,
+                                                          monkeypatch):
+        """Better than silently resolving against another group's sources."""
+        monkeypatch.chdir(tmp_path)
+        self._registry(monkeypatch, {"w": {"group": "nosuch"}})
+        with pytest.raises(repository_resolution.GroupError):
+            repository_resolution.resolver_config_path(workload_id="w",
+                                                       env={})
+
+    def test_an_unreadable_registry_falls_back(self, monkeypatch):
+        """At bootstrap an absent or broken registry is normal."""
+        import workload
+        def boom(*a, **k):
+            raise RuntimeError("no registry")
+        monkeypatch.setattr(workload, "load_registry", boom)
+        assert repository_resolution.resolver_config_path(
+            workload_id="anything", env={}) == \
+            repository_resolution.CONFIG_PATH
+
+    @pytest.mark.parametrize("bad", ["../etc", "a/b", "/abs", "Konflux",
+                                     "-lead", "kon flux"])
+    def test_group_name_cannot_escape_config(self, bad):
+        with pytest.raises(repository_resolution.GroupError):
+            repository_resolution.resolver_config_path(group=bad)
+
+    @pytest.mark.parametrize("task,want", [
+        ("/epic-decompose K-1 --workload konflux-feature", "konflux-feature"),
+        ("--workload=konflux-feature", "konflux-feature"),
+        ("/epic-decompose K-1", None),
+        ("", None),
+    ])
+    def test_task_string_parsing(self, task, want):
+        assert repository_resolution.workload_from_task(task) == want
+
+    def test_cli_accepts_both_workload_spellings(self):
+        assert repository_resolution._workload_arg(
+            ["--workload", "konflux-feature"]) == "konflux-feature"
+        assert repository_resolution._workload_arg(
+            ["--workload=konflux-feature"]) == "konflux-feature"
+        assert repository_resolution._workload_arg([]) is None
+        with pytest.raises(ValueError):
+            repository_resolution._workload_arg(["--nope"])
+
+
+
+class TestConsumerConfigValidatedBeforeResolution:
+    """ADR-0176: "a missing Jira field ID stops the run with an error",
+    before resolution starts — not at submission after every repository has
+    been resolved (epic-creator#185 point 5)."""
+
+    def test_missing_field_stops_init(self, workdir, monkeypatch, capsys):
+        monkeypatch.setenv(FLAG, "true")
+        (workdir / "config").mkdir(exist_ok=True)
+        (workdir / "config/resolver.yaml").write_text(
+            "version: 1\ngroup: konflux\n")  # no jira section
+
+        def must_not_run(*a, **k):
+            raise AssertionError("sources must not load before the config "
+                                 "is validated")
+        monkeypatch.setattr(repository_resolution, "ensure_sources",
+                            must_not_run)
+        with pytest.raises(SystemExit):
+            _init(monkeypatch)
+        err = capsys.readouterr().err
+        assert "repository_url_field" in err
+        assert "EPIC_CREATOR_REPOSITORY_MODE off" in err
+
+    def test_flag_off_does_not_require_the_field(self, workdir, monkeypatch):
+        """A group with no field can still run, just not in repository mode."""
+        (workdir / "config").mkdir(exist_ok=True)
+        (workdir / "config/resolver.yaml").write_text(
+            "version: 1\ngroup: konflux\n")
+        monkeypatch.setenv(FLAG, "false")
+        assert _init(monkeypatch)["repository_mode"] is False
+
+    def test_validate_consumer_config_returns_the_field(self, tmp_path):
+        cfg = tmp_path / "resolver.yaml"
+        cfg.write_text("jira:\n  repository_url_field: customfield_10933\n")
+        assert repository_resolution.validate_consumer_config(str(cfg)) == \
+            "customfield_10933"

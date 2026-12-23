@@ -395,6 +395,26 @@ def _sha256_file(path):
     return h.hexdigest()
 
 
+def _submission_map_fingerprint(workload_id):
+    """Digest of the repository -> project map a workload routes by, or None.
+
+    Returns None for a workload with a plain project, an unloadable registry,
+    or sources that are not present — the binding check reports a mismatch,
+    not an absence, so a run that never recorded one is not failed here.
+    """
+    if not workload_id:
+        return None
+    try:
+        import submission_project
+        from repository_resolution import SOURCES_DIR
+        from workload import load_registry
+        wl = load_registry().get(workload_id) or {}
+        declared = ((wl.get("submission") or {}).get("project"))
+        return submission_project.map_fingerprint(declared, SOURCES_DIR)
+    except Exception:
+        return None
+
+
 def check_binding(state, dry_run=False, artifacts_dir="artifacts"):
     """Re-check workload/policy/source digests at every boundary (ADR 0166).
 
@@ -427,6 +447,15 @@ def check_binding(state, dry_run=False, artifacts_dir="artifacts"):
         # or extra entry is as much a change as an altered digest.
         print("binding check: policy set changed", file=sys.stderr)
         return False
+    recorded_map = state.get("submission_map_digest")
+    if recorded_map:
+        current_map = _submission_map_fingerprint(wid)
+        if current_map != recorded_map:
+            print("binding check: the repository -> project map changed "
+                  "since this run started; re-fetch and re-plan rather than "
+                  "publishing against one version and reconciling against "
+                  "another", file=sys.stderr)
+            return False
     recorded = state.get("source_digests") or {}
     for sid, dg in recorded.items():
         src = f"{artifacts_dir}/strat-tasks/{sid}.md"
@@ -885,7 +914,8 @@ def cmd_init(args):
     # host pre-script already loaded them), so a broken config or an
     # unfetchable source stops the run before any work starts.
     from repository_resolution import (
-        FlagError, SourceError, ensure_sources, repository_mode)
+        FlagError, GroupError, SourceError, ensure_sources, repository_mode,
+        resolver_config_path, validate_consumer_config)
     try:
         repo_mode = repository_mode()
     except FlagError as e:
@@ -893,6 +923,19 @@ def cmd_init(args):
         sys.exit(2)  # configuration failure — same contract as verify.py
     manifest = None
     if repo_mode:
+        # ADR-0176: "a missing Jira field ID stops the run with an error",
+        # alongside a malformed declaration or an unfetchable source, and
+        # before resolution starts. Checked here rather than at submission,
+        # where it would surface only after every repository was resolved.
+        # The loader cannot check it: `jira` is epic-creator's consumer
+        # section and the skill's shipped schema knows nothing about it.
+        try:
+            validate_consumer_config(resolver_config_path())
+        except (GroupError, ValueError) as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            print("Either declare the field for this group, or run with "
+                  "EPIC_CREATOR_REPOSITORY_MODE off.", file=sys.stderr)
+            sys.exit(2)  # configuration failure — same contract as verify.py
         try:
             manifest = ensure_sources()
         except SourceError as e:
@@ -940,6 +983,13 @@ def cmd_init(args):
         state["resolution_manifest"] = manifest
     if workload_state:
         state.update(workload_state)
+        # Bind the routing map the way the descriptor and policies are bound
+        # (ADR 0181): a map that moves between planning and submission must
+        # refuse the run, not quietly route epics somewhere else.
+        fp = _submission_map_fingerprint(workload_state.get("workload_id"))
+        if fp:
+            state["submission_map_digest"] = fp
+            print(f"submission map digest={fp[:8]}", file=sys.stderr)
         print(f"workload={workload_state['workload_id']} digest={workload_state['workload_digest'][:8]}", file=sys.stderr)
     _save_state(state)
     print(f"Initialized pipeline state: batch_size={opts.batch_size}"
