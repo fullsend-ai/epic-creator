@@ -44,6 +44,15 @@ class TestFlag:
             repository_mode({FLAG: value})
 
 
+def _write_min_resolver_config(workdir):
+    """Minimal consumer config: repository mode now requires the Jira field
+    at init (ADR-0176: a missing field ID stops the run before resolution)."""
+    (workdir / "config").mkdir(exist_ok=True)
+    (workdir / "config/resolver.yaml").write_text(
+        "version: 1\ngroup: test\n"
+        "jira:\n  repository_url_field: customfield_10933\n")
+
+
 class TestInit:
     def test_flag_off_never_reads_resolver_config(self, workdir, monkeypatch):
         def fail(*a, **k):
@@ -68,6 +77,7 @@ class TestInit:
 
     def test_flag_on_loads_sources_at_init(self, workdir, monkeypatch):
         monkeypatch.setenv(FLAG, "true")
+        _write_min_resolver_config(workdir)
         monkeypatch.setattr(repository_resolution, "ensure_sources",
                             lambda: "tmp/repo-resolution/sources/manifest.json")
         state = _init(monkeypatch)
@@ -76,6 +86,7 @@ class TestInit:
 
     def test_flag_on_with_unloadable_sources_stops_the_run(self, workdir, monkeypatch,
                                                            capsys):
+        _write_min_resolver_config(workdir)
         from repository_resolution import SourceFetchError
 
         def fail():
@@ -996,3 +1007,40 @@ class TestGroupAwareConfigSelection:
                   / "scripts" / "bootstrap.sh").read_text()
         assert "EPIC_CREATOR_GROUP" in script
         assert "--group" in script
+
+
+class TestConsumerConfigValidatedBeforeResolution:
+    """ADR-0176: "a missing Jira field ID stops the run with an error",
+    before resolution starts — not at submission after every repository has
+    been resolved (epic-creator#185 point 5)."""
+
+    def test_missing_field_stops_init(self, workdir, monkeypatch, capsys):
+        monkeypatch.setenv(FLAG, "true")
+        (workdir / "config").mkdir(exist_ok=True)
+        (workdir / "config/resolver.yaml").write_text(
+            "version: 1\ngroup: konflux\n")  # no jira section
+
+        def must_not_run(*a, **k):
+            raise AssertionError("sources must not load before the config "
+                                 "is validated")
+        monkeypatch.setattr(repository_resolution, "ensure_sources",
+                            must_not_run)
+        with pytest.raises(SystemExit):
+            _init(monkeypatch)
+        err = capsys.readouterr().err
+        assert "repository_url_field" in err
+        assert "EPIC_CREATOR_REPOSITORY_MODE off" in err
+
+    def test_flag_off_does_not_require_the_field(self, workdir, monkeypatch):
+        """A group with no field can still run, just not in repository mode."""
+        (workdir / "config").mkdir(exist_ok=True)
+        (workdir / "config/resolver.yaml").write_text(
+            "version: 1\ngroup: konflux\n")
+        monkeypatch.setenv(FLAG, "false")
+        assert _init(monkeypatch)["repository_mode"] is False
+
+    def test_validate_consumer_config_returns_the_field(self, tmp_path):
+        cfg = tmp_path / "resolver.yaml"
+        cfg.write_text("jira:\n  repository_url_field: customfield_10933\n")
+        assert repository_resolution.validate_consumer_config(str(cfg)) == \
+            "customfield_10933"
