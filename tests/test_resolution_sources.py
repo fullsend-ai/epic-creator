@@ -810,3 +810,86 @@ class TestHintCheckAtLoad:
         assert "dropped_hint_keys" not in manifest
         [warning] = manifest["warnings"]
         assert "not checked" in warning
+
+
+
+class TestSharedRefResolvesOnce:
+    """Two sources on the same url and ref must land on the same commit
+    (epic-creator#185 point 6). A group whose architecture, mapping and
+    inventory all live in one repository hits this on every load."""
+
+    URL = "https://github.com/example/one-repo"
+
+    def _two_source_config(self):
+        return {
+            "version": 1, "group": "g",
+            "sources": [
+                {"id": "architecture", "url": self.URL, "ref": "main",
+                 "paths": ["docs/"], "role": "architecture"},
+                {"id": "mapping", "url": self.URL, "ref": "main",
+                 "paths": ["map.yaml"], "role": "mapping"}],
+            "repository_data": {"source": "architecture",
+                                "path": "docs/component-map.json",
+                                "host": "github.com"}}
+
+    def test_second_source_is_pinned_to_the_first_commit(self, tmp_path):
+        """The second fetch asks for the resolved commit, not the branch."""
+        repo = _make_repo(tmp_path / "remote",
+                          {"docs/a.md": "a", "map.yaml": "components: {}",
+                           "docs/component-map.json":
+                           '{"components": {"x": {"key": "x", '
+                           '"repo_org": "o", "repo_name": "x"}}}'})
+        head = _head(repo)
+        asked = []
+
+        def fetch(url, ref, paths, workdir, release=None):
+            asked.append(ref)
+            return repo, head
+
+        sources._load_into(self._two_source_config(), b"cfg",
+                           tmp_path / "out", str(tmp_path), fetch)
+        assert asked == ["main", head]
+
+    def test_a_ref_that_moves_mid_load_is_a_hard_error(self, tmp_path):
+        """If the server refuses a commit fetch and the branch has moved,
+        refuse rather than snapshot two halves from different commits."""
+        repo = _make_repo(tmp_path / "remote",
+                          {"docs/a.md": "a", "map.yaml": "components: {}",
+                           "docs/component-map.json":
+                           '{"components": {"x": {"key": "x", '
+                           '"repo_org": "o", "repo_name": "x"}}}'})
+        first = _head(repo)
+        (repo / "docs" / "a.md").write_text("moved")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", "move")
+        second = _head(repo)
+        shas = iter([first, second])
+
+        def fetch(url, ref, paths, workdir, release=None):
+            if ref != "main":
+                raise sources.SourceFetchError("server refuses commit fetch")
+            return repo, next(shas)
+
+        with pytest.raises(sources.SourceFetchError) as e:
+            sources._load_into(self._two_source_config(), b"cfg",
+                               tmp_path / "out", str(tmp_path), fetch)
+        assert "moved during the load" in str(e.value)
+
+    def test_different_urls_are_resolved_independently(self, tmp_path):
+        repo = _make_repo(tmp_path / "remote",
+                          {"docs/a.md": "a", "map.yaml": "components: {}",
+                           "docs/component-map.json":
+                           '{"components": {"x": {"key": "x", '
+                           '"repo_org": "o", "repo_name": "x"}}}'})
+        head = _head(repo)
+        asked = []
+
+        def fetch(url, ref, paths, workdir, release=None):
+            asked.append((url, ref))
+            return repo, head
+
+        config = self._two_source_config()
+        config["sources"][1]["url"] = "https://github.com/example/other"
+        sources._load_into(config, b"cfg", tmp_path / "out", str(tmp_path), fetch)
+        assert asked == [(self.URL, "main"),
+                         ("https://github.com/example/other", "main")]
