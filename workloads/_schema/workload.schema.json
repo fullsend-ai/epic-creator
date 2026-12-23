@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/fullsend-ai/epic-creator/workloads/_schema/workload.schema.json",
-  "title": "Epic Creator workload descriptor — ADR 0166, shared vocabulary aligned",
+  "title": "Epic Creator workload descriptor \u2014 ADR 0166, shared vocabulary aligned",
   "description": "One descriptor per workload. Overlapping keys adopt the shared vocabulary used by rfe-creator/strat-creator; Epic-Creator-only keys are planning + skip_policy: child-epics.",
   "type": "object",
   "required": [
@@ -50,7 +50,7 @@
         },
         "id_pattern": {
           "type": "string",
-          "description": "Shared vocab: inputs[].jira.key_prefixes — regex form, defaults to ^<project>-\\d+$",
+          "description": "Shared vocab: inputs[].jira.key_prefixes \u2014 regex form, defaults to ^<project>-\\d+$",
           "minLength": 1
         },
         "attachment_template": {
@@ -109,8 +109,37 @@
       ],
       "properties": {
         "project": {
-          "type": "string",
-          "minLength": 1
+          "description": "The tracker project generated issues are created in. A string names one project for the whole workload. An object resolves it per work item from the repository the epic was assigned (fullsend ADR 0181).",
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "from",
+                "via",
+                "default"
+              ],
+              "properties": {
+                "from": {
+                  "const": "repository"
+                },
+                "via": {
+                  "type": "string",
+                  "pattern": "^(?!.*\\.\\.)[A-Za-z0-9.][A-Za-z0-9./_-]*$",
+                  "description": "Path, inside the group's pinned resolver sources, to data mapping repository key to tracker project."
+                },
+                "default": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Destination for work items with no resolved repository. Not a catch-all: a resolved repository the map does not cover refuses the run."
+                }
+              }
+            }
+          ]
         },
         "issue_type": {
           "type": "string",

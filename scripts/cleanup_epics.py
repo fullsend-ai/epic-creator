@@ -75,9 +75,19 @@ def _resolve_target(workload):
 
 
 def _find_auto_children(server, user, token, strat_id, target):
-    """Find a strategy's auto-created children in its destination."""
+    """Find a strategy's auto-created children, wherever they were filed.
+
+    The project clause is dropped deliberately (fullsend ADR 0181): with a
+    per-epic destination a strategy's epics are spread across every project
+    its repositories map to, and filtering on the workload's single project
+    would find only the ones that happened to land there — leaving the rest
+    behind and the strategy impossible to re-decompose cleanly.
+
+    Parent plus the created label is already specific enough: the parent
+    scopes it to this strategy, and the label to issues this pipeline made.
+    """
     jql = urllib.parse.quote(
-        f"parent = {strat_id} AND project = {target['project']} "
+        f"parent = {strat_id} "
         f"AND issuetype = {target['issue_type']} "
         f"AND labels = {target['created_label']}"
     )
@@ -126,8 +136,7 @@ def cleanup_strategy(server, user, token, strat_id, target,
     """
     epics = _find_auto_children(server, user, token, strat_id, target)
     if not epics:
-        print(f"  No auto-created {target['issue_type']} issues found "
-              f"in {target['project']}")
+        print(f"  No auto-created {target['issue_type']} issues found")
         return 0, 0
 
     print(f"  Found {len(epics)} auto-created "
@@ -218,7 +227,11 @@ def main():
             parser.error(f"Invalid strategy ID for "
                          f"{target['id_pattern']}: {sid}")
 
-    print(f"Target: project={target['project']} "
+    # The project is informational now: the search is by parent and label
+    # across whatever projects the epics were filed in (ADR 0181).
+    declared = target['project']
+    where = declared if isinstance(declared, str) else "resolved per epic"
+    print(f"Target: project={where} "
           f"type={target['issue_type']} "
           f"label={target['created_label']}"
           + (f" (workload: {workload['id']})" if workload else " (legacy)"))

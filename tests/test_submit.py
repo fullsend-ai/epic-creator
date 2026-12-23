@@ -1940,3 +1940,71 @@ class TestRecheckContentFailureSkips:
         assert exc.value.code == 1
         create.assert_not_called()
         assert capsys.readouterr().err.count("Live source recheck") == 2
+
+
+class TestPerEpicDestination:
+    """fullsend ADR 0181: the destination follows the resolved repository."""
+
+    def _plan(self, keys):
+        return [{"epic_id": f"E{i:03d}", "title": f"t{i}", "priority": "Major",
+                 "component": None, "raw_component": "", "labels": [],
+                 "dependencies": [], "path": f"e{i}.md", "body": "",
+                 "jira_key": None, "repository_key": k,
+                 "repository_resolution": None}
+                for i, k in enumerate(keys, start=1)]
+
+    def test_scalar_workload_sends_every_epic_to_one_project(self, monkeypatch):
+        monkeypatch.setattr(submit_module, "_from_workload",
+                            lambda path, legacy: "RHAI"
+                            if path == ("submission", "project") else legacy)
+        plan = self._plan(["build-service", None])
+        assert submit_module._assign_projects(plan) == ["RHAI"]
+        assert [e["project"] for e in plan] == ["RHAI", "RHAI"]
+
+    def test_lookup_routes_each_epic_by_its_repository(self, tmp_path,
+                                                       monkeypatch):
+        refs = tmp_path / "arch" / "refs"
+        refs.mkdir(parents=True)
+        (refs / "map.yaml").write_text(
+            "repositories:\n  build-service: STONEBLD\n  konflux-ui: KFLUXUI\n")
+        declared = {"from": "repository", "via": "refs/map.yaml",
+                    "default": "KONFLUX"}
+        monkeypatch.setattr(submit_module, "_from_workload",
+                            lambda path, legacy: declared
+                            if path == ("submission", "project") else legacy)
+        plan = self._plan(["build-service", "konflux-ui", None])
+        dests = submit_module._assign_projects(plan, snapshot_root=str(tmp_path))
+        assert dests == ["KFLUXUI", "KONFLUX", "STONEBLD"]
+        assert [e["project"] for e in plan] == ["STONEBLD", "KFLUXUI",
+                                                "KONFLUX"]
+
+    def test_unmapped_repository_blocks_before_any_write(self, tmp_path,
+                                                         monkeypatch):
+        refs = tmp_path / "arch" / "refs"
+        refs.mkdir(parents=True)
+        (refs / "map.yaml").write_text("repositories:\n  known: STONEBLD\n")
+        declared = {"from": "repository", "via": "refs/map.yaml",
+                    "default": "KONFLUX"}
+        monkeypatch.setattr(submit_module, "_from_workload",
+                            lambda path, legacy: declared
+                            if path == ("submission", "project") else legacy)
+        with pytest.raises(submit_module.submission_project.ProjectResolutionError):
+            submit_module._assign_projects(self._plan(["ghost"]),
+                                    snapshot_root=str(tmp_path))
+
+    def test_destinations_fall_back_to_the_scalar_workload(self, monkeypatch):
+        """A plan that never went through _assign_projects still has one
+        answer under a scalar workload — and the pre-write checks must not
+        silently skip because the list came back empty."""
+        monkeypatch.setattr(submit_module, "_from_workload",
+                            lambda path, legacy: "RHAI"
+                            if path == ("submission", "project") else legacy)
+        assert submit_module._plan_destinations(self._plan([None])) == ["RHAI"]
+
+    def test_destinations_refuse_to_guess_under_a_lookup(self, monkeypatch):
+        declared = {"from": "repository", "via": "m.yaml", "default": "X"}
+        monkeypatch.setattr(submit_module, "_from_workload",
+                            lambda path, legacy: declared
+                            if path == ("submission", "project") else legacy)
+        with pytest.raises(ValueError):
+            submit_module._plan_destinations(self._plan([None]))

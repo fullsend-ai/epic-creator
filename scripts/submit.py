@@ -34,6 +34,7 @@ import yaml
 sys.stdout.reconfigure(line_buffering=True)
 
 sys.path.insert(0, os.path.dirname(__file__))
+import submission_project
 from artifact_utils import (
     read_frontmatter,
     read_frontmatter_validated,
@@ -320,10 +321,55 @@ def _build_plan(epics, valid_components):
             "path": path,
             "body": body,
             "jira_key": jira_key,
+            "repository_key": data.get("repository_key"),
             "repository_resolution": data.get("repository_resolution"),
         })
 
     return plan
+
+
+def _assign_projects(plan, snapshot_root=None):
+    """Set each entry's destination project (fullsend ADR 0181).
+
+    A scalar `submission.project` gives every epic the same destination, as
+    before. A lookup resolves per epic from the group's repository -> project
+    map, which is why this runs after repository resolution rather than
+    beside it. Fails closed: a resolved repository the map does not cover
+    stops the run here, before any Jira write.
+    """
+    declared = _from_workload(("submission", "project"), TARGET_PROJECT)
+    table = None
+    if submission_project.is_lookup(declared):
+        table = submission_project.load_map(declared, snapshot_root)
+    for entry in plan:
+        project, why = submission_project.resolve(
+            declared, entry.get("repository_key"), table, entry["epic_id"])
+        entry["project"] = project
+        if why.startswith("default"):
+            # Every use of the fallback is recorded (ADR 0181).
+            print(f"  NOTE: {entry['epic_id']} -> {project} — {why}",
+                  file=sys.stderr)
+    return submission_project.destinations(plan)
+
+
+def _plan_destinations(plan):
+    """Every project a plan will write to.
+
+    Falls back to the workload's single project when no entry carries an
+    assigned destination — a caller that skipped _assign_projects still has
+    exactly one answer. Under a lookup there is no answer, so refuse rather
+    than return nothing: an empty list would silently skip the pre-write
+    checks that run per destination.
+    """
+    assigned = submission_project.destinations(plan)
+    if assigned:
+        return assigned
+    declared = _from_workload(("submission", "project"), TARGET_PROJECT)
+    if submission_project.is_lookup(declared):
+        raise ValueError(
+            "plan has no assigned destinations and the workload resolves "
+            "them per repository; run _assign_projects before submitting")
+    return [declared]
 
 
 def _print_plan(plan, strat_id, dry_run):
@@ -347,6 +393,28 @@ def _print_plan(plan, strat_id, dry_run):
         print(f"\n  Resume: {already} already created, "
               f"{remaining} remaining")
     print()
+
+
+def _is_assignable(server, user, token, project, account_id):
+    """Whether account_id can be assigned issues in `project`.
+
+    A read-only check before the write. On any error the answer is "no":
+    dropping an assignee loses metadata a human can restore, while a failed
+    create stops the whole batch.
+    """
+    try:
+        users = api_call_with_retry(
+            server,
+            f"/user/assignable/search?project={project}&maxResults=200",
+            user, token)
+    except Exception as e:
+        print(f"  NOTE: could not check assignability in {project} "
+              f"({safe_error_message(e)}) — creating its epics unassigned",
+              file=sys.stderr)
+        return False
+    if not isinstance(users, list):
+        return False
+    return any(u.get("accountId") == account_id for u in users)
 
 
 def _get_strat_assignee(server, user, token, strat_id):
@@ -517,11 +585,50 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None, artifac
     """
     id_to_jira_key = {}
     errors = 0
-    # Submission destination resolves from the bound workload (ADR 0166);
-    # the constants are the legacy fallback.
-    project = _from_workload(("submission", "project"), TARGET_PROJECT)
+    # The destination is per epic (ADR 0181): _assign_projects sets it on
+    # every entry before this runs. Only the issue type is workload-wide.
     issue_type = _from_workload(("submission", "issue_type"),
                                 TARGET_ISSUE_TYPE)
+    declared = _from_workload(("submission", "project"), TARGET_PROJECT)
+    # A source triager is often not assignable in the team projects epics
+    # are routed to (ADR 0181). Checked once per project, not per epic, and
+    # an unassignable project drops the assignee rather than failing the
+    # create — _create_epics stops at the first error, so one project the
+    # reporter cannot be assigned in would otherwise halt the batch.
+    assignable_in = {}
+
+    def _assignee_for(project):
+        if assignee_id is None:
+            return None
+        if not submission_project.is_lookup(declared):
+            # One destination, the workload's own: today's behaviour, and
+            # no extra read per run for the groups that have always worked.
+            return assignee_id
+        if project not in assignable_in:
+            assignable_in[project] = _is_assignable(
+                server, user, token, project, assignee_id)
+            if not assignable_in[project]:
+                print(f"  NOTE: reporter is not assignable in {project} — "
+                      f"creating its epics unassigned", file=sys.stderr)
+        return assignee_id if assignable_in[project] else None
+
+    def _destination(entry):
+        """This epic's project, insisting on one under a lookup.
+
+        A caller that did not run _assign_projects still works when the
+        workload names a single project — there is only one answer. Under a
+        lookup there is no safe answer, so guessing is refused rather than
+        sending the epic somewhere plausible.
+        """
+        project = entry.get("project")
+        if project:
+            return project
+        if submission_project.is_lookup(declared):
+            raise ValueError(
+                f"{entry['epic_id']}: no destination assigned and the "
+                f"workload resolves it per repository; run _assign_projects "
+                f"before creating epics")
+        return declared
 
     # Seed with already-created epics from prior runs
     for entry in plan:
@@ -589,7 +696,8 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None, artifac
             try:
                 adopted = _reconcile_ambiguous_intent(
                     server, user, token, strat_id, epic_id, prior,
-                    project=project, artifacts_dir=artifacts_dir)
+                    project=_destination(entry),
+                    artifacts_dir=artifacts_dir)
             except JiraReadError as e:
                 print(f"  ERROR reconciling {epic_id}: {e}", file=sys.stderr)
                 errors += 1
@@ -612,7 +720,7 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None, artifac
         # recoverable instead of duplicate-prone.
         _journal_append(strat_id, {
             "stage": "intent", "strat_id": strat_id, "epic_id": epic_id,
-            "title": entry["title"], "project": project,
+            "title": entry["title"], "project": _destination(entry),
             "issue_type": issue_type, "parent": strat_id,
             "ts": _now_iso()}, artifacts_dir)
 
@@ -634,7 +742,7 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None, artifac
 
             jira_key = create_issue(
                 server, user, token,
-                project=project,
+                project=_destination(entry),
                 issue_type=issue_type,
                 summary=entry["title"],
                 description_adf=desc_adf,
@@ -642,7 +750,7 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None, artifac
                 labels=entry["labels"],
                 components=components,
                 parent_key=strat_id,
-                assignee_id=assignee_id,
+                assignee_id=_assignee_for(_destination(entry)),
                 retry_ambiguous=False,
                 extra_fields=extra_fields,
             )
@@ -889,47 +997,73 @@ def _attach_frontmatter(server, user, token, plan, id_to_jira_key):
 
 # ─── Repository mode (ADR-0176) ──────────────────────────────────────────────
 
-def _check_repository_field(server, user, token, field_id):
-    """Fail before any write unless field_id is a URL field on the Epic
-    create screen of the target project. Raises JiraReadError."""
-    def _createmeta_entries(path):
-        """Yield collection entries from a paginated createmeta endpoint."""
-        start = 0
-        pages = 0
-        while True:
-            # Retry like every other Jira read: a transient 429/503 during
-            # the pre-write check must not fail the submission.
-            page = api_call_with_retry(
-                server, f"{path}?startAt={start}&maxResults=100", user, token)
-            if not isinstance(page, dict):
-                raise JiraReadError(
-                    f"Jira metadata for {path} returned "
-                    f"{type(page).__name__} instead of an object.")
-            entries = next((page[k] for k in ("issueTypes", "fields", "values")
-                            if k in page), [])
-            if not isinstance(entries, list):
-                raise JiraReadError(
-                    f"Jira metadata for {path} returned a malformed collection.")
-            yield from entries
-            total = page.get("total")
-            start += len(entries)
-            if not entries or page.get("isLast") or \
-                    (total is not None and start >= total):
-                return
-            # A deployment whose pages never signal an end (no isLast, no
-            # total) must not loop forever.
-            pages += 1
-            if pages > 50:
-                raise JiraReadError(
-                    f"Jira metadata for {path} did not paginate to an end "
-                    f"after {pages} pages.")
+def _check_destination_creatable(server, user, token, project, issue_type):
+    """Fail before any write unless `issue_type` is creatable in `project`.
 
+    Create permission implies browse, so this also establishes that the
+    duplicate guard could have seen existing children there. Without it a
+    project the token cannot read looks empty, and
+    jira_utils.has_existing_epics reports "no children" for a strategy that
+    has some — then the strategy is re-decomposed and resubmitted
+    (fullsend ADR 0181).
+    """
+    for entry in _createmeta_entries(server, user, token,
+                                     f"/issue/createmeta/{project}/issuetypes"):
+        if entry.get("name") == issue_type:
+            return
+    raise JiraReadError(
+        f"{issue_type} is not creatable in {project}, so this run cannot "
+        f"place its epics there or see any it created before.")
+
+
+def _createmeta_entries(server, user, token, path):
+    """Yield collection entries from a paginated createmeta endpoint."""
+    start = 0
+    pages = 0
+    while True:
+        # Retry like every other Jira read: a transient 429/503 during
+        # the pre-write check must not fail the submission.
+        page = api_call_with_retry(
+            server, f"{path}?startAt={start}&maxResults=100", user, token)
+        if not isinstance(page, dict):
+            raise JiraReadError(
+                f"Jira metadata for {path} returned "
+                f"{type(page).__name__} instead of an object.")
+        entries = next((page[k] for k in ("issueTypes", "fields", "values")
+                        if k in page), [])
+        if not isinstance(entries, list):
+            raise JiraReadError(
+                f"Jira metadata for {path} returned a malformed collection.")
+        yield from entries
+        total = page.get("total")
+        start += len(entries)
+        if not entries or page.get("isLast") or \
+                (total is not None and start >= total):
+            return
+        # A deployment whose pages never signal an end (no isLast, no
+        # total) must not loop forever.
+        pages += 1
+        if pages > 50:
+            raise JiraReadError(
+                f"Jira metadata for {path} did not paginate to an end "
+                f"after {pages} pages.")
+
+
+def _check_repository_field(server, user, token, field_id, project=None):
+    """Fail before any write unless field_id is a URL field on the Epic
+    create screen of `project`. Raises JiraReadError.
+
+    `project` is passed per destination (ADR 0181): with a per-epic
+    destination there is no single target project to infer, and a field on
+    one project's screen says nothing about another's.
+    """
     epic = None
-    project = _from_workload(("submission", "project"), TARGET_PROJECT)
+    if project is None:
+        project = _from_workload(("submission", "project"), TARGET_PROJECT)
     issue_type = _from_workload(("submission", "issue_type"),
                                 TARGET_ISSUE_TYPE)
     for entry in _createmeta_entries(
-            f"/issue/createmeta/{project}/issuetypes"):
+            server, user, token, f"/issue/createmeta/{project}/issuetypes"):
         if entry.get("name") == issue_type:
             epic = entry
             break
@@ -937,6 +1071,7 @@ def _check_repository_field(server, user, token, field_id):
         raise JiraReadError(f"{issue_type} is not creatable in "
                             f"{project}.")
     for field in _createmeta_entries(
+            server, user, token,
             f"/issue/createmeta/{project}/issuetypes/{epic['id']}"):
         if field.get("fieldId") == field_id:
             custom = (field.get("schema") or {}).get("custom", "")
@@ -1287,12 +1422,32 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
         repo_fields = {e["repository"]["field_id"] for e in plan
                        if e.get("repository")}
         if not failure:
-            # The same field needs one create-screen check per run, not
-            # one per strategy.
+            # One create-screen check per (field, destination) per run.
+            # With a per-epic destination (ADR 0181) a field verified on one
+            # project's screen says nothing about another's, so every
+            # project this plan will write to is checked before the first
+            # create.
             checked = checked_fields if checked_fields is not None else set()
-            for field_id in repo_fields - checked:
-                _check_repository_field(server, user, token, field_id)
-                checked.add(field_id)
+            declared = _from_workload(("submission", "project"),
+                                      TARGET_PROJECT)
+            issue_type = _from_workload(("submission", "issue_type"),
+                                        TARGET_ISSUE_TYPE)
+            for project in _plan_destinations(plan):
+                # Under a lookup the epics go somewhere the workload does
+                # not name, so establish the run can create there at all —
+                # and therefore could have seen existing children there —
+                # before the first write.
+                if (submission_project.is_lookup(declared)
+                        and ("creatable", project) not in checked):
+                    _check_destination_creatable(server, user, token,
+                                                 project, issue_type)
+                    checked.add(("creatable", project))
+                for field_id in repo_fields:
+                    if (field_id, project) in checked:
+                        continue
+                    _check_repository_field(server, user, token, field_id,
+                                            project=project)
+                    checked.add((field_id, project))
     except (JiraReadError, OSError, ValueError, http.client.HTTPException) as e:
         failure = safe_error_message(e)
     if failure:
@@ -1556,6 +1711,20 @@ def main():
                       file=sys.stderr)
                 total_errors += 1
                 continue
+        # The destination follows the resolved repository (ADR 0181), so this
+        # runs after resolution. Fails closed before any Jira write.
+        try:
+            from repository_resolution import SOURCES_DIR
+            dests = _assign_projects(plan, snapshot_root=SOURCES_DIR)
+        except submission_project.ProjectResolutionError as e:
+            print(f"  ERROR: Submission blocked for {strat_id}: {e}",
+                  file=sys.stderr)
+            print(f"  No Jira writes were made for {strat_id}.",
+                  file=sys.stderr)
+            total_errors += 1
+            continue
+        if len(dests) > 1:
+            print(f"  Destinations: {', '.join(dests)}")
         _print_plan(plan, strat_id, args.dry_run)
 
         # Execute submission
