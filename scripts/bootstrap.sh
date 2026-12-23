@@ -14,6 +14,10 @@
 #   3. The RHAI component list. Skipped when EPIC_SKIP_COMPONENT_FETCH is set,
 #      i.e. a launcher that pre-provisioned it.
 #
+# EPIC_CREATOR_GROUP selects which configuration group's resolver config step
+# 1 reads (config/<group>/resolver.yaml). Unset means the default
+# config/resolver.yaml, which is every run today.
+#
 # Safe to run repeatedly: every step reuses what is already valid.
 set -euo pipefail
 
@@ -31,7 +35,16 @@ case "${EPIC_CREATOR_REPOSITORY_MODE:-}" in
     # whose sandbox has no network) owns this step: skip it rather than
     # re-validating or reloading into an offline fetch.
     if [ -z "${EPIC_SKIP_BOOTSTRAP:-}" ]; then
-      python3 scripts/repository_resolution.py ensure-loaded
+      # The configuration group is named on the host, the same way the
+      # repository-mode flag is: this runs before the sandbox exists, so
+      # before any workload is bound and before a descriptor could name it.
+      # Unset means the default single-group configuration.
+      if [ -n "${EPIC_CREATOR_GROUP:-}" ]; then
+        python3 scripts/repository_resolution.py ensure-loaded \
+          --group "${EPIC_CREATOR_GROUP}"
+      else
+        python3 scripts/repository_resolution.py ensure-loaded
+      fi
     fi
     ;;
   *)

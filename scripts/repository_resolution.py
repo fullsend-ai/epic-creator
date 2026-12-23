@@ -57,10 +57,55 @@ from sources import (  # noqa: E402,F401
 )
 
 FLAG = "EPIC_CREATOR_REPOSITORY_MODE"
+GROUP_ENV = "EPIC_CREATOR_GROUP"
+# The default single-group configuration. A group named on the host selects
+# config/<group>/resolver.yaml instead; see resolver_config_path().
 CONFIG_PATH = "config/resolver.yaml"
+GROUP_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 # Marker string inside the warning comment submit.py leaves on unresolved
 # epics; its presence is how a re-run recognizes its own earlier warning.
 COMMENT_MARKER = "Repository resolution (epic-creator): unresolved"
+
+
+class GroupError(ValueError):
+    """The configuration group name is unusable."""
+
+
+def group_name(env=None):
+    """The configuration group named on the host, or None.
+
+    Delivered the same way the repository-mode flag is: an env.runner
+    variable that reaches the host pre-script before the sandbox exists,
+    which is where the sources are loaded and before any workload is bound.
+    """
+    value = (os.environ if env is None else env).get(GROUP_ENV, "").strip()
+    if not value:
+        return None
+    if not GROUP_RE.match(value):
+        raise GroupError(
+            f"{GROUP_ENV} must match {GROUP_RE.pattern}, got {value!r}")
+    return value
+
+
+def resolver_config_path(group=None, env=None):
+    """The resolver configuration this run should read.
+
+    An explicit group wins, then %s from the environment, then the default
+    single-group file. A group name is restricted to a flat lowercase slug,
+    so it cannot escape config/.
+    """ % GROUP_ENV
+    group = group or group_name(env)
+    if not group:
+        return CONFIG_PATH
+    if not GROUP_RE.match(group):
+        raise GroupError(
+            f"configuration group must match {GROUP_RE.pattern}, "
+            f"got {group!r}")
+    path = os.path.join("config", group, "resolver.yaml")
+    if not os.path.exists(path):
+        raise GroupError(
+            f"configuration group {group!r} has no {path}")
+    return path
 
 
 class FlagError(ValueError):
@@ -89,7 +134,7 @@ def load_sources(config=None, out=None):
     Paths default at call time (not definition time), so a test or caller
     rebinding CONFIG_PATH/SOURCES_DIR on this module is honored.
     """
-    config = config or CONFIG_PATH
+    config = config or resolver_config_path()
     out = out or SOURCES_DIR
     if os.path.exists(out):
         shutil.rmtree(out)
@@ -111,7 +156,7 @@ def ensure_sources(config=None, out=None):
     tracks this repository's HEAD, which can advance between runs in the
     same workspace).
     """
-    config = config or CONFIG_PATH
+    config = config or resolver_config_path()
     out = out or SOURCES_DIR
     manifest_path = f"{out}/manifest.json"
     if os.path.exists(manifest_path):
@@ -403,7 +448,7 @@ def _jira_field_id(config_path=None):
     reads the consumer section of epic-creator's own resolver configuration,
     not the skill's manifest. Raises ValueError when it is not declared.
     """
-    config_path = config_path or CONFIG_PATH
+    config_path = config_path or resolver_config_path()
     try:
         config = yaml.safe_load(Path(config_path).read_text())
     except (OSError, yaml.YAMLError) as e:
@@ -493,8 +538,19 @@ def cmd_flag(args):
     print("on" if repository_mode() else "off")
 
 
+def _group_arg(args):
+    """Read an optional `--group <name>` from a command's arguments."""
+    if not args:
+        return None
+    if args[0] == "--group" and len(args) == 2:
+        return args[1]
+    if args[0].startswith("--group="):
+        return args[0].split("=", 1)[1]
+    raise ValueError(f"unexpected arguments: {' '.join(args)}")
+
+
 def cmd_load(args):
-    print(load_sources())
+    print(load_sources(config=resolver_config_path(_group_arg(args))))
 
 
 def cmd_ensure_loaded(args):
@@ -506,8 +562,12 @@ def cmd_ensure_loaded(args):
     and no `self` source has advanced. Anything else reloads here, on the
     host, where the sources are reachable — never leaving the reload to a
     sandbox that cannot fetch.
+
+    The group may be named with `--group`, or through the environment; both
+    reach the host pre-script before any workload is bound, which is the only
+    point at which this runs.
     """
-    print(ensure_sources())
+    print(ensure_sources(config=resolver_config_path(_group_arg(args))))
 
 
 def cmd_prepare(args):
@@ -560,7 +620,8 @@ def main(argv=None):
         return 1
     try:
         return handler(args) or 0
-    except (FlagError, SourceError, ResolutionError, ValueError, OSError) as e:
+    except (FlagError, GroupError, SourceError, ResolutionError, ValueError,
+            OSError) as e:
         # Same shape as the skill CLIs: ERROR [<kind>] for classified
         # failures, plain ERROR for the rest.
         kind = getattr(e, "kind", None)
