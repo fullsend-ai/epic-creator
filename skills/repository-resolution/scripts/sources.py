@@ -540,16 +540,16 @@ def snapshot(git_dir, sha, paths, dest):
     for entry in entries:
         meta, rel = entry.split("\t", 1)
         mode, kind, obj = meta.split()
-        if kind != "blob" or mode not in ("100644", "100755", "120000",
-                                           "160000"):
+        if kind == "commit":
+            # A submodule reference (git ls-tree mode 160000): a commit
+            # pointer with no snapshot content. Skip it entirely.
+            continue
+        if kind != "blob" or mode not in ("100644", "100755", "120000"):
             raise SourceConfigError(
                 f"declared paths contain a non-regular file: {rel} ({mode})")
-        if mode in ("120000", "160000"):
-            # A symlink or submodule reference: neither carries snapshot
-            # content (the sparse checkout materializes symlinks; a
-            # submodule is a commit pointer). Skip the content hash and
-            # the found-path marking — the parent path is still found
-            # through its regular files.
+        if mode == "120000":
+            # A symlink: git materializes it in the sparse checkout.
+            # Skip the content hash — the link carries no content.
             # A symlink: git materializes it in the sparse checkout as
             # a link to its target. Include it in the snapshot (the
             # target may be outside the declared paths, but the link
