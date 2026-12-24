@@ -291,8 +291,14 @@ class _JiraAttachmentRedirectHandler(urllib.request.HTTPRedirectHandler):
         if redirected is None:
             return None
         if source_origin != target_origin:
-            for name in ("Authorization", "Cookie", "Proxy-Authorization"):
-                redirected.remove_header(name)
+            sensitive_headers = {
+                "authorization", "cookie", "proxy-authorization",
+            }
+            stored_headers = set(redirected.headers) | set(
+                redirected.unredirected_hdrs)
+            for name in stored_headers:
+                if name.lower() in sensitive_headers:
+                    redirected.remove_header(name)
         return redirected
 
 
