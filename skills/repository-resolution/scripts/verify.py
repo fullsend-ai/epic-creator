@@ -68,7 +68,7 @@ def _check_citation(manifest, root, evidence, where):
     source = sources.get(evidence["source"])
     if source is None or source["role"] != "architecture":
         return (f"{where}: source {evidence['source']!r} is not an architecture "
-                "source; only the architecture context can justify an assignment")
+                "source; only architecture sources can justify an assignment")
     try:
         rel = canonical_path(evidence["path"])
     except SourceConfigError:

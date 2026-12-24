@@ -360,6 +360,174 @@ class TestReReviewAfterUnchangedRevision:
         assert self._run_loop(workdir, state, FAIL) == (1, 1)
 
 
+class TestResolverGroupSkillInjection:
+    """Review finding: the group reading manual must reach the resolver —
+    RESOLVE_REPOSITORIES has no policy_stage, so GROUP_SKILL_FILE needs
+    its own injection in repository mode."""
+
+    def _next_action(self, workdir, state, monkeypatch):
+        import pipeline_state as ps
+        monkeypatch.setattr(ps, "_run_script", lambda cmd: None)
+        ps._save_state(state)
+        (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            ps.cmd_next_action([])
+        return yaml.safe_load(buf.getvalue())
+
+    def test_resolve_phase_carries_group_skill_file(self, workdir, monkeypatch):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"), workdir / "workloads")
+        shutil.copytree(os.path.join(repo, "skills"), workdir / "skills")
+        shutil.copytree(os.path.join(repo, "scripts"), workdir / "scripts")
+        from workload import load_registry, policy_digests
+        wl = load_registry()["rhaistrat-strategy"]
+        out = self._next_action(workdir, {
+            "phase": "RESOLVE_REPOSITORIES",
+            "repository_mode": True,
+            "workload_id": "rhaistrat-strategy",
+            "workload_version": wl["version"],
+            "workload_digest": wl["_digest"],
+            "workload_policies": policy_digests(wl),
+            "source_digests": {}}, monkeypatch)
+        assert ("GROUP_SKILL_FILE=skills/rhai-group/SKILL.md"
+                in out["agents"][0]["vars"])
+
+    def test_resolve_phase_without_repository_mode_has_no_group_skill(
+            self, workdir, monkeypatch):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"), workdir / "workloads")
+        shutil.copytree(os.path.join(repo, "scripts"), workdir / "scripts")
+        out = self._next_action(workdir, {
+            "phase": "RESOLVE_REPOSITORIES",
+            "repository_mode": False,
+            "source_digests": {}}, monkeypatch)
+        assert "GROUP_SKILL_FILE" not in out["agents"][0]["vars"]
+
+
+class TestAutoSelectionGroupMismatch:
+    """Review finding (round 3): a first-fetch auto-selection that names
+    a different group's skill than the loaded snapshots must fail closed,
+    not bind one group's manual to another group's snapshots."""
+
+    def _two_groups(self, workdir):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"), workdir / "workloads")
+        for name in ("rhai-group", "other-group"):
+            shutil.copytree(
+                os.path.join(repo, "skills", "rhai-group"),
+                workdir / "skills" / name)
+        raw = (workdir / "workloads/rhai-initiative.yaml").read_text()
+        variant = (raw
+                   .replace("id: rhai-initiative", "id: other-group")
+                   .replace("issue_type: Initiative", "issue_type: Other")
+                   .replace("skills/rhai-group/SKILL.md",
+                            "skills/other-group/SKILL.md"))
+        (workdir / "workloads/other-group.yaml").write_text(variant)
+
+    def _state(self, workdir, wid=None):
+        st = {"phase": "FETCH", "repository_mode": True}
+        if wid:
+            st["workload_id"] = wid
+        return st
+
+    def test_auto_select_of_other_group_refuses(self, workdir, monkeypatch):
+        import json
+        self._two_groups(workdir)
+        pipeline_state._save_state(self._state(workdir))
+        # manifest loaded from the default rhai declaration
+        os.makedirs("tmp/repo-resolution/sources", exist_ok=True)
+        with open("tmp/repo-resolution/sources/manifest.json", "w") as f:
+            json.dump({"config_path": "skills/rhai-group/SKILL.md"}, f)
+        with pytest.raises(SystemExit, match="Restart the run"):
+            pipeline_state.bind_workload("other-group")
+
+    def test_auto_select_of_same_group_binds(self, workdir, monkeypatch):
+        import json
+        self._two_groups(workdir)
+        pipeline_state._save_state(self._state(workdir))
+        os.makedirs("tmp/repo-resolution/sources", exist_ok=True)
+        with open("tmp/repo-resolution/sources/manifest.json", "w") as f:
+            json.dump({"config_path": "skills/rhai-group/SKILL.md"}, f)
+        assert pipeline_state.bind_workload("rhai-initiative") == "rhai-initiative"
+
+    def test_no_manifest_binds_freely(self, workdir, monkeypatch):
+        self._two_groups(workdir)
+        pipeline_state._save_state(self._state(workdir))
+        assert pipeline_state.bind_workload("other-group") == "other-group"
+
+
+class TestInitWorkloadSourceSelection:
+    """Review finding: init --workload must load the selected workload's
+    declaration, not the previous run's or the default — real once a
+    second group skill exists."""
+
+    def _registry_with_two_groups(self, workdir):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        for name in ("rhai-group", "other-group"):
+            shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                            workdir / "skills" / name)
+        raw = (workdir / "workloads/rhai-initiative.yaml").read_text()
+        variant = (raw
+                   .replace("id: rhai-initiative", "id: other-group")
+                   .replace("issue_type: Initiative", "issue_type: Other")
+                   .replace("skills/rhai-group/SKILL.md",
+                            "skills/other-group/SKILL.md"))
+        (workdir / "workloads/other-group.yaml").write_text(variant)
+
+    def _init(self, workdir, monkeypatch, *args):
+        recorded = {}
+        import repository_resolution
+        monkeypatch.setattr(
+            repository_resolution, "repository_mode", lambda env=None: True)
+        monkeypatch.setattr(
+            repository_resolution, "ensure_sources",
+            lambda config=None: recorded.update(config=config)
+                                 or "tmp/repo-resolution/sources/manifest.json")
+        pipeline_state.cmd_init(["--workload", *args])
+        return recorded.get("config")
+
+    def test_init_loads_the_selected_workloads_skill(self, workdir,
+                                                      monkeypatch):
+        self._registry_with_two_groups(workdir)
+        config = self._init(workdir, monkeypatch, "other-group")
+        assert config == "skills/other-group/SKILL.md"
+
+    def test_init_selection_beats_a_previous_workload_state(self, workdir,
+                                                            monkeypatch):
+        """A previous run's persisted state must not leak its declaration
+        into a run that explicitly selects another workload."""
+        self._registry_with_two_groups(workdir)
+        (workdir / "tmp/pipeline-state.yaml").write_text(
+            yaml.safe_dump({"workload_id": "rhai-initiative"}))
+        config = self._init(workdir, monkeypatch, "other-group")
+        assert config == "skills/other-group/SKILL.md"
+
+    def test_init_without_workload_keeps_the_default_path(self, workdir,
+                                                          monkeypatch):
+        """No --workload: source selection resolves as before (task flag,
+        previous state, or the default declaration) — config stays None."""
+        self._registry_with_two_groups(workdir)
+        recorded = {}
+        import repository_resolution
+        monkeypatch.setattr(
+            repository_resolution, "repository_mode", lambda env=None: True)
+        monkeypatch.setattr(
+            repository_resolution, "ensure_sources",
+            lambda config=None: recorded.update(config=config)
+                                 or "tmp/repo-resolution/sources/manifest.json")
+        pipeline_state.cmd_init([])
+        assert recorded.get("config") is None
+
+
 class TestPolicyFileInjection:
     """ADR 0166: dispatch binds POLICY_FILE from the bound descriptor."""
 
@@ -381,11 +549,18 @@ class TestPolicyFileInjection:
         assert ("POLICY_FILE=workloads/policies/rhai/v1/decompose.md"
                 in out["agents"][0]["vars"])
 
+    def test_decompose_wave_carries_group_skill_file(self, workdir):
+        out = self._next_action(workdir, {"phase": "DECOMPOSE"})
+        assert ("GROUP_SKILL_FILE=skills/rhai-group/SKILL.md"
+                in out["agents"][0]["vars"])
+
     def test_bound_workload_resolves_its_policy(self, workdir):
         import shutil
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
                         workdir / "workloads")
+        shutil.copytree(os.path.join(repo, "skills"),
+                        workdir / "skills")
         # Binding before dispatch (qodo #1): a bound run's next-action
         # verifies its saved binding first, so the synthetic state needs
         # the same full record init --workload writes.
@@ -401,6 +576,52 @@ class TestPolicyFileInjection:
         assert ("POLICY_FILE=workloads/policies/rhai/v1/decompose.md"
                 in out["agents"][0]["vars"])
 
+    def test_bound_workload_resolves_its_group_skill(self, workdir):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"), workdir / "workloads")
+        shutil.copytree(os.path.join(repo, "skills"), workdir / "skills")
+        shutil.copytree(workdir / "skills" / "rhai-group",
+                        workdir / "skills" / "other-group")
+        raw = (workdir / "workloads/rhai-initiative.yaml").read_text()
+        variant = (raw
+                   .replace("id: rhai-initiative", "id: other-group")
+                   .replace("issue_type: Initiative", "issue_type: Other")
+                   .replace("skills/rhai-group/SKILL.md",
+                            "skills/other-group/SKILL.md"))
+        (workdir / "workloads/other-group.yaml").write_text(variant)
+        from workload import load_registry, policy_digests
+        wl = load_registry()["other-group"]
+        out = self._next_action(workdir, {
+            "phase": "DECOMPOSE",
+            "workload_id": "other-group",
+            "workload_version": wl["version"],
+            "workload_digest": wl["_digest"],
+            "workload_policies": policy_digests(wl),
+            "source_digests": {}})
+        assert ("GROUP_SKILL_FILE=skills/other-group/SKILL.md"
+                in out["agents"][0]["vars"])
+
+    def test_bound_workload_without_group_skill_stops_dispatch(self, workdir):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"), workdir / "workloads")
+        shutil.copytree(os.path.join(repo, "skills"),
+                        workdir / "skills")
+        path = workdir / "workloads/rhai-initiative.yaml"
+        path.write_text(path.read_text().replace(
+            "group_skill: skills/rhai-group/SKILL.md\n", ""))
+        from workload import load_registry, policy_digests
+        wl = load_registry()["rhai-initiative"]
+        with pytest.raises(SystemExit, match="has no group_skill"):
+            self._next_action(workdir, {
+                "phase": "DECOMPOSE",
+                "workload_id": "rhai-initiative",
+                "workload_version": wl["version"],
+                "workload_digest": wl["_digest"],
+                "workload_policies": policy_digests(wl),
+                "source_digests": {}})
+
     def test_changed_policy_refuses_dispatch_before_waves(self, workdir):
         """qodo #1 regression: a policy file edited mid-run must stop
         dispatch itself — not launch one more wave under the changed
@@ -409,6 +630,8 @@ class TestPolicyFileInjection:
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
                         workdir / "workloads")
+        shutil.copytree(os.path.join(repo, "skills"),
+                        workdir / "skills")
         from workload import load_registry, policy_digests
         wl = load_registry()["rhai-initiative"]
         import pipeline_state as ps
@@ -435,6 +658,8 @@ class TestPolicyFileInjection:
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
                         workdir / "workloads")
+        shutil.copytree(os.path.join(repo, "skills"),
+                        workdir / "skills")
         # A workload id not in the registry must stop dispatch, not
         # silently launch agents against an unknown policy.
         with pytest.raises(SystemExit):
@@ -458,6 +683,8 @@ class TestRoutingGate:
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
                         workdir / "workloads")
+        shutil.copytree(os.path.join(repo, "skills"),
+                        workdir / "skills")
         strict = (workdir / "workloads/rhai-initiative.yaml").read_text()
         strict = strict.replace("id: rhai-initiative", "id: strict-workload")
         strict = strict.replace("issue_type: Initiative", "issue_type: Strict")
@@ -568,6 +795,8 @@ class TestBatchStartPurge:
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
                         workdir / "workloads")
+        shutil.copytree(os.path.join(repo, "skills"),
+                        workdir / "skills")
         (workdir / "tmp/pipeline-batch-1-ids.txt").write_text(
             "RHAISTRAT-1\nRHAISTRAT-2\nRHAISTRAT-3\n")
         self._strat(workdir, "RHAISTRAT-1", workload_id="rhaistrat-strategy")
@@ -593,6 +822,8 @@ class TestBatchStartPurge:
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
                         workdir / "workloads")
+        shutil.copytree(os.path.join(repo, "skills"),
+                        workdir / "skills")
         (workdir / "tmp/pipeline-batch-1-ids.txt").write_text("RHAISTRAT-1\n")
         self._strat(workdir, "RHAISTRAT-1", workload_id="rhaistrat-strategy")
         for rel in ("artifacts/epic-tasks/RHAISTRAT-1-E001.md",
@@ -615,6 +846,8 @@ class TestBindingStrictness:
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
                         workdir / "workloads")
+        shutil.copytree(os.path.join(repo, "skills"),
+                        workdir / "skills")
         from workload import load_registry, policy_digests
         wl = load_registry()["rhai-initiative"]
         policies = policy_digests(wl)
@@ -634,6 +867,8 @@ class TestBindingStrictness:
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
                         workdir / "workloads")
+        shutil.copytree(os.path.join(repo, "skills"),
+                        workdir / "skills")
         from workload import load_registry, policy_digests
         wl = load_registry()["rhai-initiative"]
         (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
@@ -660,6 +895,8 @@ class TestBindingStrictness:
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
                         workdir / "workloads")
+        shutil.copytree(os.path.join(repo, "skills"),
+                        workdir / "skills")
         from workload import load_registry, policy_digests
         wl = load_registry()["rhai-initiative"]
         (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")

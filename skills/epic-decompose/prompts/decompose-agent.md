@@ -1,6 +1,7 @@
 # Decompose Strategy Agent
 
 Policy: $POLICY_FILE (from workload descriptor — read and follow it). If unset (out-of-pipeline invocation), the legacy policy is `workloads/policies/rhai/v1/decompose.md`.
+Group skill: $GROUP_SKILL_FILE (how to read this group's architecture context — what each source holds, and what "in platform" means for this group). If unset (out-of-pipeline invocation), the legacy group skill is `skills/rhai-group/SKILL.md`.
 
 You are decomposing a single strategy into an implementation epic DAG. Do all work autonomously without asking questions.
 
@@ -16,7 +17,10 @@ The full decomposition procedure — triage, strategy parsing, the
 component graph, HLR mapping, DAG construction, epic classification,
 AI-implementability signals, acceptance criteria, and artifact
 generation — is workload policy: read `$POLICY_FILE` and follow it
-exactly, including its component-name constraint. Artifact layout,
+exactly, including its component-name constraint. Reading rules for
+this group's architecture context — what each source holds and what
+"in platform" means — are in `$GROUP_SKILL_FILE`; follow them when
+applying the policy's component checks. Artifact layout,
 naming, and frontmatter tooling rules are in
 `$ARTIFACT_TEMPLATE`. This prompt is the station shell: variables, security,
 and repository-mode mechanics only.

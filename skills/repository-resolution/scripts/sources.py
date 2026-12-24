@@ -2,8 +2,8 @@
 """Load the declared sources of a repository-resolution configuration.
 
 Usage:
-    python3 sources.py validate --config config/resolver.yaml
-    python3 sources.py load --config config/resolver.yaml --out <dir>
+    python3 sources.py validate --config <group-skill>/SKILL.md
+    python3 sources.py load --config <group-skill>/SKILL.md --out <dir>
 
 `validate` checks the configuration only; nothing is fetched.
 
@@ -58,7 +58,10 @@ import yaml
 MANIFEST_NAME = "manifest.json"
 SELF = "self"
 SELF_REF = "HEAD"
-ROLE_LIMITS = {"architecture": (1, 1), "mapping": (0, 1), "inventory": (0, 1)}
+# A group may declare several architecture sources (ADR 0184): a group
+# whose knowledge spans repositories declares each of them, and evidence
+# may be cited from any.
+ROLE_LIMITS = {"architecture": (1, None), "mapping": (0, 1), "inventory": (0, 1)}
 _FULL_SHA_LEN = 40
 RELEASE_TOKEN = "{release}"
 _RELEASE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -80,29 +83,98 @@ class SourceFetchError(SourceError):
 
 # --- configuration -----------------------------------------------------------
 
+# Keys a SKILL.md frontmatter carries for the skill itself (fullsend ADR
+# 0184). They are not part of the source declaration, so the loader strips
+# them before validation rather than teaching every schema about them.
+SKILL_ONLY_KEYS = frozenset(("name", "description", "allowed-tools"))
+
+
+def _read_frontmatter(config_path):
+    """Parse a SKILL.md frontmatter block. Returns the frontmatter's
+    YAML text, or None for a file without frontmatter.
+
+    A group skill (ADR 0184) carries the source declaration in its
+    frontmatter and the reading manual in its body; the loader reads only
+    the frontmatter.
+    """
+    try:
+        text = Path(config_path).read_text(encoding="utf-8")
+    except OSError as e:
+        raise SourceConfigError(f"cannot read {config_path}: {e.strerror}") from e
+    # Delimiters are complete lines ('---' alone on a line), not
+    # substrings: a YAML value like description: "before---after" must
+    # not truncate the frontmatter (review rounds 4-6).
+    lines = text.split("\n")
+    if not lines or lines[0].rstrip() != "---":
+        return None
+    for i in range(1, len(lines)):
+        if lines[i].rstrip() == "---":
+            frontmatter = "\n".join(lines[1:i])
+            remainder = "\n".join(lines[i + 1:])
+            if not remainder.strip():
+                # A closer with nothing after it: plain YAML wrapped in
+                # document separators, not a skill — read whole.
+                return None
+            return frontmatter
+    # No closer: plain YAML with a leading document separator, not a
+    # broken skill — the plain-YAML path parses the whole file.
+    return None
+
+
 def read_config(config_path, schema_path=None):
-    """Read and validate the configuration. Returns (config, raw_bytes)."""
+    """Read and validate the configuration. Returns (config, raw_bytes).
+
+    The configuration is either a YAML file (the resolver configuration of
+    ADR-0176) or a group skill (ADR 0184): a SKILL.md whose frontmatter
+    holds the same declaration and whose body holds the reading manual.
+    Skill-only frontmatter keys (name, description) are stripped before
+    validation. `raw_bytes` is the whole file either way, so digests cover
+    the manual too — editing the body changes the run's binding.
+    """
     config_path = Path(config_path)
+    frontmatter = _read_frontmatter(config_path)
+    if frontmatter is not None:
+        try:
+            config = yaml.safe_load(frontmatter)
+        except yaml.YAMLError as e:
+            raise SourceConfigError(
+                f"{config_path} has invalid frontmatter: {e}") from e
+        if not isinstance(config, dict):
+            raise SourceConfigError(
+                f"{config_path} frontmatter is not a mapping")
+        for key in SKILL_ONLY_KEYS:
+            config.pop(key, None)
+        config = _validate(config, config_path, schema_path)
+        return config, config_path.read_bytes()
     try:
         raw = config_path.read_bytes()
     except OSError as e:
         raise SourceConfigError(f"cannot read {config_path}: {e.strerror}") from e
     try:
-        config = yaml.safe_load(raw)
+        # The first document, whatever separators it uses: plain YAML
+        # may carry the standard leading '---' or be fully wrapped in
+        # '--- ... ---' (both single-document files; safe_load rejects
+        # the wrapped form as a multi-document stream).
+        config = next(iter(yaml.safe_load_all(raw)), None)
     except yaml.YAMLError as e:
         raise SourceConfigError(f"{config_path} is not valid YAML: {e}") from e
-    validate_config(config, schema_path or _default_schema(config_path))
+    config = _validate(config, config_path, schema_path)
     return config, raw
+
+
+def _validate(config, config_path, schema_path):
+    validate_config(config, schema_path or _default_schema(config_path))
+    return config
 
 
 def _default_schema(config_path):
     """The schema a config is validated against, by default.
 
     The contract the skill enforces ships WITH the skill, so code and
-    schema cannot drift: `skills/repository-resolution/schema/`. A config
-    sitting next to its own `_schema/resolver.schema.json` overrides the
-    shipped one (a consumer tightening validation for its group), and
-    `load()` accepts an explicit schema_path in either case.
+    schema cannot drift: `skills/repository-resolution/schema/`. A group
+    skill or config sitting next to its own `_schema/resolver.schema.json`
+    overrides the shipped one (a consumer extending validation for its
+    group), and `load()` accepts an explicit schema_path in either case.
     """
     # Consumer-side override wins: <config dir>/_schema/resolver.schema.json
     override = Path(config_path).parent / "_schema" / "resolver.schema.json"
@@ -178,8 +250,10 @@ def validate_config(config, schema_path):
 
     for role, (low, high) in ROLE_LIMITS.items():
         count = sum(1 for s in config["sources"] if s["role"] == role)
-        if not low <= count <= high:
-            expected = str(low) if low == high else f"{low} to {high}"
+        within = count >= low and (high is None or count <= high)
+        if not within:
+            expected = (f"at least {low}" if high is None else
+                        str(low) if low == high else f"{low} to {high}")
             raise SourceConfigError(
                 f"expected {expected} source(s) with role '{role}', found {count}")
 
@@ -466,9 +540,21 @@ def snapshot(git_dir, sha, paths, dest):
     for entry in entries:
         meta, rel = entry.split("\t", 1)
         mode, kind, obj = meta.split()
-        if kind != "blob" or mode not in ("100644", "100755"):
+        if kind != "blob" or mode not in ("100644", "100755", "120000"):
             raise SourceConfigError(
                 f"declared paths contain a non-regular file: {rel} ({mode})")
+        if mode == "120000":
+            # A symlink: git materializes it in the sparse checkout as
+            # a link to its target. Include it in the snapshot (the
+            # target may be outside the declared paths, but the link
+            # itself is data the group declared). Skip the found-path
+            # marking and file listing — symlinks carry no content
+            # hash worth recording.
+            rel_canonical = canonical_path(rel)
+            for p in paths:
+                if rel_canonical == p or rel_canonical.startswith(p.rstrip("/") + "/"):
+                    found[p] = True
+            continue
         rel_canonical = canonical_path(rel)
         for p in paths:
             if rel_canonical == p or rel_canonical.startswith(p.rstrip("/") + "/"):
@@ -524,13 +610,14 @@ def load(config_path, out_dir, repo_root=".", fetcher=fetch_remote, schema_path=
     # A failed load leaves nothing behind: a direct re-run on the same
     # `out_dir` would otherwise stop at "output directory is not empty".
     try:
-        return _load_into(config, raw, out_dir, repo_root, fetcher)
+        return _load_into(config, raw, out_dir, repo_root, fetcher,
+                     config_path=str(config_path))
     except BaseException:
         shutil.rmtree(out_dir, ignore_errors=True)
         raise
 
 
-def _load_into(config, raw, out_dir, repo_root, fetcher):
+def _load_into(config, raw, out_dir, repo_root, fetcher, config_path=""):
     """Snapshot every source into the empty `out_dir` and write the manifest."""
     sources = []
     selected = {}
@@ -614,6 +701,11 @@ def _load_into(config, raw, out_dir, repo_root, fetcher):
         "version": 1,
         "group": config["group"],
         "config_digest": hashlib.sha256(raw).hexdigest(),
+        # The declaration these snapshots came from (ADR 0184): lets the
+        # pipeline verify a later workload binding matches the loaded
+        # group, instead of handing one group's manual to another
+        # group's snapshots (review finding).
+        "config_path": str(config_path),
         "repository_data": {**data, "path": data_path},
         "sources": sources,
     }
