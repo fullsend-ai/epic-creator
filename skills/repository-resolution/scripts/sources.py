@@ -542,7 +542,13 @@ def snapshot(git_dir, sha, paths, dest):
         mode, kind, obj = meta.split()
         if kind == "commit":
             # A submodule reference (git ls-tree mode 160000): a commit
-            # pointer with no snapshot content. Skip it entirely.
+            # pointer with no snapshot content. Mark the parent path as
+            # found (the path exists — the submodule just contributes no
+            # files) and skip the content hash.
+            rel_canonical = canonical_path(rel)
+            for p in paths:
+                if rel_canonical == p or rel_canonical.startswith(p.rstrip("/") + "/"):
+                    found[p] = True
             continue
         if kind != "blob" or mode not in ("100644", "100755", "120000"):
             raise SourceConfigError(
