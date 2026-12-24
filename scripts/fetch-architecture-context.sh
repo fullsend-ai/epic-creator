@@ -53,8 +53,7 @@ source = next((s for s in manifest['sources'] if s['role'] == 'architecture'), N
 if source is None:
     sys.exit('manifest declares no architecture source')
 print(source['snapshot'])")" || exit 1
-  if [ -z "$ARCHITECTURE_VERSION" ] || [ -z "$SNAPSHOT_DIR" ] || \
-      [ ! -d "$SNAPSHOT_DIR" ]; then
+  if [ -z "$SNAPSHOT_DIR" ] || [ ! -d "$SNAPSHOT_DIR" ]; then
     echo "Could not determine architecture snapshot from $MANIFEST"
     echo "(version '$ARCHITECTURE_VERSION', directory '$SNAPSHOT_DIR')"
     exit 1
