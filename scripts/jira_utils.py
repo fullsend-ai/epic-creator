@@ -260,6 +260,48 @@ def get_issue(server, user, token, key, fields=None):
     return api_call_with_retry(server, path, user, token)
 
 
+class _JiraAttachmentRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Allow Jira/media HTTPS redirects without forwarding credentials cross-host."""
+
+    def __init__(self, allowed_origins):
+        super().__init__()
+        self.allowed_origins = allowed_origins
+
+    @staticmethod
+    def _origin(url):
+        parsed = urlparse(url)
+        if parsed.scheme.lower() != "https" or not parsed.hostname:
+            return None
+        if parsed.username or parsed.password or parsed.fragment:
+            return None
+        try:
+            return parsed.hostname.lower(), parsed.port or 443
+        except ValueError:
+            return None
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        source_origin = self._origin(req.full_url)
+        target_origin = self._origin(newurl)
+        if target_origin not in self.allowed_origins:
+            raise urllib.error.URLError(
+                "Jira attachment redirected outside the approved HTTPS hosts")
+
+        redirected = super().redirect_request(
+            req, fp, code, msg, headers, newurl)
+        if redirected is None:
+            return None
+        if source_origin != target_origin:
+            for name in ("Authorization", "Cookie", "Proxy-Authorization"):
+                redirected.remove_header(name)
+        return redirected
+
+
+def _open_attachment_request(req, allowed_origins):
+    opener = urllib.request.build_opener(
+        _JiraAttachmentRedirectHandler(allowed_origins))
+    return opener.open(req, timeout=60)
+
+
 def download_attachment(url, user, token, server=None, max_bytes=1_048_576):
     """Download attachment content by direct URL. Returns bytes.
 
@@ -275,6 +317,11 @@ def download_attachment(url, user, token, server=None, max_bytes=1_048_576):
             raise ValueError(
                 f"Attachment URL host {parsed.netloc!r} does not match "
                 f"Jira server {expected!r}")
+    initial_origin = _JiraAttachmentRedirectHandler._origin(url)
+    if initial_origin is None:
+        raise ValueError("Attachment URL must be a safe HTTPS URL")
+    allowed_origins = {initial_origin, ("api.media.atlassian.com", 443)}
+
     credentials = base64.b64encode(f"{user}:{token}".encode()).decode()
     req = urllib.request.Request(url, headers={
         "Authorization": f"Basic {credentials}",
@@ -284,7 +331,7 @@ def download_attachment(url, user, token, server=None, max_bytes=1_048_576):
     last_error = None
     for attempt in range(3):
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with _open_attachment_request(req, allowed_origins) as resp:
                 length = resp.headers.get("Content-Length")
                 if length and int(length) > max_bytes:
                     raise ValueError(

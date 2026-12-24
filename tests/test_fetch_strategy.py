@@ -208,13 +208,67 @@ class TestDownloadAttachmentValidation:
             download_attachment("https://evil.com/att/1", "u", "t",
                                server="https://jira.example.com")
 
+    def test_cross_host_media_redirect_drops_credentials(self):
+        from jira_utils import _JiraAttachmentRedirectHandler
+        from urllib.request import Request
+
+        handler = _JiraAttachmentRedirectHandler({
+            ("jira.example.com", 443), ("api.media.atlassian.com", 443),
+        })
+        request = Request("https://jira.example.com/att/1", headers={
+            "Authorization": "Basic jira-secret",
+            "Cookie": "jira-session",
+            "Proxy-Authorization": "Basic proxy-secret",
+            "Accept": "*/*",
+        })
+
+        redirected = handler.redirect_request(
+            request, None, 302, "Found", {},
+            "https://api.media.atlassian.com/document")
+
+        assert redirected.get_header("Authorization") is None
+        assert redirected.get_header("Cookie") is None
+        assert redirected.get_header("Proxy-authorization") is None
+        assert redirected.get_header("Accept") == "*/*"
+
+    def test_same_host_jira_redirect_keeps_authorization(self):
+        from jira_utils import _JiraAttachmentRedirectHandler
+        from urllib.request import Request
+
+        handler = _JiraAttachmentRedirectHandler({("jira.example.com", 443)})
+        request = Request("https://jira.example.com/att/1", headers={
+            "Authorization": "Basic jira-secret",
+        })
+
+        redirected = handler.redirect_request(
+            request, None, 302, "Found", {},
+            "https://jira.example.com/att/1?download=true")
+
+        assert redirected.get_header("Authorization") == "Basic jira-secret"
+
+    @pytest.mark.parametrize("target", [
+        "http://api.media.atlassian.com/document",
+        "https://evil.example/document",
+    ])
+    def test_rejects_unapproved_attachment_redirect(self, target):
+        from jira_utils import _JiraAttachmentRedirectHandler
+        from urllib.request import Request
+
+        handler = _JiraAttachmentRedirectHandler({
+            ("jira.example.com", 443), ("api.media.atlassian.com", 443),
+        })
+        request = Request("https://jira.example.com/att/1")
+
+        with pytest.raises(urllib.error.URLError, match="outside the approved"):
+            handler.redirect_request(request, None, 302, "Found", {}, target)
+
     def test_rejects_oversized_content_length(self):
         from jira_utils import download_attachment
         mock_resp = MagicMock()
         mock_resp.headers = {"Content-Length": "2000000"}
         mock_resp.__enter__ = MagicMock(return_value=mock_resp)
         mock_resp.__exit__ = MagicMock(return_value=False)
-        with patch("urllib.request.urlopen", return_value=mock_resp):
+        with patch("jira_utils._open_attachment_request", return_value=mock_resp):
             with pytest.raises(ValueError, match="too large"):
                 download_attachment("https://jira.example.com/att/1", "u", "t",
                                    max_bytes=1000)
@@ -226,7 +280,7 @@ class TestDownloadAttachmentValidation:
         mock_resp.read.return_value = b"x" * 1001
         mock_resp.__enter__ = MagicMock(return_value=mock_resp)
         mock_resp.__exit__ = MagicMock(return_value=False)
-        with patch("urllib.request.urlopen", return_value=mock_resp):
+        with patch("jira_utils._open_attachment_request", return_value=mock_resp):
             with pytest.raises(ValueError, match="too large"):
                 download_attachment("https://jira.example.com/att/1", "u", "t",
                                    max_bytes=1000)
@@ -235,7 +289,7 @@ class TestDownloadAttachmentValidation:
         from jira_utils import download_attachment
         error = urllib.error.HTTPError(
             "https://jira.example.com/att/1", 403, "Forbidden", {}, None)
-        with patch("urllib.request.urlopen", side_effect=error):
+        with patch("jira_utils._open_attachment_request", side_effect=error):
             with pytest.raises(urllib.error.HTTPError) as exc_info:
                 download_attachment("https://jira.example.com/att/1", "u", "t")
             assert exc_info.value.code == 403
@@ -249,7 +303,7 @@ class TestDownloadAttachmentValidation:
         mock_resp.read.return_value = b"ok"
         mock_resp.__enter__ = MagicMock(return_value=mock_resp)
         mock_resp.__exit__ = MagicMock(return_value=False)
-        with patch("urllib.request.urlopen",
+        with patch("jira_utils._open_attachment_request",
                    side_effect=[error, mock_resp]) as mock_open:
             with patch("time.sleep"):  # skip wait
                 result = download_attachment(
