@@ -483,14 +483,23 @@ class TestLoad:
                          fetcher=_local_fetcher({ARCH_URL: arch_repo}),
                          schema_path=SCHEMA)
 
-    def test_symlink_in_declared_path_is_rejected(self, tmp_path, arch_repo):
+    def test_symlink_in_declared_path_is_included(self, tmp_path, arch_repo):
+        """A symlink in a declared path is included in the snapshot, not
+        rejected: git materializes it in the sparse checkout (the link,
+        not the target), and in the sandbox the target outside the
+        checkout is a dangling link — safe by construction. Real repos
+        (konflux-ci/conforma) contain symlinks in their trees."""
         (arch_repo / "architecture/v1/link.md").symlink_to("/etc/passwd")
         _git(arch_repo, "add", "-A")
         _git(arch_repo, "commit", "--quiet", "-m", "symlink")
-        with pytest.raises(SourceConfigError, match="non-regular file"):
-            sources.load(_write_config(tmp_path, _config()), tmp_path / "out",
-                         fetcher=_local_fetcher({ARCH_URL: arch_repo}),
-                         schema_path=SCHEMA)
+        manifest = sources.load(_write_config(tmp_path, _config()),
+                                tmp_path / "out",
+                                fetcher=_local_fetcher({ARCH_URL: arch_repo}),
+                                schema_path=SCHEMA)
+        # The load succeeded — the symlink was accepted, not rejected.
+        assert manifest["version"] == 1
+        # The declared path was found (the symlink is under it).
+        assert manifest["sources"][0]["snapshot"] == "architecture"
 
     def test_refuses_non_empty_output_directory(self, tmp_path, arch_repo):
         out = tmp_path / "out"

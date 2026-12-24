@@ -540,9 +540,21 @@ def snapshot(git_dir, sha, paths, dest):
     for entry in entries:
         meta, rel = entry.split("\t", 1)
         mode, kind, obj = meta.split()
-        if kind != "blob" or mode not in ("100644", "100755"):
+        if kind != "blob" or mode not in ("100644", "100755", "120000"):
             raise SourceConfigError(
                 f"declared paths contain a non-regular file: {rel} ({mode})")
+        if mode == "120000":
+            # A symlink: git materializes it in the sparse checkout as
+            # a link to its target. Include it in the snapshot (the
+            # target may be outside the declared paths, but the link
+            # itself is data the group declared). Skip the found-path
+            # marking and file listing — symlinks carry no content
+            # hash worth recording.
+            rel_canonical = canonical_path(rel)
+            for p in paths:
+                if rel_canonical == p or rel_canonical.startswith(p.rstrip("/") + "/"):
+                    found[p] = True
+            continue
         rel_canonical = canonical_path(rel)
         for p in paths:
             if rel_canonical == p or rel_canonical.startswith(p.rstrip("/") + "/"):
