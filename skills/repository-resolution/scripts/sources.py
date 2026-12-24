@@ -101,23 +101,24 @@ def _read_frontmatter(config_path):
         text = Path(config_path).read_text(encoding="utf-8")
     except OSError as e:
         raise SourceConfigError(f"cannot read {config_path}: {e.strerror}") from e
-    if not text.startswith("---"):
+    # Delimiters are complete lines ('---' alone on a line), not
+    # substrings: a YAML value like description: "before---after" must
+    # not truncate the frontmatter (review rounds 4-6).
+    lines = text.split("\n")
+    if not lines or lines[0].rstrip() != "---":
         return None
-    parts = text.split("---", 2)
-    if len(parts) < 3:
-        # A plain YAML file may legitimately start with the standard '---'
-        # document separator; without a closer it is plain YAML, not a
-        # skill with a broken frontmatter. The plain-YAML path parses the
-        # whole file; a genuinely broken skill fails there with a YAML
-        # error naming the problem.
-        return None
-    # With a closer: a non-empty remainder makes this a skill
-    # (frontmatter + markdown body). An empty remainder means the file is
-    # plain YAML wrapped in document separators — read whole, not
-    # truncated, and the plain-YAML path handles it.
-    if not parts[2].strip():
-        return None
-    return parts[1]
+    for i in range(1, len(lines)):
+        if lines[i].rstrip() == "---":
+            frontmatter = "\n".join(lines[1:i])
+            remainder = "\n".join(lines[i + 1:])
+            if not remainder.strip():
+                # A closer with nothing after it: plain YAML wrapped in
+                # document separators, not a skill — read whole.
+                return None
+            return frontmatter
+    # No closer: plain YAML with a leading document separator, not a
+    # broken skill — the plain-YAML path parses the whole file.
+    return None
 
 
 def read_config(config_path, schema_path=None):

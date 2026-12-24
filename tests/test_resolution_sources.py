@@ -184,6 +184,38 @@ class TestGroupSkill:
         assert fm is not None
         assert "group: test" in fm
 
+    def test_dashes_inside_a_value_do_not_truncate(self, tmp_path):
+        """Review rounds 4-6: '---' inside a YAML value must not be
+        treated as a delimiter — only complete delimiter lines count."""
+        skill = tmp_path / "SKILL.md"
+        skill.write_text(
+            "---\nversion: 1\ngroup: t\nsources:\n"
+            "  - id: a\n    url: self\n    ref: HEAD\n"
+            "    paths: [x/]\n    role: architecture\n"
+            "repository_data:\n  source: a\n  path: x/m.json\n"
+            "  host: github.com\n"
+            'description: "before---after"\n'
+            "---\n\n# Manual\n")
+        config, raw = sources.read_config(skill)
+        assert config["group"] == "t"
+        assert b"# Manual" in raw
+
+    def test_indented_dashes_in_block_scalar_are_content(self, tmp_path):
+        """A '---' indented inside a block scalar is content, not a
+        delimiter (only flush-left '---' lines close frontmatter)."""
+        skill = tmp_path / "SKILL.md"
+        skill.write_text(
+            "---\nversion: 1\ngroup: t\nsources:\n"
+            "  - id: a\n    url: self\n    ref: HEAD\n"
+            "    paths: [x/]\n    role: architecture\n"
+            "repository_data:\n  source: a\n  path: x/m.json\n"
+            "  host: github.com\n"
+            "description: |\n  ---\n  indented content\n"
+            "---\n\n# Manual\n")
+        config, raw = sources.read_config(skill)
+        assert config["group"] == "t"
+        assert b"# Manual" in raw
+
     def test_unclosed_delimiter_reads_as_plain_yaml(self, tmp_path):
         """Review finding (rounds 4-5): a file starting with the standard
         '---' document separator but no closer is plain YAML, not a broken
