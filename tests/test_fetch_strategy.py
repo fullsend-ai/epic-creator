@@ -262,6 +262,29 @@ class TestDownloadAttachmentValidation:
         with pytest.raises(urllib.error.URLError, match="outside the approved"):
             handler.redirect_request(request, None, 302, "Found", {}, target)
 
+    def test_rejected_attachment_redirect_is_not_retried(self):
+        from jira_utils import (
+            _JiraAttachmentRedirectHandler, download_attachment,
+        )
+        from urllib.request import Request
+
+        handler = _JiraAttachmentRedirectHandler({
+            ("jira.example.com", 443), ("api.media.atlassian.com", 443),
+        })
+        request = Request("https://jira.example.com/att/1")
+        with pytest.raises(urllib.error.URLError) as exc_info:
+            handler.redirect_request(
+                request, None, 302, "Found", {}, "https://evil.example/file")
+
+        with patch("jira_utils._open_attachment_request",
+                   side_effect=exc_info.value) as open_request, \
+             patch("jira_utils.time.sleep") as sleep:
+            with pytest.raises(urllib.error.URLError):
+                download_attachment("https://jira.example.com/att/1", "u", "t")
+
+        open_request.assert_called_once()
+        sleep.assert_not_called()
+
     def test_rejects_oversized_content_length(self):
         from jira_utils import download_attachment
         mock_resp = MagicMock()

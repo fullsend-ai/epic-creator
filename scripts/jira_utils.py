@@ -260,6 +260,10 @@ def get_issue(server, user, token, key, fields=None):
     return api_call_with_retry(server, path, user, token)
 
 
+class _RejectedAttachmentRedirectError(urllib.error.URLError):
+    """A redirect rejected by policy cannot succeed on a retry."""
+
+
 class _JiraAttachmentRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Allow Jira/media HTTPS redirects without forwarding credentials cross-host."""
 
@@ -283,7 +287,7 @@ class _JiraAttachmentRedirectHandler(urllib.request.HTTPRedirectHandler):
         source_origin = self._origin(req.full_url)
         target_origin = self._origin(newurl)
         if target_origin not in self.allowed_origins:
-            raise urllib.error.URLError(
+            raise _RejectedAttachmentRedirectError(
                 "Jira attachment redirected outside the approved HTTPS hosts")
 
         redirected = super().redirect_request(
@@ -356,6 +360,8 @@ def download_attachment(url, user, token, server=None, max_bytes=1_048_576):
                   file=sys.stderr)
             time.sleep(wait)
             last_error = e
+        except _RejectedAttachmentRedirectError:
+            raise
         except urllib.error.URLError as e:
             wait = 4 ** attempt
             print(f"  Attachment download error: {e}, retrying in {wait}s...",
