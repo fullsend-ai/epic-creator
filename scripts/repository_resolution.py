@@ -53,6 +53,7 @@ from sources import (  # noqa: E402,F401
     SourceConfigError,
     SourceError,
     SourceFetchError,
+    _read_frontmatter,
     read_manifest,
 )
 
@@ -77,14 +78,18 @@ def declaration_path(workload=None, env=None):
     wl = workload
     if wl is None:
         task = (os.environ if env is None else env).get("FULLSEND_TASK", "")
-        wid = workload_from_task(task)
+        wid = _workload_from_task(task)
         wl = None
         if wid:
-            try:
-                from workload import load_registry
-                wl = load_registry().get(wid)
-            except Exception:
-                wl = None
+            # An explicitly named workload must resolve: a typo in
+            # --workload must not silently fall back to the default
+            # group's declaration (review finding).
+            from workload import load_registry
+            registry = load_registry()
+            if wid not in registry:
+                raise ValueError(
+                    f"FULLSEND_TASK names unknown workload {wid!r}")
+            wl = registry[wid]
         else:
             try:
                 wl = current_workload()
@@ -104,7 +109,7 @@ def declaration_path(workload=None, env=None):
     return CONFIG_PATH
 
 
-def workload_from_task(task):
+def _workload_from_task(task):
     """The `--workload <id>` a task string carries, or None."""
     if not task:
         return None
@@ -453,16 +458,25 @@ def _evidence_md(manifest, evidence_list):
 def _jira_field_id(config_path=None):
     """The Jira URL field for published repository URLs (consumer setting).
 
-    The skill is consumer-agnostic — it knows nothing about Jira — so this
-    reads the consumer section of epic-creator's own resolver configuration,
-    not the skill's manifest. Raises ValueError when it is not declared.
+    The resolver skill is consumer-agnostic — it knows nothing about Jira —
+    so this reads the `jira` section of the declaration the run actually
+    uses: the bound workload's group skill, resolved exactly as the loader
+    resolves it (declaration_path). Raises ValueError when it is not
+    declared — a group with no URL field fails closed at publication.
     """
-    config_path = config_path or CONFIG_PATH
+    path = config_path or declaration_path()
+    # Parse without schema validation: publication reads one consumer
+    # key, so a declaration that is invalid for other reasons must not
+    # change this error into a schema error (and minimal test configs
+    # are not full declarations).
     try:
-        config = yaml.safe_load(Path(config_path).read_text())
-    except (OSError, yaml.YAMLError) as e:
+        frontmatter = _read_frontmatter(Path(path))
+        data = (frontmatter if frontmatter is not None
+                else Path(path).read_text(encoding="utf-8"))
+        config = yaml.safe_load(data) or {}
+    except (OSError, yaml.YAMLError, SourceConfigError) as e:
         raise ValueError(
-            f"cannot read resolver configuration {config_path}: {e}") from e
+            f"cannot read resolver configuration {path}: {e}") from e
     field_id = ((config or {}).get("jira") or {}).get("repository_url_field")
     if not field_id:
         raise ValueError(

@@ -90,11 +90,12 @@ SKILL_ONLY_KEYS = frozenset(("name", "description", "allowed-tools"))
 
 
 def _read_frontmatter(config_path):
-    """Parse a SKILL.md frontmatter block. Returns (yaml_text, is_skill).
+    """Parse a SKILL.md frontmatter block. Returns the frontmatter's
+    YAML text, or None for a file without frontmatter.
 
     A group skill (ADR 0184) carries the source declaration in its
     frontmatter and the reading manual in its body; the loader reads only
-    the frontmatter. Returns None for a file without frontmatter.
+    the frontmatter.
     """
     try:
         text = Path(config_path).read_text(encoding="utf-8")

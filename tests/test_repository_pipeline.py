@@ -68,8 +68,10 @@ class TestInit:
 
     def test_flag_on_loads_sources_at_init(self, workdir, monkeypatch):
         monkeypatch.setenv(FLAG, "true")
+        recorded = {}
         monkeypatch.setattr(repository_resolution, "ensure_sources",
-                            lambda: "tmp/repo-resolution/sources/manifest.json")
+                            lambda config=None:
+                                "tmp/repo-resolution/sources/manifest.json")
         state = _init(monkeypatch)
         assert state["repository_mode"] is True
         assert state["resolution_manifest"].endswith("manifest.json")
@@ -78,7 +80,7 @@ class TestInit:
                                                            capsys):
         from repository_resolution import SourceFetchError
 
-        def fail():
+        def fail(config=None):
             raise SourceFetchError("fetching https://example.com/arch failed")
         monkeypatch.setenv(FLAG, "true")
         monkeypatch.setattr(repository_resolution, "ensure_sources", fail)
@@ -951,6 +953,62 @@ class TestHarnessWiring:
         assert code != 0 and calls == []
 
 
+class TestJiraFieldId:
+    REPO = os.path.join(os.path.dirname(__file__), "..")
+    """The publication field is read through the group skill the run
+    actually uses (review finding: the old plain-YAML read crashed on
+    the skill's frontmatter and ignored the bound workload)."""
+
+    def test_default_reads_the_shipped_skill(self, monkeypatch):
+        monkeypatch.chdir(self.REPO)
+        assert repository_resolution._jira_field_id() == "customfield_10933"
+
+    def test_explicit_config_path_still_works(self, monkeypatch):
+        monkeypatch.chdir(self.REPO)
+        assert repository_resolution._jira_field_id(
+            "skills/rhai-group/SKILL.md") == "customfield_10933"
+
+    def test_skill_without_jira_section_fails_closed(self, tmp_path,
+                                                     monkeypatch):
+        skill = tmp_path / "SKILL.md"
+        skill.write_text(
+            "---\nversion: 1\ngroup: test\nsources:\n"
+            "  - id: a\n    url: self\n    ref: HEAD\n"
+            "    paths: [x/]\n    role: architecture\n"
+            "repository_data:\n  source: a\n  path: x/map.json\n"
+            "  host: github.com\n---\n\n# Manual\n")
+        with pytest.raises(ValueError, match="no jira.repository_url_field"):
+            repository_resolution._jira_field_id(config_path=skill)
+
+    def test_bound_workload_selects_its_own_skill(self, tmp_path,
+                                                  monkeypatch):
+        """A workload bound to a different group publishes through that
+        group's field, not the default's."""
+        import shutil
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(self.REPO, "workloads"),
+                        tmp_path / "workloads")
+        for name in ("rhai-group", "other-group"):
+            shutil.copytree(
+                os.path.join(self.REPO, "skills", "rhai-group"),
+                tmp_path / "skills" / name)
+        other = tmp_path / "skills" / "other-group" / "SKILL.md"
+        other.write_text(other.read_text().replace(
+            "repository_url_field: customfield_10933",
+            "repository_url_field: customfield_424242"))
+        raw = (tmp_path / "workloads/rhai-initiative.yaml").read_text()
+        variant = (raw
+                   .replace("id: rhai-initiative", "id: other-group")
+                   .replace("issue_type: Initiative", "issue_type: Other")
+                   .replace("skills/rhai-group/SKILL.md",
+                            "skills/other-group/SKILL.md"))
+        (tmp_path / "workloads/other-group.yaml").write_text(variant)
+        (tmp_path / "tmp").mkdir()
+        (tmp_path / "tmp/pipeline-state.yaml").write_text(
+            yaml.safe_dump({"workload_id": "other-group"}))
+        assert repository_resolution._jira_field_id() == "customfield_424242"
+
+
 class TestDeclarationPath:
     """ADR 0184: the group skill is the source declaration; a bound
     workload names it, and the default covers unbound runs."""
@@ -995,3 +1053,11 @@ class TestDeclarationPath:
         with pytest.raises(ValueError):
             repository_resolution.declaration_path(
                 workload={"group_skill": bad})
+
+    def test_unknown_explicit_workload_rejects(self, workdir):
+        """Review finding: a typo in --workload must not silently fall
+        back to the default declaration."""
+        self._workload_env(workdir)
+        with pytest.raises(ValueError, match="unknown workload"):
+            repository_resolution.declaration_path(
+                env={"FULLSEND_TASK": "/epic-decompose X --workload nope"})

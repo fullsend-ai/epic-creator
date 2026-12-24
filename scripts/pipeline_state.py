@@ -899,12 +899,13 @@ def cmd_init(args):
             print(f"workload init failed: {e}", file=sys.stderr)
             sys.exit(2)
 
-    # Feature flag (ADR-0176). Off: resolver.yaml is never read. On: the
+    # Feature flag (ADR-0176). Off: the declaration is never read. On: the
     # declared sources are validated and loaded now (or reused when the
-    # host pre-script already loaded them), so a broken config or an
+    # host pre-script already loaded them), so a broken declaration or an
     # unfetchable source stops the run before any work starts.
     from repository_resolution import (
-        FlagError, SourceError, ensure_sources, repository_mode)
+        FlagError, SourceError, declaration_path, ensure_sources,
+        repository_mode)
     try:
         repo_mode = repository_mode()
     except FlagError as e:
@@ -912,8 +913,19 @@ def cmd_init(args):
         sys.exit(2)  # configuration failure — same contract as verify.py
     manifest = None
     if repo_mode:
+        # The init-selected workload names the group skill its sources
+        # come from — resolve it here, before the new state is saved, so
+        # a second group loads its own declaration rather than the
+        # previous run's or the default (review finding).
+        config = None
+        if opts.workload:
+            from workload import load_registry
+            group_skill = load_registry()[opts.workload].get("group_skill")
+            if group_skill:
+                config = declaration_path(
+                    workload={"group_skill": group_skill})
         try:
-            manifest = ensure_sources()
+            manifest = ensure_sources(config=config)
         except SourceError as e:
             print(f"ERROR [{e.kind}]: repository resolution sources: {e}",
                   file=sys.stderr)

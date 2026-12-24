@@ -89,9 +89,10 @@ failed load removes its output directory.
 
 A config declares up to three roles (`role` on each source):
 
-- **architecture** — exactly one. The evidence base: quotes cited in results
-  must exist verbatim in this source's pinned snapshot, inside its declared
-  paths. Also a common home for `repository_data` (as above).
+- **architecture** — at least one. The evidence base: quotes cited in results
+  must exist verbatim in an architecture source's pinned snapshot, inside its
+  declared paths; a group whose documentation spans several repositories
+  declares each. Also a common home for `repository_data` (as above).
 - **mapping** — optional, at most one. Turns tracker components into
   repository keys for the Phase 1 hint lookup. One file, a YAML map:
 

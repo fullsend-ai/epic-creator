@@ -360,6 +360,72 @@ class TestReReviewAfterUnchangedRevision:
         assert self._run_loop(workdir, state, FAIL) == (1, 1)
 
 
+class TestInitWorkloadSourceSelection:
+    """Review finding: init --workload must load the selected workload's
+    declaration, not the previous run's or the default — real once a
+    second group skill exists."""
+
+    def _registry_with_two_groups(self, workdir):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"),
+                        workdir / "workloads")
+        for name in ("rhai-group", "other-group"):
+            shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
+                            workdir / "skills" / name)
+        raw = (workdir / "workloads/rhai-initiative.yaml").read_text()
+        variant = (raw
+                   .replace("id: rhai-initiative", "id: other-group")
+                   .replace("issue_type: Initiative", "issue_type: Other")
+                   .replace("skills/rhai-group/SKILL.md",
+                            "skills/other-group/SKILL.md"))
+        (workdir / "workloads/other-group.yaml").write_text(variant)
+
+    def _init(self, workdir, monkeypatch, *args):
+        recorded = {}
+        import repository_resolution
+        monkeypatch.setattr(
+            repository_resolution, "repository_mode", lambda env=None: True)
+        monkeypatch.setattr(
+            repository_resolution, "ensure_sources",
+            lambda config=None: recorded.update(config=config)
+                                 or "tmp/repo-resolution/sources/manifest.json")
+        pipeline_state.cmd_init(["--workload", *args])
+        return recorded.get("config")
+
+    def test_init_loads_the_selected_workloads_skill(self, workdir,
+                                                      monkeypatch):
+        self._registry_with_two_groups(workdir)
+        config = self._init(workdir, monkeypatch, "other-group")
+        assert config == "skills/other-group/SKILL.md"
+
+    def test_init_selection_beats_a_previous_workload_state(self, workdir,
+                                                            monkeypatch):
+        """A previous run's persisted state must not leak its declaration
+        into a run that explicitly selects another workload."""
+        self._registry_with_two_groups(workdir)
+        (workdir / "tmp/pipeline-state.yaml").write_text(
+            yaml.safe_dump({"workload_id": "rhai-initiative"}))
+        config = self._init(workdir, monkeypatch, "other-group")
+        assert config == "skills/other-group/SKILL.md"
+
+    def test_init_without_workload_keeps_the_default_path(self, workdir,
+                                                          monkeypatch):
+        """No --workload: source selection resolves as before (task flag,
+        previous state, or the default declaration) — config stays None."""
+        self._registry_with_two_groups(workdir)
+        recorded = {}
+        import repository_resolution
+        monkeypatch.setattr(
+            repository_resolution, "repository_mode", lambda env=None: True)
+        monkeypatch.setattr(
+            repository_resolution, "ensure_sources",
+            lambda config=None: recorded.update(config=config)
+                                 or "tmp/repo-resolution/sources/manifest.json")
+        pipeline_state.cmd_init([])
+        assert recorded.get("config") is None
+
+
 class TestPolicyFileInjection:
     """ADR 0166: dispatch binds POLICY_FILE from the bound descriptor."""
 
