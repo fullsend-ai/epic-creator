@@ -31,7 +31,11 @@ if [ "${EPIC_CREATOR_REPOSITORY_MODE:-}" = "true" ]; then
   fi
   # Version and snapshot directory both come from the manifest — the
   # source's id names its snapshot directory, so nothing is hardcoded
-  # here that the loader did not already decide.
+  # here that the loader did not already decide. A group without
+  # release directories (ADR 0184: the skill's frontmatter may omit
+  # the release block) has no version to detect; the snapshot is
+  # linked whole and the group skill's body tells the decomposer
+  # what to read.
   ARCHITECTURE_VERSION=$(python3 -c "
 import json, sys
 manifest = json.load(open('$MANIFEST'))
@@ -41,13 +45,7 @@ if source is None:
 release = source.get('release') or {}
 if release.get('selected'):
     print(release['selected'])
-    sys.exit(0)
-for path in source.get('paths', []):
-    parts = path.split('/')
-    if len(parts) >= 2 and parts[1].startswith('rhoai-'):
-        print(parts[1].rstrip('/'))
-        sys.exit(0)
-sys.exit('architecture source declares no rhoai-* version path')") || exit 1
+") || exit 1
   SNAPSHOT_DIR="tmp/repo-resolution/sources/$(python3 -c "
 import json, sys
 manifest = json.load(open('$MANIFEST'))
@@ -69,8 +67,13 @@ print(source['snapshot'])")" || exit 1
   fi
   mkdir -p .context
   ln -s "../$SNAPSHOT_DIR" "$CONTEXT_DIR"
-  echo "Architecture context ready (resolver snapshot at commit recorded in $MANIFEST):"
-  echo "  $CONTEXT_DIR/architecture/$ARCHITECTURE_VERSION"
+  if [ -n "$ARCHITECTURE_VERSION" ]; then
+    echo "Architecture context ready (resolver snapshot at commit recorded in $MANIFEST):"
+    echo "  $CONTEXT_DIR/architecture/$ARCHITECTURE_VERSION"
+  else
+    echo "Architecture context ready (resolver snapshot at commit recorded in $MANIFEST):"
+    echo "  $CONTEXT_DIR (no release directories — the group skill describes the layout)"
+  fi
   exit 0
 fi
 

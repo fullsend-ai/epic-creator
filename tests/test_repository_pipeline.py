@@ -804,6 +804,7 @@ class TestHarnessWiring:
             json.dumps({"sources": [
                 {"id": "architecture", "role": "architecture",
                  "snapshot": "architecture",
+                 "release": {"selected": "rhoai-3.6"},
                  "paths": ["architecture/rhoai-3.6/"]}]}))
         script = os.path.join(self.ROOT, "scripts/fetch-architecture-context.sh")
         env = dict(os.environ, EPIC_CREATOR_REPOSITORY_MODE="true")
