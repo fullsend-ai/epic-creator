@@ -897,7 +897,7 @@ def bind_workload(wid):
                 raise SystemExit(
                     f"workload {wid} binds group skill {group_skill}, but "
                     f"the resolver snapshots were loaded from {loaded}. "
-                    "Restart the run with --workload {wid} so the sources "
+                    f"Restart the run with --workload {wid} so the sources "
                     "load from its declaration.")
     state.update(workload_binding(wid))
     _save_state(state)

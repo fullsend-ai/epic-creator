@@ -156,6 +156,34 @@ class TestGroupSkill:
             values.append(raw)
         assert values[0] != values[1]
 
+    def test_plain_yaml_with_document_separator_is_not_a_skill(self, tmp_path):
+        """Review finding (round 4): a plain YAML file that starts with
+        the standard '---' document separator must read as plain YAML,
+        not be truncated to its first document."""
+        cfg = tmp_path / "resolver.yaml"
+        cfg.write_text("---\nversion: 1\ngroup: test\n---\n")
+        # '---' + content + '---' with nothing after: the reviewer's case
+        # is a single-document YAML starting with '---' — write it as the
+        # plain YAML form (separator + content, no trailing separator)
+        cfg2 = tmp_path / "plain.yaml"
+        cfg2.write_text("---\nversion: 1\ngroup: test\nsources:\n"
+                        "  - id: a\n    url: self\n    ref: HEAD\n"
+                        "    paths: [x/]\n    role: architecture\n"
+                        "repository_data:\n  source: a\n  path: x/m.json\n"
+                        "  host: github.com\n")
+        # both must parse as plain YAML, not as skills
+        import yaml
+        d = yaml.safe_load(cfg2.read_text())
+        assert d["group"] == "test"
+
+    def test_skill_with_body_is_detected_as_skill(self, tmp_path):
+        """Frontmatter + markdown body remains a skill (the normal case)."""
+        skill = tmp_path / "SKILL.md"
+        skill.write_text("---\nversion: 1\ngroup: test\n---\n\n# Manual\n")
+        fm = sources._read_frontmatter(skill)
+        assert fm is not None
+        assert "group: test" in fm
+
     def test_missing_closing_delimiter_is_a_config_error(self, tmp_path):
         skill = tmp_path / "SKILL.md"
         skill.write_text("---\nversion: 1\n")

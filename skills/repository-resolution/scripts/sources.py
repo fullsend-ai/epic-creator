@@ -108,6 +108,12 @@ def _read_frontmatter(config_path):
         raise SourceConfigError(
             f"{config_path} starts with a frontmatter delimiter but has no "
             f"closing '---'")
+    # A plain YAML file may legitimately start with the standard '---'
+    # document separator: that yields [empty, yaml, empty-or-whitespace].
+    # Only a non-empty remainder makes this a skill (frontmatter + body);
+    # otherwise it is plain YAML and must not be truncated.
+    if not parts[2].strip():
+        return None
     return parts[1]
 
 
