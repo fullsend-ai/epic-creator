@@ -46,6 +46,10 @@ answer contradicts a constraint below, say so and stop for that item.
 - **Already-done tickets** — how do we recognize a ticket that was
   already decomposed (a processed label, or child epics)?
 - **Identity** — which fields identify the same ticket across re-runs?
+- **Component vocabulary** — which Jira project holds the canonical
+  component list epics are filed against (`planning.components`)? Are
+  the components the repositories themselves, or a vocabulary of their
+  own that must be matched to repositories?
 
 ## Phase 2 — knowledge sources
 
@@ -86,6 +90,20 @@ architecture sources is allowed.
 - **An approved repository boundary?** — a list every resolved
   repository must appear in, checked before any tracker write. Omit if
   the group prefers relying on evidence alone.
+- **Where do the data files come from?** — the component map, the
+  hints, and the inventory are usually *generated* from the group's own
+  ownership data, not written by hand (konflux's were generated from
+  repo-owners.yaml by a script). Ask: who generates them, from what,
+  and where are they published? If they are not yet published where the
+  declaration points, record that as an open blocker — do not hand-copy
+  generated data into this repository as a workaround.
+- **Does the group need consumer extensions?** — e.g. a tracker field
+  section the shipped resolver schema knows nothing about. If yes, the
+  group needs its own `skills/<group>/_schema/resolver.schema.json`:
+  a copy of the shipped schema plus exactly the extension. The suite
+  pins the copy to the shipped schema, so it cannot drift silently.
+  If the group has no consumer extension (konflux has none), no
+  `_schema/` directory at all.
 
 ## Phase 3 — reading rules
 
