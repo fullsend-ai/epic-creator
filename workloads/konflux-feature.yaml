@@ -1,0 +1,38 @@
+schema_version: 1
+org: konflux
+id: konflux-feature
+group_skill: skills/konflux-group/SKILL.md
+source:
+  project: KONFLUX
+  issue_type: Feature
+  # Konflux has no Strategy Creator writing a {key}-strategy.md attachment;
+  # Features carry their plan in the description.
+  content: description
+  skip_policy: child-epics
+  # PLACEHOLDER — not yet agreed with the Konflux team. The registry default
+  # is the upstream station's default labels, which no KONFLUX Feature carries.
+  # This must be replaced with the label the Konflux team adopts before the
+  # workload is run against production tickets.
+  ready_labels: [konflux-epic-creator-ready]
+  handoff_type: konflux-feature
+  identity_fields: [jira_key]
+submission:
+  # PLACEHOLDER pending per-epic submission (fullsend ADR 0181,
+  # epic-creator#184): a Konflux epic belongs to the project of the team
+  # that owns the repository the epic targets — KONFLUX is the intake and
+  # triage project, not where epics live. Until routing lands, this single
+  # project must not be used for production submission.
+  project: KONFLUX
+planning:
+  # The konflux policy family is complete and self-contained: this group
+  # depends on no other group's policies. decompose.md carries this group's
+  # own rules (its new-component detection follows the group skill); the
+  # other four are this group's own copies, free to diverge whenever
+  # konflux needs different artifact contracts, scoring thresholds, or
+  # review rules.
+  artifact_template: workloads/policies/konflux/v1/artifacts.md
+  scoring: workloads/policies/konflux/v1/scoring.yaml
+  decompose: workloads/policies/konflux/v1/decompose.md
+  review: workloads/policies/konflux/v1/review.md
+  revise: workloads/policies/konflux/v1/revise.md
+  components: {project: KONFLUX, file: .context/konflux-components.txt}
