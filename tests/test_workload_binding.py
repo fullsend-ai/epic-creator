@@ -23,8 +23,8 @@ def workdir(tmp_path, monkeypatch):
         (tmp_path / d).mkdir(parents=True)
     # The real registry (descriptors, schema, policies) from the repo.
     shutil.copytree(os.path.join(REPO, "workloads"), tmp_path / "workloads")
-    shutil.copytree(os.path.join(REPO, "skills", "rhai-group"),
-                    tmp_path / "skills" / "rhai-group")
+    shutil.copytree(os.path.join(REPO, "skills"),
+                    tmp_path / "skills")
     return tmp_path
 
 

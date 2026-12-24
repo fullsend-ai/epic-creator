@@ -19,8 +19,8 @@ REPO = os.path.join(os.path.dirname(__file__), "..")
 def workdir(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     shutil.copytree(os.path.join(REPO, "workloads"), tmp_path / "workloads")
-    shutil.copytree(os.path.join(REPO, "skills", "rhai-group"),
-                    tmp_path / "skills" / "rhai-group")
+    shutil.copytree(os.path.join(REPO, "skills"),
+                    tmp_path / "skills")
     return tmp_path
 
 
@@ -97,7 +97,7 @@ class TestRegistryDefaults:
     def test_defaults_file_is_not_a_descriptor(self, workdir):
         """_-prefixed files are registry metadata, never workloads."""
         reg = load_registry()
-        assert set(reg) == {"rhaistrat-strategy", "rhai-initiative"}
+        assert {"rhaistrat-strategy", "rhai-initiative"} <= set(reg)
 
     def test_id_pattern_derives_from_project(self, workdir):
         _add_minimal(workdir)

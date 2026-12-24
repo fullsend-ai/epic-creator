@@ -406,8 +406,8 @@ class TestSchemaWorkloadContract:
         repo = os.path.join(os.path.dirname(__file__), "..")
         monkeypatch.chdir(tmp_path)
         shutil.copytree(os.path.join(repo, "workloads"), tmp_path / "workloads")
-        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
-                        tmp_path / "skills" / "rhai-group")
+        shutil.copytree(os.path.join(repo, "skills"),
+                        tmp_path / "skills")
         (tmp_path / ".context").mkdir()
         (tmp_path / ".context/components.txt").write_text("Comp A\nComp B\n")
         # point the workload at the local components file

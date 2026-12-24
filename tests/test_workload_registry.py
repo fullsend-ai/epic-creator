@@ -9,6 +9,7 @@ pass_score values, and invalid id_pattern regexes must all fail
 registry loading — never surface mid-run.
 """
 import os
+from pathlib import Path
 import shutil
 import sys
 
@@ -28,8 +29,8 @@ def workdir(tmp_path, monkeypatch):
     """A copy of the real registry — tests mutate one file at a time."""
     monkeypatch.chdir(tmp_path)
     shutil.copytree(os.path.join(REPO, "workloads"), tmp_path / "workloads")
-    shutil.copytree(os.path.join(REPO, "skills", "rhai-group"),
-                    tmp_path / "skills" / "rhai-group")
+    shutil.copytree(os.path.join(REPO, "skills"),
+                    tmp_path / "skills")
     return tmp_path
 
 
@@ -52,7 +53,7 @@ class TestValidRegistry:
         """Positive control: both descriptors load with digests and the
         parsed scoring policy attached."""
         reg = _load(workdir)
-        assert set(reg) == {"rhaistrat-strategy", "rhai-initiative"}
+        assert {"rhaistrat-strategy", "rhai-initiative"} <= set(reg)
         wl = reg["rhai-initiative"]
         assert wl["_digest"]
         assert wl["_scoring"]["pass_score"] >= 1
@@ -189,6 +190,30 @@ class TestGroupSkill:
         with pytest.raises(ValueError, match="escapes"):
             load_registry(wdir)
 
+
+
+class TestGroupSkillAgnostic:
+    """Adding a group must require no test edits (the point of ADR 0184):
+    whatever group skills the shipped registry's workloads bind are, by
+    construction, the ones that must validate."""
+
+    def test_every_bound_group_skill_validates(self, monkeypatch):
+        import sys
+        # the registry digests the descriptor's relative group_skill path
+        # against the cwd, as every run does
+        monkeypatch.chdir(REPO)
+        sys.path.insert(0, str(Path(REPO) / "skills" / "repository-resolution" / "scripts"))
+        import sources
+        reg = load_registry(str(Path(REPO) / "workloads"))
+        paths = sorted({wl["group_skill"] for wl in reg.values()
+                        if wl.get("group_skill")})
+        assert paths, "registry binds no group skills"
+        for rel in paths:
+            skill = Path(REPO) / rel
+            # read_config validates against the default schema (consumer
+            # override beside the skill, else the shipped one)
+            config, raw = sources.read_config(skill)
+            assert raw == skill.read_bytes(), f"{rel}: digest must cover the body"
 
 class TestScoringPolicy:
     @pytest.mark.parametrize("bad", [0, -1, "10", 1.5, True, None])

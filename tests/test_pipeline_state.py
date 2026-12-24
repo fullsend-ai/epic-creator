@@ -391,8 +391,8 @@ class TestPolicyFileInjection:
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
                         workdir / "workloads")
-        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
-                        workdir / "skills" / "rhai-group")
+        shutil.copytree(os.path.join(repo, "skills"),
+                        workdir / "skills")
         # Binding before dispatch (qodo #1): a bound run's next-action
         # verifies its saved binding first, so the synthetic state needs
         # the same full record init --workload writes.
@@ -412,10 +412,9 @@ class TestPolicyFileInjection:
         import shutil
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"), workdir / "workloads")
-        for name in ("rhai-group", "other-group"):
-            shutil.copytree(
-                os.path.join(repo, "skills", "rhai-group"),
-                workdir / "skills" / name)
+        shutil.copytree(os.path.join(repo, "skills"), workdir / "skills")
+        shutil.copytree(workdir / "skills" / "rhai-group",
+                        workdir / "skills" / "other-group")
         raw = (workdir / "workloads/rhai-initiative.yaml").read_text()
         variant = (raw
                    .replace("id: rhai-initiative", "id: other-group")
@@ -439,8 +438,8 @@ class TestPolicyFileInjection:
         import shutil
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"), workdir / "workloads")
-        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
-                        workdir / "skills" / "rhai-group")
+        shutil.copytree(os.path.join(repo, "skills"),
+                        workdir / "skills")
         path = workdir / "workloads/rhai-initiative.yaml"
         path.write_text(path.read_text().replace(
             "group_skill: skills/rhai-group/SKILL.md\n", ""))
@@ -463,8 +462,8 @@ class TestPolicyFileInjection:
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
                         workdir / "workloads")
-        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
-                        workdir / "skills" / "rhai-group")
+        shutil.copytree(os.path.join(repo, "skills"),
+                        workdir / "skills")
         from workload import load_registry, policy_digests
         wl = load_registry()["rhai-initiative"]
         import pipeline_state as ps
@@ -491,8 +490,8 @@ class TestPolicyFileInjection:
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
                         workdir / "workloads")
-        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
-                        workdir / "skills" / "rhai-group")
+        shutil.copytree(os.path.join(repo, "skills"),
+                        workdir / "skills")
         # A workload id not in the registry must stop dispatch, not
         # silently launch agents against an unknown policy.
         with pytest.raises(SystemExit):
@@ -516,8 +515,8 @@ class TestRoutingGate:
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
                         workdir / "workloads")
-        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
-                        workdir / "skills" / "rhai-group")
+        shutil.copytree(os.path.join(repo, "skills"),
+                        workdir / "skills")
         strict = (workdir / "workloads/rhai-initiative.yaml").read_text()
         strict = strict.replace("id: rhai-initiative", "id: strict-workload")
         strict = strict.replace("issue_type: Initiative", "issue_type: Strict")
@@ -628,8 +627,8 @@ class TestBatchStartPurge:
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
                         workdir / "workloads")
-        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
-                        workdir / "skills" / "rhai-group")
+        shutil.copytree(os.path.join(repo, "skills"),
+                        workdir / "skills")
         (workdir / "tmp/pipeline-batch-1-ids.txt").write_text(
             "RHAISTRAT-1\nRHAISTRAT-2\nRHAISTRAT-3\n")
         self._strat(workdir, "RHAISTRAT-1", workload_id="rhaistrat-strategy")
@@ -655,8 +654,8 @@ class TestBatchStartPurge:
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
                         workdir / "workloads")
-        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
-                        workdir / "skills" / "rhai-group")
+        shutil.copytree(os.path.join(repo, "skills"),
+                        workdir / "skills")
         (workdir / "tmp/pipeline-batch-1-ids.txt").write_text("RHAISTRAT-1\n")
         self._strat(workdir, "RHAISTRAT-1", workload_id="rhaistrat-strategy")
         for rel in ("artifacts/epic-tasks/RHAISTRAT-1-E001.md",
@@ -679,8 +678,8 @@ class TestBindingStrictness:
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
                         workdir / "workloads")
-        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
-                        workdir / "skills" / "rhai-group")
+        shutil.copytree(os.path.join(repo, "skills"),
+                        workdir / "skills")
         from workload import load_registry, policy_digests
         wl = load_registry()["rhai-initiative"]
         policies = policy_digests(wl)
@@ -700,8 +699,8 @@ class TestBindingStrictness:
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
                         workdir / "workloads")
-        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
-                        workdir / "skills" / "rhai-group")
+        shutil.copytree(os.path.join(repo, "skills"),
+                        workdir / "skills")
         from workload import load_registry, policy_digests
         wl = load_registry()["rhai-initiative"]
         (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
@@ -728,8 +727,8 @@ class TestBindingStrictness:
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"),
                         workdir / "workloads")
-        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
-                        workdir / "skills" / "rhai-group")
+        shutil.copytree(os.path.join(repo, "skills"),
+                        workdir / "skills")
         from workload import load_registry, policy_digests
         wl = load_registry()["rhai-initiative"]
         (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")

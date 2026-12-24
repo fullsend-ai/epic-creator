@@ -959,8 +959,8 @@ class TestDeclarationPath:
         import shutil
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"), workdir / "workloads")
-        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
-                        workdir / "skills" / "rhai-group")
+        shutil.copytree(os.path.join(repo, "skills"),
+                        workdir / "skills")
 
     def test_defaults_to_the_rhai_group_when_unbound(self, workdir):
         assert repository_resolution.declaration_path() == \

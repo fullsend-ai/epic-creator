@@ -33,8 +33,8 @@ class TestDescriptorDriven:
         monkeypatch.chdir(tmp_path)
         shutil.copytree(os.path.join(repo, "workloads"),
                         tmp_path / "workloads")
-        shutil.copytree(os.path.join(repo, "skills", "rhai-group"),
-                        tmp_path / "skills" / "rhai-group")
+        shutil.copytree(os.path.join(repo, "skills"),
+                        tmp_path / "skills")
         (tmp_path / "workloads/custom.yaml").write_text(yaml.dump({
             "schema_version": 1,
             "id": "custom",
