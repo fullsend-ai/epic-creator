@@ -179,7 +179,12 @@ python -m pytest tests/ -q
 ```
 
 The generic group-skill test picks the new skill up automatically once
-a workload binds it. If the group's data files are not yet published
+a workload binds it.
+
+When everything passes, commit the new group's files (`git commit -s`
+for the DCO) and open a pull request for review. The repo's review
+machinery will run on it; changes to protected paths need a linked
+issue and a human approval. If the group's data files are not yet published
 where the declaration points (upstream repos), loading will fail
 loudly — that is correct; record the publication as an open blocker in
 the skill body, and use the loader's `validate` (no fetching) to check
