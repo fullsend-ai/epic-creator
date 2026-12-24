@@ -954,10 +954,10 @@ class TestHarnessWiring:
 
 
 class TestJiraFieldId:
-    REPO = os.path.join(os.path.dirname(__file__), "..")
     """The publication field is read through the group skill the run
     actually uses (review finding: the old plain-YAML read crashed on
     the skill's frontmatter and ignored the bound workload)."""
+    REPO = os.path.join(os.path.dirname(__file__), "..")
 
     def test_default_reads_the_shipped_skill(self, monkeypatch):
         monkeypatch.chdir(self.REPO)

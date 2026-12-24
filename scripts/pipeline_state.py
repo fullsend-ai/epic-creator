@@ -104,6 +104,14 @@ PHASE_CONFIG = {
             "RESULT": result_path("{ID}"),
             "COMPLETE_MARKER": marker_path("{ID}"),
         },
+        # The resolver is the group skill's second consumer (ADR 0184):
+        # in repository mode it receives the bound workload's skill and
+        # applies the group's reading rules when interpreting the
+        # snapshots (review finding: without this, the reading manual
+        # never reached the resolver).
+        "repository_vars": {
+            "GROUP_SKILL_FILE": "$GROUP_SKILL",
+        },
     },
     "DECOMPOSE": {
         "type": "agent",
@@ -1164,7 +1172,10 @@ def cmd_next_action(args):
                 var_lines = []
                 agent_vars = dict(config.get("vars", {}))
                 if state.get("repository_mode"):
-                    agent_vars.update(config.get("repository_vars", {}))
+                    rv = dict(config.get("repository_vars", {}))
+                    if "GROUP_SKILL_FILE" in rv:
+                        rv["GROUP_SKILL_FILE"] = _group_skill_file_for(state)
+                    agent_vars.update(rv)
                 if config.get("policy_stage"):
                     agent_vars["POLICY_FILE"] = _policy_file_for(
                         state, config["policy_stage"])

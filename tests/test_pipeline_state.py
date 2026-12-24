@@ -360,6 +360,55 @@ class TestReReviewAfterUnchangedRevision:
         assert self._run_loop(workdir, state, FAIL) == (1, 1)
 
 
+class TestResolverGroupSkillInjection:
+    """Review finding: the group reading manual must reach the resolver —
+    RESOLVE_REPOSITORIES has no policy_stage, so GROUP_SKILL_FILE needs
+    its own injection in repository mode."""
+
+    def _next_action(self, workdir, state, monkeypatch):
+        import pipeline_state as ps
+        monkeypatch.setattr(ps, "_run_script", lambda cmd: None)
+        ps._save_state(state)
+        (workdir / "tmp/pipeline-active-ids.txt").write_text("RHAISTRAT-1\n")
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            ps.cmd_next_action([])
+        return yaml.safe_load(buf.getvalue())
+
+    def test_resolve_phase_carries_group_skill_file(self, workdir, monkeypatch):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"), workdir / "workloads")
+        shutil.copytree(os.path.join(repo, "skills"), workdir / "skills")
+        shutil.copytree(os.path.join(repo, "scripts"), workdir / "scripts")
+        from workload import load_registry, policy_digests
+        wl = load_registry()["rhaistrat-strategy"]
+        out = self._next_action(workdir, {
+            "phase": "RESOLVE_REPOSITORIES",
+            "repository_mode": True,
+            "workload_id": "rhaistrat-strategy",
+            "workload_version": wl["version"],
+            "workload_digest": wl["_digest"],
+            "workload_policies": policy_digests(wl),
+            "source_digests": {}}, monkeypatch)
+        assert ("GROUP_SKILL_FILE=skills/rhai-group/SKILL.md"
+                in out["agents"][0]["vars"])
+
+    def test_resolve_phase_without_repository_mode_has_no_group_skill(
+            self, workdir, monkeypatch):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"), workdir / "workloads")
+        shutil.copytree(os.path.join(repo, "scripts"), workdir / "scripts")
+        out = self._next_action(workdir, {
+            "phase": "RESOLVE_REPOSITORIES",
+            "repository_mode": False,
+            "source_digests": {}}, monkeypatch)
+        assert "GROUP_SKILL_FILE" not in out["agents"][0]["vars"]
+
+
 class TestInitWorkloadSourceSelection:
     """Review finding: init --workload must load the selected workload's
     declaration, not the previous run's or the default — real once a
