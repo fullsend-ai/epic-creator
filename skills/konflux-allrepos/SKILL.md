@@ -364,12 +364,6 @@ sources:
     paths:
       - README.md
     role: architecture
-  - id: multi-platform-controller
-    url: https://github.com/konflux-ci/multi-platform-controller
-    ref: main
-    paths:
-      - README.md
-    role: architecture
   - id: namespace-lister
     url: https://github.com/konflux-ci/namespace-lister
     ref: main
@@ -424,12 +418,6 @@ sources:
     paths:
       - README.md
     role: architecture
-  - id: pr-review-webhook
-    url: https://github.com/konflux-ci/pr-review-webhook
-    ref: main
-    paths:
-      - README.md
-    role: architecture
   - id: project-controller
     url: https://github.com/konflux-ci/project-controller
     ref: main
@@ -460,32 +448,14 @@ sources:
     paths:
       - README.md
     role: architecture
-  - id: release-service-automations
-    url: https://github.com/konflux-ci/release-service-automations
-    ref: main
-    paths:
-      - README.md
-    role: architecture
   - id: release-service-catalog
     url: https://github.com/konflux-ci/release-service-catalog
     ref: development
     paths:
       - README.md
     role: architecture
-  - id: release-service-catalog-e2e-base
-    url: https://github.com/konflux-ci/release-service-catalog-e2e-base
-    ref: main
-    paths:
-      - README.md
-    role: architecture
   - id: release-service-collectors
     url: https://github.com/konflux-ci/release-service-collectors
-    ref: main
-    paths:
-      - README.md
-    role: architecture
-  - id: release-service-docs
-    url: https://github.com/konflux-ci/release-service-docs
     ref: main
     paths:
       - README.md
@@ -526,12 +496,6 @@ sources:
     paths:
       - README.md
     role: architecture
-  - id: rpmbuild-pipeline-monorepo-mock-config-test
-    url: https://github.com/konflux-ci/rpmbuild-pipeline-monorepo-mock-config-test
-    ref: main
-    paths:
-      - README.md
-    role: architecture
   - id: rpmbuild-pipeline-test-sources
     url: https://github.com/konflux-ci/rpmbuild-pipeline-test-sources
     ref: main
@@ -564,12 +528,6 @@ sources:
     role: architecture
   - id: sprayproxy
     url: https://github.com/konflux-ci/sprayproxy
-    ref: main
-    paths:
-      - README.md
-    role: architecture
-  - id: support
-    url: https://github.com/konflux-ci/support
     ref: main
     paths:
       - README.md
@@ -693,11 +651,6 @@ Each of the 108 target repositories is its own source; its
 its purpose, written by its maintainers. Evidence cited from a README is
 evidence from the code owners themselves.
 
-Seven repositories had no `README.md` at the last check
-(multi-platform-controller, pr-review-webhook, release-service-automations,
-release-service-catalog-e2e-base, release-service-docs,
-rpmbuild-pipeline-monorepo-mock-config-test, support): their snapshots
-are empty, and assignments for them must cite the ownership data instead.
 `multi-arch-konflux-sample` is absent from the sources: the repository no
 longer exists. Three repositories moved and are declared at their new
 homes (`build-pipeline-tasks` → konflux-ci/container-build-catalog,
@@ -708,9 +661,14 @@ snapshots are absent, and assignments for them must cite the ownership
 data.
 
 **What "in platform" means here:** a component is in the platform if its
-repository is one of the declared sources — the same list as the approved
-inventory. A repository not in the sources is new work, not missing
-documentation.
+repository is on the approved inventory list — the authoritative boundary,
+not the source set. Seven repositories have no `README.md` and cannot be
+declared sources (the loader fails a load whose declared paths are
+missing): multi-platform-controller, pr-review-webhook,
+release-service-automations, release-service-catalog-e2e-base,
+release-service-docs, rpmbuild-pipeline-monorepo-mock-config-test,
+support. They are in the platform via the inventory; assignments for
+them must cite the ownership data.
 
 ## The ownership source
 
