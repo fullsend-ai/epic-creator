@@ -409,6 +409,59 @@ class TestResolverGroupSkillInjection:
         assert "GROUP_SKILL_FILE" not in out["agents"][0]["vars"]
 
 
+class TestAutoSelectionGroupMismatch:
+    """Review finding (round 3): a first-fetch auto-selection that names
+    a different group's skill than the loaded snapshots must fail closed,
+    not bind one group's manual to another group's snapshots."""
+
+    def _two_groups(self, workdir):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"), workdir / "workloads")
+        for name in ("rhai-group", "other-group"):
+            shutil.copytree(
+                os.path.join(repo, "skills", "rhai-group"),
+                workdir / "skills" / name)
+        raw = (workdir / "workloads/rhai-initiative.yaml").read_text()
+        variant = (raw
+                   .replace("id: rhai-initiative", "id: other-group")
+                   .replace("issue_type: Initiative", "issue_type: Other")
+                   .replace("skills/rhai-group/SKILL.md",
+                            "skills/other-group/SKILL.md"))
+        (workdir / "workloads/other-group.yaml").write_text(variant)
+
+    def _state(self, workdir, wid=None):
+        st = {"phase": "FETCH", "repository_mode": True}
+        if wid:
+            st["workload_id"] = wid
+        return st
+
+    def test_auto_select_of_other_group_refuses(self, workdir, monkeypatch):
+        import json
+        self._two_groups(workdir)
+        pipeline_state._save_state(self._state(workdir))
+        # manifest loaded from the default rhai declaration
+        os.makedirs("tmp/repo-resolution/sources", exist_ok=True)
+        with open("tmp/repo-resolution/sources/manifest.json", "w") as f:
+            json.dump({"config_path": "skills/rhai-group/SKILL.md"}, f)
+        with pytest.raises(SystemExit, match="Restart the run"):
+            pipeline_state.bind_workload("other-group")
+
+    def test_auto_select_of_same_group_binds(self, workdir, monkeypatch):
+        import json
+        self._two_groups(workdir)
+        pipeline_state._save_state(self._state(workdir))
+        os.makedirs("tmp/repo-resolution/sources", exist_ok=True)
+        with open("tmp/repo-resolution/sources/manifest.json", "w") as f:
+            json.dump({"config_path": "skills/rhai-group/SKILL.md"}, f)
+        assert pipeline_state.bind_workload("rhai-initiative") == "rhai-initiative"
+
+    def test_no_manifest_binds_freely(self, workdir, monkeypatch):
+        self._two_groups(workdir)
+        pipeline_state._save_state(self._state(workdir))
+        assert pipeline_state.bind_workload("other-group") == "other-group"
+
+
 class TestInitWorkloadSourceSelection:
     """Review finding: init --workload must load the selected workload's
     declaration, not the previous run's or the default — real once a

@@ -165,10 +165,15 @@ ticket and the mapping are maintained by people and can be wrong.
 6. Conflicting evidence: if two documents in the architecture context
    disagree about which repository owns a responsibility this work needs —
    for example, one document describes the responsibility and another says
-   it replaced that component — do not choose between them. Return
+   it replaced that component — first consult the group manual
+   (`GROUP_SKILL_FILE`, when the caller provides one): a group may state
+   an explicit precedence between its sources (for rhai, dated overlays
+   supersede the generated release documentation). When the manual
+   resolves the conflict, follow it and cite the winning quote. Only
+   when no manual precedence applies do not choose between them: return
    unresolved, with the reason "conflicting evidence: <the conflict, in
-   one sentence>" and both repositories as candidates, citing a quote for
-   each in the evidence list.
+   one sentence>" and both repositories as candidates, citing a quote
+   for each in the evidence list.
 7. If you cannot support a repository with evidence, do not include it. If
    you cannot support **any** repository, the result is unresolved.
 

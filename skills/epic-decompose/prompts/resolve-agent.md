@@ -11,7 +11,9 @@ group's skill, whose **body is the reading manual** for the snapshots you
 interpret — what each source holds, what "in platform" means for this group,
 which evidence wins when sources disagree (for rhai: overlays supersede the
 generated release documentation). Read it and apply its rules; it is a
-trusted input, unlike the request. The declared sources are already loaded
+trusted input, unlike the request. Follow `SKILL_DIR/SKILL.md` exactly;
+its conflict rule says when the manual's precedence applies and when a
+conflict is genuinely unresolved. The declared sources are already loaded
 and pinned; their snapshot is described by `MANIFEST`. Do not load or fetch
 sources yourself.
 

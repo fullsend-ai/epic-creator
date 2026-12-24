@@ -879,6 +879,26 @@ def bind_workload(wid):
     state = _load_state()
     if state.get("workload_id"):
         return state["workload_id"]
+    # Repository mode (ADR 0184): the snapshots were loaded at init from
+    # a declaration; a first-fetch auto-selection that names a DIFFERENT
+    # group's skill must not bind — the resolver would get one group's
+    # manual alongside another group's snapshots. Fail closed and ask
+    # for an explicit --workload restart (review finding).
+    if state.get("repository_mode"):
+        from workload import load_registry
+        group_skill = load_registry()[wid].get("group_skill")
+        if group_skill and os.path.exists(MANIFEST_PATH):
+            import json
+            with open(MANIFEST_PATH) as f:
+                manifest = json.load(f)
+            loaded = manifest.get("config_path")
+            if loaded and os.path.exists(loaded) and \
+                    os.path.samefile(loaded, group_skill) is False:
+                raise SystemExit(
+                    f"workload {wid} binds group skill {group_skill}, but "
+                    f"the resolver snapshots were loaded from {loaded}. "
+                    "Restart the run with --workload {wid} so the sources "
+                    "load from its declaration.")
     state.update(workload_binding(wid))
     _save_state(state)
     print(f"workload={state['workload_id']} "

@@ -584,13 +584,14 @@ def load(config_path, out_dir, repo_root=".", fetcher=fetch_remote, schema_path=
     # A failed load leaves nothing behind: a direct re-run on the same
     # `out_dir` would otherwise stop at "output directory is not empty".
     try:
-        return _load_into(config, raw, out_dir, repo_root, fetcher)
+        return _load_into(config, raw, out_dir, repo_root, fetcher,
+                     config_path=str(config_path))
     except BaseException:
         shutil.rmtree(out_dir, ignore_errors=True)
         raise
 
 
-def _load_into(config, raw, out_dir, repo_root, fetcher):
+def _load_into(config, raw, out_dir, repo_root, fetcher, config_path=""):
     """Snapshot every source into the empty `out_dir` and write the manifest."""
     sources = []
     selected = {}
@@ -674,6 +675,11 @@ def _load_into(config, raw, out_dir, repo_root, fetcher):
         "version": 1,
         "group": config["group"],
         "config_digest": hashlib.sha256(raw).hexdigest(),
+        # The declaration these snapshots came from (ADR 0184): lets the
+        # pipeline verify a later workload binding matches the loaded
+        # group, instead of handing one group's manual to another
+        # group's snapshots (review finding).
+        "config_path": str(config_path),
         "repository_data": {**data, "path": data_path},
         "sources": sources,
     }
