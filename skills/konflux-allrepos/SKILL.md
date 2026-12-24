@@ -2790,6 +2790,11 @@ credential-free sources (`external-secrets-operator`, `kyverno`,
 `refinement`) — assignments for them must cite the ownership data.
 `multi-arch-konflux-sample` no longer exists and is absent.
 
+**Where the snapshots live:** the loader fetches every declared source
+into `tmp/repo-resolution/sources/<id>/`, and `.context/architecture-context`
+points at the *first* architecture source only. Read the rest from
+`tmp/repo-resolution/sources/` — the full set is there, every run.
+
 ## The ownership source
 
 `konflux-ci/agent-plugins` carries, in
