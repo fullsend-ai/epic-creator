@@ -105,13 +105,16 @@ def _read_frontmatter(config_path):
         return None
     parts = text.split("---", 2)
     if len(parts) < 3:
-        raise SourceConfigError(
-            f"{config_path} starts with a frontmatter delimiter but has no "
-            f"closing '---'")
-    # A plain YAML file may legitimately start with the standard '---'
-    # document separator: that yields [empty, yaml, empty-or-whitespace].
-    # Only a non-empty remainder makes this a skill (frontmatter + body);
-    # otherwise it is plain YAML and must not be truncated.
+        # A plain YAML file may legitimately start with the standard '---'
+        # document separator; without a closer it is plain YAML, not a
+        # skill with a broken frontmatter. The plain-YAML path parses the
+        # whole file; a genuinely broken skill fails there with a YAML
+        # error naming the problem.
+        return None
+    # With a closer: a non-empty remainder makes this a skill
+    # (frontmatter + markdown body). An empty remainder means the file is
+    # plain YAML wrapped in document separators — read whole, not
+    # truncated, and the plain-YAML path handles it.
     if not parts[2].strip():
         return None
     return parts[1]
@@ -147,7 +150,11 @@ def read_config(config_path, schema_path=None):
     except OSError as e:
         raise SourceConfigError(f"cannot read {config_path}: {e.strerror}") from e
     try:
-        config = yaml.safe_load(raw)
+        # The first document, whatever separators it uses: plain YAML
+        # may carry the standard leading '---' or be fully wrapped in
+        # '--- ... ---' (both single-document files; safe_load rejects
+        # the wrapped form as a multi-document stream).
+        config = next(iter(yaml.safe_load_all(raw)), None)
     except yaml.YAMLError as e:
         raise SourceConfigError(f"{config_path} is not valid YAML: {e}") from e
     config = _validate(config, config_path, schema_path)

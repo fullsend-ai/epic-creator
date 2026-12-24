@@ -184,11 +184,19 @@ class TestGroupSkill:
         assert fm is not None
         assert "group: test" in fm
 
-    def test_missing_closing_delimiter_is_a_config_error(self, tmp_path):
-        skill = tmp_path / "SKILL.md"
-        skill.write_text("---\nversion: 1\n")
-        with pytest.raises(SourceConfigError, match="no closing"):
-            sources.read_config(skill)
+    def test_unclosed_delimiter_reads_as_plain_yaml(self, tmp_path):
+        """Review finding (rounds 4-5): a file starting with the standard
+        '---' document separator but no closer is plain YAML, not a broken
+        skill — it must parse, not error. Only a non-empty body after a
+        closing '---' makes a file a skill."""
+        f = tmp_path / "resolver.yaml"
+        f.write_text("---\nversion: 1\ngroup: t\nsources:\n"
+                     "  - id: a\n    url: self\n    ref: HEAD\n"
+                     "    paths: [x/]\n    role: architecture\n"
+                     "repository_data:\n  source: a\n  path: x/m.json\n"
+                     "  host: github.com\n")
+        config, _ = sources.read_config(f)
+        assert config["group"] == "t"
 
     def test_non_mapping_frontmatter_is_a_config_error(self, tmp_path):
         skill = tmp_path / "SKILL.md"
