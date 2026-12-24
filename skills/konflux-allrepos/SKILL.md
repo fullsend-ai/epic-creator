@@ -102,7 +102,7 @@ sources:
     role: architecture
   - id: community-catalog
     url: https://github.com/konflux-ci/community-catalog
-    ref: main
+    ref: development
     paths:
       - README.md
     role: architecture
@@ -330,7 +330,7 @@ sources:
     role: architecture
   - id: maven-lockfile
     url: https://github.com/konflux-ci/maven-lockfile
-    ref: main
+    ref: develop
     paths:
       - README.md
     role: architecture
@@ -486,7 +486,7 @@ sources:
     role: architecture
   - id: release-service-catalog
     url: https://github.com/konflux-ci/release-service-catalog
-    ref: main
+    ref: development
     paths:
       - README.md
     role: architecture
