@@ -105,31 +105,6 @@ architecture sources is allowed.
   If the group has no consumer extension (konflux has none), no
   `_schema/` directory at all.
 
-  **Adding a new repository-field option (publication kind)** — when a
-  group's tracker cannot take a URL-type field (konflux cannot), add a
-  new kind in three steps:
-  1. **Schema:** extend the group's `_schema/resolver.schema.json`
-     override with a typed key under `jira:` — e.g.
-     `repository_labels: {type: array, items: {type: string}}` — and
-     keep `additionalProperties: false`; never loosen the shipped
-     schema.
-  2. **Code:** teach `publication()` in `scripts/repository_resolution.py`
-     (consumed by `submit.py`) to read the key and write it. Labels use
-     Jira's `update: {labels: [{add: ...}]}`; text fields use the same
-     write call as the URL field. Record the field's JQL matching
-     semantics in the group skill's body (URL fields and labels match
-     exactly; text fields match partially — downstream polling agents
-     must know which contract holds).
-  3. **Tests:** publication tests for the new kind (same pattern as
-     `TestJiraFieldId`), and keep the drift-pinning test green — the
-     override must remain the shipped schema plus exactly the group's
-     extension.
-  Prefer labels when the goal is only a machine-queryable pointer:
-  they exist in every project, need no Jira admin, and match exactly
-  in JQL like URL fields do. Text fields need a Jira admin and change
-  the matching contract — decide that with ADR 0181's submission work,
-  not quietly.
-
 ## Phase 3 — reading rules
 
 These answers become the skill body. The test for a good question here:
