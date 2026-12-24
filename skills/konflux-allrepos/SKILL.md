@@ -35,7 +35,7 @@ sources:
       - README.md
     role: architecture
   - id: build-pipeline-tasks
-    url: https://github.com/konflux-ci/build-pipeline-tasks
+    url: https://github.com/konflux-ci/container-build-catalog
     ref: main
     paths:
       - README.md
@@ -119,7 +119,7 @@ sources:
       - README.md
     role: architecture
   - id: coverport
-    url: https://github.com/konflux-ci/coverport
+    url: https://github.com/fullsend-ai/coverport
     ref: main
     paths:
       - README.md
@@ -174,12 +174,6 @@ sources:
     role: architecture
   - id: etcd-shield
     url: https://github.com/konflux-ci/etcd-shield
-    ref: main
-    paths:
-      - README.md
-    role: architecture
-  - id: external-secrets-operator
-    url: https://github.com/konflux-ci/external-secrets-operator
     ref: main
     paths:
       - README.md
@@ -312,12 +306,6 @@ sources:
     role: architecture
   - id: kueue-external-admission
     url: https://github.com/konflux-ci/kueue-external-admission
-    ref: main
-    paths:
-      - README.md
-    role: architecture
-  - id: kyverno
-    url: https://github.com/konflux-ci/kyverno
     ref: main
     paths:
       - README.md
@@ -456,12 +444,6 @@ sources:
     role: architecture
   - id: quality-dashboard
     url: https://github.com/konflux-ci/quality-dashboard
-    ref: main
-    paths:
-      - README.md
-    role: architecture
-  - id: refinement
-    url: https://github.com/konflux-ci/refinement
     ref: main
     paths:
       - README.md
@@ -611,7 +593,7 @@ sources:
       - README.md
     role: architecture
   - id: tekton-kueue
-    url: https://github.com/konflux-ci/tekton-kueue
+    url: https://github.com/tektoncd/tekton-kueue
     ref: main
     paths:
       - README.md
@@ -717,7 +699,13 @@ release-service-catalog-e2e-base, release-service-docs,
 rpmbuild-pipeline-monorepo-mock-config-test, support): their snapshots
 are empty, and assignments for them must cite the ownership data instead.
 `multi-arch-konflux-sample` is absent from the sources: the repository no
-longer exists.
+longer exists. Three repositories moved and are declared at their new
+homes (`build-pipeline-tasks` → konflux-ci/container-build-catalog,
+`tekton-kueue` → tektoncd/tekton-kueue, `coverport` →
+fullsend-ai/coverport); three are private and cannot be credential-free
+sources (`external-secrets-operator`, `kyverno`, `refinement`) — their
+snapshots are absent, and assignments for them must cite the ownership
+data.
 
 **What "in platform" means here:** a component is in the platform if its
 repository is one of the declared sources — the same list as the approved
