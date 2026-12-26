@@ -964,10 +964,13 @@ class TestJiraFieldId:
         monkeypatch.chdir(tmp_path)
         shutil.copytree(os.path.join(self.REPO, "workloads"),
                         tmp_path / "workloads")
-        for name in ("rhai-group", "other-group"):
-            shutil.copytree(
-                os.path.join(self.REPO, "skills", "rhai-group"),
-                tmp_path / "skills" / name)
+        # Group-agnostic: every workload binds a group skill, so the whole
+        # skills tree comes along.
+        shutil.copytree(os.path.join(self.REPO, "skills"),
+                        tmp_path / "skills")
+        shutil.copytree(
+            os.path.join(self.REPO, "skills", "rhai-group"),
+            tmp_path / "skills" / "other-group", dirs_exist_ok=True)
         other = tmp_path / "skills" / "other-group" / "SKILL.md"
         other.write_text(other.read_text().replace(
             "repository_url_field: customfield_10933",

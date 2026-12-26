@@ -418,10 +418,14 @@ class TestAutoSelectionGroupMismatch:
         import shutil
         repo = os.path.join(os.path.dirname(__file__), "..")
         shutil.copytree(os.path.join(repo, "workloads"), workdir / "workloads")
-        for name in ("rhai-group", "other-group"):
-            shutil.copytree(
-                os.path.join(repo, "skills", "rhai-group"),
-                workdir / "skills" / name)
+        # Group-agnostic: every workload in the repo binds a group skill,
+        # so the whole skills tree comes along — a fixture that copies
+        # hand-picked groups breaks the moment a second group exists.
+        shutil.copytree(os.path.join(repo, "skills"), workdir / "skills",
+                        dirs_exist_ok=True)
+        shutil.copytree(
+            os.path.join(repo, "skills", "rhai-group"),
+            workdir / "skills" / "other-group", dirs_exist_ok=True)
         raw = (workdir / "workloads/rhai-initiative.yaml").read_text()
         variant = (raw
                    .replace("id: rhai-initiative", "id: other-group")
