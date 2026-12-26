@@ -28,34 +28,27 @@ sources:
     paths:
       - modules/
     role: architecture
-  # Jira component -> repository keys (Phase 1 hints), generated upstream
-  # from the same ownership data, beside the reference files that skill
-  # already publishes, so the hints are maintained by the team that owns
-  # the facts.
+  # Jira component -> repository coordinates (Phase 1 hints), generated
+  # upstream from the same ownership data, beside the reference files
+  # that skill already publishes, so the hints are maintained by the
+  # team that owns the facts.
   - id: mapping
     url: https://github.com/konflux-ci/agent-plugins
     ref: main
     paths:
       - skills/red-hat-konflux-teams/references/component-repositories.yaml
     role: mapping
-  # The approved repository inventory: every resolved repository must
-  # appear here, checked in code before any Jira write. The konflux-ci
-  # organization is wide, so the group takes the boundary rather than
-  # relying on the evidence requirement alone.
+  # The group's declared universe: every repository the resolver may
+  # return, checked in code before any Jira write (ADR 0184 — the
+  # repo-real check). The konflux-ci organization is wide, so the group
+  # takes the boundary rather than relying on the evidence requirement
+  # alone. Entries are full coordinates (github.com/konflux-ci/<name>).
   - id: inventory
     url: https://github.com/konflux-ci/agent-plugins
     ref: main
     paths:
       - skills/red-hat-konflux-teams/references/repositories.yaml
     role: inventory
-# Repository keys are bare repository names; namespace and name come from
-# each entry's single-element lineage. There are no release directories
-# here, so no `release` block is declared and no {release} token is used.
-repository_data:
-  source: ownership
-  path: skills/red-hat-konflux-teams/references/component-map.json
-  host: github.com
-  preferred_org: konflux-ci
 ---
 
 # The konflux configuration group
@@ -102,27 +95,28 @@ modules: building, compliance, releasing, testing, and the rest). Use it
 to understand behavior contracts visible to users. It is not an
 inventory.
 
-## Repository keys
+## Repository coordinates
 
-Repository keys are bare repository names. The component map records
-each repository's lineage as single-element `org/name` entries; the
-published repository is the lineage entry from `konflux-ci` when one
-exists, otherwise the lineage origin — for this group the two coincide:
-its repositories live in the `konflux-ci` organization directly.
+A repository is identified by its complete coordinates —
+`github.com/konflux-ci/<name>`. The group's repositories live in the
+`konflux-ci` organization directly: no forks, no lineage, no selection
+rule. The resolver returns coordinates exactly as the declared universe
+(`skills/red-hat-konflux-teams/references/repositories.yaml`) lists
+them.
 
 ## The mapping source
 
 `skills/red-hat-konflux-teams/references/component-repositories.yaml`
-maps a Jira component to candidate repository keys. Hints only: the
-resolver's second phase confirms or overrides every entry against the
-ownership data, because both the component on the ticket and the
+maps a Jira component to candidate repository coordinates. Hints only:
+the resolver's second phase confirms or overrides every entry against
+the ownership data, because both the component on the ticket and the
 mapping itself are maintained by humans and can be wrong or stale.
 
 ## The tracker
 
 KONFLUX has no URL-type field, so this group declares none: the
-frontmatter carries no `jira` section. Until a publication decision is
-made — adding a URL field, using a text field, or publishing only the
-evidence attachment — a repository-mode run of this group cannot
-publish repository URLs and stops at submission with an explicit error
-rather than writing a wrong-shaped field.
+frontmatter carries no `jira` section. A run of this group publishes no
+repository URL and fails nowhere (ADR 0184) — the evidence attachment
+still lands on the epic, and a publication decision (adding a URL
+field, using a text field, or labels) is a declaration away whenever
+the konflux team makes one.
