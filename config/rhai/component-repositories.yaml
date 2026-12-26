@@ -1,88 +1,80 @@
-# RHAI Jira component -> repository keys (ADR-0176 Phase 1 hints).
+# RHAI Jira component -> repository coordinates (ADR 0184 Phase 1 hints).
 #
 # Source: "Component Mapping Results" Google document
 #   https://docs.google.com/document/d/1Hv34Ci58_BIhWmWJXKE34w2ZlQrQWMeg_fjvMsv4Erk/edit
-#   snapshot retrieved 2026-11-01, revision
-#   AHj4eMS4Dy5ONxWF49VeIk2PfSgCM-ISEh75GNSwiH9CiredGYRpmzSJZZB9Q7oPgliqBgmoxWqU7yu_QjROTUJbAgy9ZmWaeM-ekQONCv4
-#   ("Repos" section: Direct Repos (RHOAIENG) and Embedded Repos (RHAIENG)).
-# Converted 2026-11-25: org/name resolved to repository keys against
-#   opendatahub-io/architecture-context architecture/rhoai-3.6/component-map.json
-#   at 9fba53d415b6399dba720aa76204eb3a00c42b09.
-#   Repositories absent from that component map are omitted (71 of 119).
-# Updated 2026-12-04: re-validated against rhoai-3.7-ea.1/component-map.json
-#   at 677f9ad7a205 (last change to that map, 2026-11-10).
-#   Removed agentic-starter-kits, workload-variant-autoscaler (no longer in map).
+# (the "Repos" section). Originally converted to repository keys
+# 2026-11-25 against component-map.json; re-expressed as community-fork
+# coordinates 2026-12-26 against architecture/rhoai-3.7/component-map.json.
 #
 # Hints only: Phase 2 confirms or overrides every hint with architecture
-# evidence. Every key must exist in the pinned component map; a key that
-# does not fails loudly at the first Phase 1 lookup (and again at
-# verification), never silently.
+# evidence. Every coordinate must exist in the declared universe
+# (config/rhai/repositories.yaml); one that does not is dropped at load
+# and reported, never silently kept.
 
 components:
   AI Core Dashboard:
-  - odh-dashboard
+  - github.com/opendatahub-io/odh-dashboard
   AI Core Platform:
-  - kube-auth-proxy
-  - kube-rbac-proxy
-  - must-gather
-  - odh-cli
-  - odh-gitops
-  - rhods-operator
+  - github.com/opendatahub-io/kube-auth-proxy
+  - github.com/opendatahub-io/kube-rbac-proxy
+  - github.com/opendatahub-io/odh-cli
+  - github.com/opendatahub-io/odh-gitops
+  - github.com/opendatahub-io/opendatahub-operator
+  - github.com/red-hat-data-services/must-gather
   AI Evaluations:
-  - eval-hub
-  - trustyai-explainability
-  - trustyai-service-operator
+  - github.com/opendatahub-io/eval-hub
+  - github.com/trustyai-explainability/trustyai-explainability
+  - github.com/trustyai-explainability/trustyai-service-operator
   AI Hub:
-  - model-metadata-collection
-  - model-registry
-  - model-registry-operator
+  - github.com/opendatahub-io/model-metadata-collection
+  - github.com/opendatahub-io/model-registry
+  - github.com/opendatahub-io/model-registry-operator
   AI Pipelines:
-  - argo-workflows
-  - data-science-pipelines
-  - data-science-pipelines-operator
-  - ml-metadata
-  - pipelines-components
+  - github.com/opendatahub-io/argo-workflows
+  - github.com/opendatahub-io/data-science-pipelines
+  - github.com/opendatahub-io/data-science-pipelines-operator
+  - github.com/opendatahub-io/ml-metadata
+  - github.com/opendatahub-io/pipelines-components
   AI Safety:
-  - NeMo-Guardrails
-  - fms-guardrails-orchestrator
-  - guardrails-detectors
-  - guardrails-regex-detector
-  - lm-evaluation-harness
-  Build and Release:
-  - rhoai-additional-images
-  Feature Store:
-  - feast
-  Inference Gateway:
-  - ai-gateway-payload-processing
-  KubeRay:
-  - kuberay
-  Kubeflow Spark Operator:
-  - spark-operator
-  MLflow:
-  - mlflow
-  - mlflow-operator
-  Model Runtimes:
-  - MLServer
-  - openvino_model_server
-  - vllm-cpu
-  - vllm-gaudi
-  Model Serving:
-  - kserve
-  - odh-model-controller
-  - vllm-orchestrator-gateway
-  Model as a Service:
-  - models-as-a-service
-  Notebooks Server:
-  - kubeflow
-  - notebooks
-  Training Kubeflow:
-  - trainer
-  - training-operator
-  Workload Orchestration:
-  - distributed-workloads
+  - github.com/opendatahub-io/lm-evaluation-harness
+  - github.com/opendatahub-io/nemo-guardrails
+  - github.com/trustyai-explainability/guardrails-detectors
+  - github.com/trustyai-explainability/guardrails-regex-detector
   AutoML:
-  - kserve-autogluon-server
+  - github.com/red-hat-data-services/kserve-autogluon-server
+  Build and Release:
+  - github.com/red-hat-data-services/rhoai-additional-images
+  Feature Store:
+  - github.com/opendatahub-io/feast
+  Inference Gateway:
+  - github.com/opendatahub-io/ai-gateway-payload-processing
+  KubeRay:
+  - github.com/opendatahub-io/kuberay
+  Kubeflow Spark Operator:
+  - github.com/opendatahub-io/spark-operator
   Llama Stack Core:
-  - llama-stack-provider-trustyai-garak
+  - github.com/opendatahub-io/llama-stack-provider-trustyai-garak
+  MLflow:
+  - github.com/opendatahub-io/mlflow
+  - github.com/opendatahub-io/mlflow-operator
+  Model Runtimes:
+  - github.com/opendatahub-io/mlserver
+  - github.com/opendatahub-io/openvino_model_server
+  - github.com/opendatahub-io/vllm-gaudi
+  - github.com/red-hat-data-services/vllm-cpu
+  Model Serving:
+  - github.com/opendatahub-io/kserve
+  - github.com/opendatahub-io/odh-model-controller
+  - github.com/trustyai-explainability/vllm-orchestrator-gateway
+  Model as a Service:
+  - github.com/opendatahub-io/models-as-a-service
+  Notebooks Server:
+  - github.com/opendatahub-io/kubeflow
+  - github.com/opendatahub-io/notebooks
+  Training Kubeflow:
+  - github.com/opendatahub-io/trainer
+  - github.com/opendatahub-io/training-operator
+  Workload Orchestration:
+  - github.com/opendatahub-io/distributed-workloads
   llm-d:
-  - batch-gateway
+  - github.com/opendatahub-io/batch-gateway

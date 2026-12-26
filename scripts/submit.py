@@ -629,7 +629,10 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None, artifac
             # empty and get a warning comment after creation.
             repo = entry.get("repository")
             extra_fields = None
-            if repo and repo["status"] == "resolved":
+            if repo and repo["status"] == "resolved" and repo.get("field_id"):
+                # A group that declares no publication field publishes no
+                # URL (ADR 0184): the epic is created without one and
+                # nothing fails.
                 extra_fields = {repo["field_id"]: repo["url"]}
 
             jira_key = create_issue(
@@ -1012,10 +1015,12 @@ def _publish_repository_info(server, user, token, plan, id_to_jira_key):
         if not repo or not jira_key:
             continue
         try:
-            if entry["jira_key"]:
+            if entry["jira_key"] and repo.get("field_id"):
                 # Pre-existing epic: created with the previous resolution's
                 # URL (or none). Freshly created epics already carry the
-                # current value, so they are left alone.
+                # current value, so they are left alone. A group that
+                # declares no publication field has no URL to sync at all
+                # (ADR 0184) — the write is skipped, nothing fails.
                 _set_repository_url(server, user, token, jira_key,
                                     repo["field_id"],
                                     repo["url"] if repo["status"] ==
@@ -1285,7 +1290,7 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
                     "breakdown. To resume a partial submission, use its original "
                     "artifacts with the recorded jira_key values.")
         repo_fields = {e["repository"]["field_id"] for e in plan
-                       if e.get("repository")}
+                       if e.get("repository") and e["repository"].get("field_id")}
         if not failure:
             # The same field needs one create-screen check per run, not
             # one per strategy.

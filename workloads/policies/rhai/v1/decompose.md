@@ -58,9 +58,9 @@ For each (component, change, owner team) tuple from the Affected Components tabl
 - **Exception**: If a different team validates the passive component → generate a separate validation Implementation epic owned by that team
 
 **New component detection:**
-- Check `.context/architecture-context/` for component existence
-- Component is "in platform" if an architecture context file exists for it
-- Component NOT in architecture context → create:
+- Check whether each component is in the platform, as the group skill
+  (`$GROUP_SKILL_FILE`) defines it for this group
+- Component NOT in the platform → create:
   - Implementation epic(s) for provisioning with appropriate `implementation_type`
   - Investigation epic if dependency availability needs validation
 

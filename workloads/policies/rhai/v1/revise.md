@@ -62,7 +62,7 @@ Apply only when the variables above this prompt include
 
 - Never edit a result file under `artifacts/repo-resolution/`, never
   invent a repository key, and never pick a repository yourself.
-- **Wrong or missing `repository_key`:** set it to a key from the epic's
+- **Wrong or missing `repository`:** set it to a repository coordinate from the epic's
   verified result (`repository_resolution`), or to `null` when that result
   is unresolved.
 - **Epic spans two repositories:** split it into one epic per repository,

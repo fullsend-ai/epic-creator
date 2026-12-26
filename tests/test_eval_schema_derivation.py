@@ -3,7 +3,7 @@
 
 Both judges in eval/epic-decompose.yaml read the frontmatter contract from
 SCHEMAS in $EPIC_CREATOR_DIR/scripts/artifact_utils.py at runtime instead of
-holding hand-copied key lists. A copied EPIC_TOP drifted when repository_key /
+holding hand-copied key lists. A copied EPIC_TOP drifted when repository /
 repository_resolution joined the epic-task schema and failed every eval case
 (issue #101). The checks are executed the way score.py / try_judge.py run them:
 wrapped in ``def _check(outputs, arguments)`` and exec'd.
@@ -128,7 +128,7 @@ def test_artifact_contract_key_sets_match_schemas(epic_creator_dir):
     for name in ("EPIC_TOP", "SUM_TOP", "REV_TOP", "AI_F", "INV_F", "GFI_F",
                  "EPIC_REQ_STR"):
         assert ns[name], f"{name} derived empty"
-    assert {"repository_key", "repository_resolution"} <= ns["EPIC_TOP"]
+    assert {"repository", "repository_resolution"} <= ns["EPIC_TOP"]
 
 
 def test_dag_valid_signal_fields_match_schemas(epic_creator_dir):
@@ -163,13 +163,13 @@ def test_no_frozen_key_lists_remain():
         assert frozen not in text, f"hand-copied schema list remains: {frozen}"
 
 
-def test_artifact_contract_accepts_repository_keys(epic_creator_dir):
+def test_artifact_contract_accepts_repository(epic_creator_dir):
     ok, msg = _run("artifact_contract", _outputs(_epic_frontmatter()))[0]
     assert ok, msg
 
     # Repository mode off: agents write both keys as null (issue #101).
     ok, msg = _run("artifact_contract", _outputs(_epic_frontmatter(
-        repository_key=None, repository_resolution=None)))[0]
+        repository=None, repository_resolution=None)))[0]
     assert ok, msg
 
 

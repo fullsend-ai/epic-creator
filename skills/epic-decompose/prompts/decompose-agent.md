@@ -1,6 +1,7 @@
 # Decompose Strategy Agent
 
 Policy: $POLICY_FILE (from workload descriptor — read and follow it). If unset (out-of-pipeline invocation), the legacy policy is `workloads/policies/rhai/v1/decompose.md`.
+Group skill: $GROUP_SKILL_FILE (how to read this group's architecture context — what each source holds, and what "in platform" means for this group). If unset (out-of-pipeline invocation), the legacy group skill is `skills/rhai-group/SKILL.md`.
 
 You are decomposing a single strategy into an implementation epic DAG. Do all work autonomously without asking questions.
 
@@ -16,7 +17,10 @@ The full decomposition procedure — triage, strategy parsing, the
 component graph, HLR mapping, DAG construction, epic classification,
 AI-implementability signals, acceptance criteria, and artifact
 generation — is workload policy: read `$POLICY_FILE` and follow it
-exactly, including its component-name constraint. Artifact layout,
+exactly, including its component-name constraint. Reading rules for
+this group's architecture context — what each source holds and what
+"in platform" means — are in `$GROUP_SKILL_FILE`; follow them when
+applying the policy's component checks. Artifact layout,
 naming, and frontmatter tooling rules are in
 `$ARTIFACT_TEMPLATE`. This prompt is the station shell: variables, security,
 and repository-mode mechanics only.
@@ -86,11 +90,11 @@ repository yourself. Repository keys come only from verified result files.
 
 Add these two fields to every epic (Step 8b) and every branch epic:
 
-- Resolved epic: `repository_key=<key from the result>`
+- Resolved epic: `repository=<server/org/name from the result>`
   `repository_resolution=<the result file that resolved it>` — the
   strategy's `RESULT` file, or the epic's own
   `artifacts/repo-resolution/{ID}-ENNN-result.json` for a slice.
-- Unresolved epic: `repository_key=null`
+- Unresolved epic: `repository=null`
   `repository_resolution=artifacts/repo-resolution/{ID}-ENNN-result.json`
   (its own unresolved result, which carries the reason and candidates).
 
@@ -99,4 +103,4 @@ the pipeline attaches them from the result file when the epic is
 published.
 
 In the decomposition summary, add a **Repository Map** table: epic ID,
-repository key (or "unresolved"), and the result file.
+repository coordinate (or "unresolved"), and the result file.
