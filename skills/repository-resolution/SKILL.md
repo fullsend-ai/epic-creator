@@ -27,16 +27,15 @@ The caller gives you:
   }
   ```
   `components` may be empty. Many issues have none. When the group
-  declares a mapping source, these names are its keys: Phase 1 looks
-  each one up in the mapping and returns the repository keys listed for
-  it, as hints.
+  declares a mapping source, Phase 1 looks each one up in the mapping
+  and returns the repository coordinates listed for it, as hints.
 
   **Terminology.** A *component* in this skill means an entry of the
   architecture context — one repository in the product, with its
-  document and its key; the component list *is* the repository list.
-  The request's `components` are **tracker components** — labels from
-  the consumer's tracker (Jira components, in epic-creator's case), a
-  different namespace. The group's mapping bridges the two. Only the
+  document; the component list *is* the repository list. The request's
+  `components` are **tracker components** — labels from the consumer's
+  tracker (Jira components, in epic-creator's case), a different
+  namespace. The group's mapping bridges the two. Only the
   architecture context's components can justify an assignment.
 
   `description` alone defines **what is being resolved** — its scope is
@@ -49,25 +48,27 @@ The caller gives you:
   `scripts/sources.py load`. It lists each declared source (`id`, `role`,
   resolved commit `sha`, content hash, and the local snapshot directory).
 
-  The group's data sits in two files, both pinned in the snapshot:
+  A repository is identified by its complete coordinates —
+  `server/org/name` (for example `github.com/opendatahub-io/eval-hub`).
+  There are no keys and no expansion: your result names repositories
+  directly, and everything downstream is derived from the coordinates.
+
+  The group's data is pinned in the snapshot:
 
   ```
-  the mapping (when the group declares one)     tracker component → repository keys
-  the repository data (from the architecture)   repository key → component doc, repo details
+  the mapping (when the group declares one)     tracker component → repository coordinates
+  the universe (when the group declares one)    the group's real repositories, as coordinates
   ```
 
-  The repository key is the architecture context's vocabulary: the
-  component docs, the survey, and your result all speak in keys. The
-  namespace, name, and URL are resolved from a key only at the end, by
-  `lookup.py details`. Phase 1 reads the mapping; `details` reads the
-  repository data. You never read either file directly — always through
-  the scripts.
+  Phase 1 reads the mapping through the script. You never read either
+  file directly — the coordinates you emit come from the group's
+  sources and, when declared, must be entries of the universe.
 - `RESULT` — path where you write your result.
 
 If the caller has not loaded sources yet, load them first:
 
 ```bash
-python3 "$SKILL_DIR/scripts/sources.py" load --config config/resolver.yaml --out <work-dir>/sources
+python3 "$SKILL_DIR/scripts/sources.py" load --config skills/rhai-group/SKILL.md --out <work-dir>/sources
 ```
 
 A loader failure is a configuration error. Stop and report it. Do not
@@ -111,8 +112,8 @@ python3 "$SKILL_DIR/scripts/lookup.py" hints --manifest "$MANIFEST" --request "$
 
 The script prints JSON with either:
 
-- `"hints"`: the union of repository keys the mapping lists for the issue's
-  components (possibly with `"unmapped_components"` — a diagnostic, not
+- `"hints"`: the union of repository coordinates the mapping lists for
+  the issue's components (possibly with `"unmapped_components"` — a diagnostic, not
   data: record only the mapped `hints` in your result, never the unmapped
   names), or
 - `"skipped"`: `"no-components"` or `"no-mapping"` — Phase 1 does not apply.
@@ -165,25 +166,26 @@ ticket and the mapping are maintained by people and can be wrong.
 6. Conflicting evidence: if two documents in the architecture context
    disagree about which repository owns a responsibility this work needs —
    for example, one document describes the responsibility and another says
-   it replaced that component — do not choose between them. Return
+   it replaced that component — first consult the group manual
+   (`GROUP_SKILL_FILE`, when the caller provides one): a group may state
+   an explicit precedence between its sources (for rhai, dated overlays
+   supersede the generated release documentation). When the manual
+   resolves the conflict, follow it and cite the winning quote. Only
+   when no manual precedence applies do not choose between them: return
    unresolved, with the reason "conflicting evidence: <the conflict, in
-   one sentence>" and both repositories as candidates, citing a quote for
-   each in the evidence list.
+   one sentence>" and both repositories as candidates, citing a quote
+   for each in the evidence list.
 7. If you cannot support a repository with evidence, do not include it. If
    you cannot support **any** repository, the result is unresolved.
 
-### Repository details
+### Repository coordinates
 
-Every repository you return needs its namespace path and name. Get them from
-the architecture context's structured data, never from memory:
-
-```bash
-python3 "$SKILL_DIR/scripts/lookup.py" details --manifest "$MANIFEST" --keys <key1>,<key2>
-```
-
-The script returns `namespace`, `name`, and the canonical `url` for each key. Use
-those values exactly. Do not build or edit URLs yourself. A key the script
-cannot resolve is a hard failure: stop and report it.
+Every repository you return is complete coordinates: `server`, `org`,
+`name`. Take them from the group's own data — a mapping entry, the
+universe list, or the source's own repository listing — never from
+memory, and never invent one. When the group declares a universe, every
+repository you return must be one of its entries; verification rejects
+anything else.
 
 ## Output
 
@@ -194,13 +196,12 @@ Write `RESULT` as JSON in one of two shapes.
 ```json
 {
   "status": "resolved",
-  "phase1": {"hints": ["<key>"]},
+  "phase1": {"hints": ["<server/org/name>"]},
   "repositories": [
     {
-      "key": "<repository key>",
-      "namespace": "<from lookup.py details>",
-      "name": "<from lookup.py details>",
-      "url": "<from lookup.py details>",
+      "server": "<git server, e.g. github.com>",
+      "org": "<organization>",
+      "name": "<repository name>",
       "hint": "confirmed | none",
       "evidence": [
         {"source": "<source id>", "path": "<file path in snapshot>", "quote": "<exact text>"}
@@ -208,7 +209,7 @@ Write `RESULT` as JSON in one of two shapes.
     }
   ],
   "overridden_hints": [
-    {"key": "<hint key>", "reason": "<why the architecture context points elsewhere>"}
+    {"repo": "<server/org/name>", "reason": "<why the architecture context points elsewhere>"}
   ]
 }
 ```
@@ -222,9 +223,9 @@ overridden.
 ```json
 {
   "status": "unresolved",
-  "phase1": {"hints": ["<key>"]},
+  "phase1": {"hints": ["<server/org/name>"]},
   "reason": "<why no repository could be supported with evidence>",
-  "candidates": ["<candidate keys: Phase 1 hints, and any repositories named by conflicting evidence>"],
+  "candidates": ["<candidate coordinates: Phase 1 hints, and any repositories named by conflicting evidence>"],
   "evidence": [
     {"source": "<source id>", "path": "<file path>", "quote": "<exact text you found, if any>"}
   ]
@@ -239,10 +240,10 @@ python3 "$SKILL_DIR/scripts/verify.py" --manifest "$MANIFEST" --request "$REQUES
 
 The script checks the result's shape, that the recorded Phase 1 hints match
 the lookup, that every hint is confirmed or overridden, that every quote
-exists verbatim in an architecture source's pinned snapshot, that every
-repository's namespace, name, and URL equal what `lookup.py details` gives,
-and — only when the group declares one — that every repository is in the
-group's inventory.
+exists verbatim in an architecture source's pinned snapshot, and — only
+when the group declares one — that every repository is in the group's
+universe. Nothing else is checked (ADR 0184): your reading of the group's
+conventions is reviewed downstream, not verified here.
 
 - Exit 1: your result is invalid (a quote that is not exact, a missing
   field). Fix the result and run it again.

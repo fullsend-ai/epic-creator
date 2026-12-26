@@ -89,9 +89,10 @@ failed load removes its output directory.
 
 A config declares up to three roles (`role` on each source):
 
-- **architecture** — exactly one. The evidence base: quotes cited in results
-  must exist verbatim in this source's pinned snapshot, inside its declared
-  paths. Also a common home for `repository_data` (as above).
+- **architecture** — at least one. The evidence base: quotes cited in results
+  must exist verbatim in an architecture source's pinned snapshot, inside its
+  declared paths; a group whose documentation spans several repositories
+  declares each. Also a common home for `repository_data` (as above).
 - **mapping** — optional, at most one. Turns tracker components into
   repository keys for the Phase 1 hint lookup. One file, a YAML map:
 
@@ -114,6 +115,32 @@ A consumer may declare settings of its own beyond these roles — the skill
 ignores anything it does not know; a consumer-side schema override
 (`_schema/resolver.schema.json` next to the config) is where such sections
 are validated.
+
+**Adding a new repository-field option (publication kind)** — for a
+consumer whose tracker cannot take a URL-type field (KONFLUX cannot),
+maintainers extend the publication contract in three steps:
+1. **Schema:** add a typed key under `jira:` in the group's
+   `_schema/resolver.schema.json` override — e.g.
+   `repository_labels: {type: array, items: {type: string}}` — keeping
+   `additionalProperties: false`; never loosen the shipped schema.
+2. **Code:** teach the consumer's publication builder (epic-creator:
+   `publication()` in `scripts/repository_resolution.py`, consumed by
+   `submit.py`) to read the key and write it. Labels use Jira's
+   `update: {labels: [{add: ...}]}`; text fields use the same write
+   call as the URL field. Record the field's JQL matching semantics in
+   the group skill's body — URL fields and labels match exactly; text
+   fields match partially, so downstream polling agents must know
+   which contract holds.
+3. **Tests:** publication tests for the new kind (the pattern of
+   `TestJiraFieldId`), with the drift-pinning test still green — the
+   override must remain the shipped schema plus exactly the group's
+   extension.
+
+Prefer labels when the goal is a machine-queryable pointer: they
+exist in every project, need no Jira admin, and match exactly in JQL
+like URL fields do. Text fields need a Jira admin and change the
+matching contract — decide them with the submission work (fullsend
+ADR 0181), not quietly.
 
 **2. Load sources** wherever you have network access (host, CI). This is the
 only step that touches the network, and it is deterministic — no model:

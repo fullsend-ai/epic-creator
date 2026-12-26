@@ -18,6 +18,8 @@ REPO = os.path.join(os.path.dirname(__file__), "..")
 def workdir(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     shutil.copytree(os.path.join(REPO, "workloads"), tmp_path / "workloads")
+    shutil.copytree(os.path.join(REPO, "skills"),
+                    tmp_path / "skills")
     return tmp_path
 
 

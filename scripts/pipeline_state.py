@@ -35,6 +35,8 @@ import yaml
 from repository_paths import MANIFEST_PATH, marker_path, request_path, result_path
 
 STATE_FILE = "tmp/pipeline-state.yaml"
+# The legacy (unbound) workload's group skill (fullsend ADR 0184).
+DEFAULT_GROUP_SKILL = "skills/rhai-group/SKILL.md"
 REPROCESS_MARKER = "tmp/fetch-reprocess"
 WAVE_IDS_FILE = "tmp/pipeline-wave-ids.txt"
 DISPATCH_MARKER = "tmp/.dispatch-marker"
@@ -101,6 +103,14 @@ PHASE_CONFIG = {
             "REQUEST": request_path("{ID}"),
             "RESULT": result_path("{ID}"),
             "COMPLETE_MARKER": marker_path("{ID}"),
+        },
+        # The resolver is the group skill's second consumer (ADR 0184):
+        # in repository mode it receives the bound workload's skill and
+        # applies the group's reading rules when interpreting the
+        # snapshots (review finding: without this, the reading manual
+        # never reached the resolver).
+        "repository_vars": {
+            "GROUP_SKILL_FILE": "$GROUP_SKILL",
         },
     },
     "DECOMPOSE": {
@@ -505,6 +515,23 @@ def _policy_file_for(state, stage):
 
 
 
+def _group_skill_file_for(state):
+    """Resolve the group skill from the bound workload (ADR 0184).
+
+    The decomposer reads the group skill for its group's architecture
+    reading manual. A run without a bound workload gets the legacy
+    workload's group skill; a bound workload that declares none stops
+    dispatch rather than running without its group's reading manual.
+    """
+    wid = state.get("workload_id")
+    wl = _bound_workload_or_exit(
+        state, lambda: {"group_skill": DEFAULT_GROUP_SKILL})
+    path = wl.get("group_skill")
+    if not path:
+        raise SystemExit(f"dispatch: workload {wid} has no group_skill")
+    return path
+
+
 def _artifact_template_for(state):
     """The artifact-template policy is a bound value alongside
     POLICY_FILE (ADR 0166): layout, naming, and frontmatter tooling
@@ -852,6 +879,26 @@ def bind_workload(wid):
     state = _load_state()
     if state.get("workload_id"):
         return state["workload_id"]
+    # Repository mode (ADR 0184): the snapshots were loaded at init from
+    # a declaration; a first-fetch auto-selection that names a DIFFERENT
+    # group's skill must not bind — the resolver would get one group's
+    # manual alongside another group's snapshots. Fail closed and ask
+    # for an explicit --workload restart (review finding).
+    if state.get("repository_mode"):
+        from workload import load_registry
+        group_skill = load_registry()[wid].get("group_skill")
+        if group_skill and os.path.exists(MANIFEST_PATH):
+            import json
+            with open(MANIFEST_PATH) as f:
+                manifest = json.load(f)
+            loaded = manifest.get("config_path")
+            if loaded and os.path.exists(loaded) and \
+                    os.path.samefile(loaded, group_skill) is False:
+                raise SystemExit(
+                    f"workload {wid} binds group skill {group_skill}, but "
+                    f"the resolver snapshots were loaded from {loaded}. "
+                    f"Restart the run with --workload {wid} so the sources "
+                    "load from its declaration.")
     state.update(workload_binding(wid))
     _save_state(state)
     print(f"workload={state['workload_id']} "
@@ -880,12 +927,13 @@ def cmd_init(args):
             print(f"workload init failed: {e}", file=sys.stderr)
             sys.exit(2)
 
-    # Feature flag (ADR-0176). Off: resolver.yaml is never read. On: the
+    # Feature flag (ADR-0176). Off: the declaration is never read. On: the
     # declared sources are validated and loaded now (or reused when the
-    # host pre-script already loaded them), so a broken config or an
+    # host pre-script already loaded them), so a broken declaration or an
     # unfetchable source stops the run before any work starts.
     from repository_resolution import (
-        FlagError, SourceError, ensure_sources, repository_mode)
+        FlagError, SourceError, declaration_path, ensure_sources,
+        repository_mode)
     try:
         repo_mode = repository_mode()
     except FlagError as e:
@@ -893,8 +941,19 @@ def cmd_init(args):
         sys.exit(2)  # configuration failure — same contract as verify.py
     manifest = None
     if repo_mode:
+        # The init-selected workload names the group skill its sources
+        # come from — resolve it here, before the new state is saved, so
+        # a second group loads its own declaration rather than the
+        # previous run's or the default (review finding).
+        config = None
+        if opts.workload:
+            from workload import load_registry
+            group_skill = load_registry()[opts.workload].get("group_skill")
+            if group_skill:
+                config = declaration_path(
+                    workload={"group_skill": group_skill})
         try:
-            manifest = ensure_sources()
+            manifest = ensure_sources(config=config)
         except SourceError as e:
             print(f"ERROR [{e.kind}]: repository resolution sources: {e}",
                   file=sys.stderr)
@@ -1133,10 +1192,15 @@ def cmd_next_action(args):
                 var_lines = []
                 agent_vars = dict(config.get("vars", {}))
                 if state.get("repository_mode"):
-                    agent_vars.update(config.get("repository_vars", {}))
+                    rv = dict(config.get("repository_vars", {}))
+                    if "GROUP_SKILL_FILE" in rv:
+                        rv["GROUP_SKILL_FILE"] = _group_skill_file_for(state)
+                    agent_vars.update(rv)
                 if config.get("policy_stage"):
                     agent_vars["POLICY_FILE"] = _policy_file_for(
                         state, config["policy_stage"])
+                    agent_vars["GROUP_SKILL_FILE"] = _group_skill_file_for(
+                        state)
                     agent_vars["ARTIFACT_TEMPLATE"] = _artifact_template_for(
                         state)
                 for k, v in agent_vars.items():

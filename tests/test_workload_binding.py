@@ -23,6 +23,8 @@ def workdir(tmp_path, monkeypatch):
         (tmp_path / d).mkdir(parents=True)
     # The real registry (descriptors, schema, policies) from the repo.
     shutil.copytree(os.path.join(REPO, "workloads"), tmp_path / "workloads")
+    shutil.copytree(os.path.join(REPO, "skills"),
+                    tmp_path / "skills")
     return tmp_path
 
 
@@ -70,6 +72,15 @@ class TestCheckBinding:
         state = _bound_state()
         p = workdir / "workloads/policies/rhai/v1/decompose.md"
         p.write_text(p.read_text() + "\nchanged mid-run\n")
+        assert check_binding(state) is False
+
+    def test_changed_group_skill_body_refuses_resume(self, workdir):
+        """ADR 0184: the group skill is digest-bound whole-file, so editing
+        the reading manual mid-run refuses resume like a policy edit."""
+        state = _bound_state()
+        assert "group_skill" in state["workload_policies"]
+        skill = workdir / "skills/rhai-group/SKILL.md"
+        skill.write_text(skill.read_text() + "\nchanged mid-run\n")
         assert check_binding(state) is False
 
     def test_changed_source_file_refuses_resume(self, workdir):

@@ -125,7 +125,7 @@ mode):
   `{ID}-BRANCH-A-E00N.md`) with epic-task frontmatter (`epic_id`, `title`,
   `parent_strat`, `component`, `team`, `type` Implementation|Investigation, `priority`
   P0|P1|P2, `dependencies`, optional `implementation_type`, `needs_component`,
-  `gated_by` + `gate_failure_impact`, optional `repository_key` +
+  `gated_by` + `gate_failure_impact`, optional `repository` +
   `repository_resolution` (repository mode only, ADR-0176), and exactly one of
   `ai_signals` (9 ints) /
   `investigation_signals` (5 ints)); `{ID}-E00N-ai-signals.md` rationale tables; and

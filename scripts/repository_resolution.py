@@ -38,7 +38,8 @@ sys.path.append(str(SKILL_SCRIPTS))
 import sources  # noqa: E402
 import verify as skill_verify  # noqa: E402
 from artifact_utils import read_frontmatter  # noqa: E402
-from lookup import ResolutionError, read_request, resolve_details  # noqa: E402
+from lookup import (ResolutionError, parse_repo, read_request,  # noqa: E402
+                       repo_str, repo_url)
 from verify import load_result as _read_result  # noqa: E402
 from repository_paths import (  # noqa: E402,F401
     MANIFEST_PATH,
@@ -53,14 +54,73 @@ from sources import (  # noqa: E402,F401
     SourceConfigError,
     SourceError,
     SourceFetchError,
+    _read_frontmatter,
     read_manifest,
 )
 
 FLAG = "EPIC_CREATOR_REPOSITORY_MODE"
-CONFIG_PATH = "config/resolver.yaml"
+# The default source declaration (ADR 0184): a group skill, whose
+# frontmatter holds the declaration and whose body holds the reading
+# manual. A workload names a different group with its `group_skill` key.
+CONFIG_PATH = "skills/rhai-group/SKILL.md"
 # Marker string inside the warning comment submit.py leaves on unresolved
 # epics; its presence is how a re-run recognizes its own earlier warning.
 COMMENT_MARKER = "Repository resolution (epic-creator): unresolved"
+
+
+def declaration_path(workload=None, env=None):
+    """The source declaration this run should read (ADR 0184).
+
+    The bound workload's `group_skill` names its group's skill; without a
+    bound workload the default declaration is used. On the host, before a
+    workload is bound, `--workload <id>` in FULLSEND_TASK names it.
+    """
+    from workload import current_workload
+    wl = workload
+    if wl is None:
+        task = (os.environ if env is None else env).get("FULLSEND_TASK", "")
+        wid = _workload_from_task(task)
+        wl = None
+        if wid:
+            # An explicitly named workload must resolve: a typo in
+            # --workload must not silently fall back to the default
+            # group's declaration (review finding).
+            from workload import load_registry
+            registry = load_registry()
+            if wid not in registry:
+                raise ValueError(
+                    f"FULLSEND_TASK names unknown workload {wid!r}")
+            wl = registry[wid]
+        else:
+            try:
+                wl = current_workload()
+            except SystemExit:
+                raise
+            except Exception:
+                wl = None
+    path = ((wl or {}).get("group_skill")) if isinstance(wl, dict) else None
+    if path:
+        if os.path.isabs(path) or ".." in path.split(os.sep):
+            raise ValueError(
+                f"workload group_skill {path!r} must be relative and free "
+                f"of '..'")
+        if not os.path.exists(path):
+            raise ValueError(f"workload group_skill {path!r} does not exist")
+        return path
+    return CONFIG_PATH
+
+
+def _workload_from_task(task):
+    """The `--workload <id>` a task string carries, or None."""
+    if not task:
+        return None
+    parts = str(task).split()
+    for i, part in enumerate(parts):
+        if part == "--workload" and i + 1 < len(parts):
+            return parts[i + 1]
+        if part.startswith("--workload="):
+            return part.split("=", 1)[1]
+    return None
 
 
 class FlagError(ValueError):
@@ -89,7 +149,7 @@ def load_sources(config=None, out=None):
     Paths default at call time (not definition time), so a test or caller
     rebinding CONFIG_PATH/SOURCES_DIR on this module is honored.
     """
-    config = config or CONFIG_PATH
+    config = config or declaration_path()
     out = out or SOURCES_DIR
     if os.path.exists(out):
         shutil.rmtree(out)
@@ -111,7 +171,7 @@ def ensure_sources(config=None, out=None):
     tracks this repository's HEAD, which can advance between runs in the
     same workspace).
     """
-    config = config or CONFIG_PATH
+    config = config or declaration_path()
     out = out or SOURCES_DIR
     manifest_path = f"{out}/manifest.json"
     if os.path.exists(manifest_path):
@@ -319,8 +379,9 @@ def check_epics(strat_id, manifest_path=None, epic_dir="artifacts/epic-tasks",
     Returns a list of errors (empty when every epic is consistent):
     - every epic names a result file under artifacts/repo-resolution/;
     - that result (with its request) passes the skill's verification;
-    - a resolved epic's repository_key is one of that result's repositories;
-    - an unresolved epic (repository_key null) points at an unresolved result.
+    - a resolved epic's `repository` coordinate is one of that result's
+      repositories;
+    - an unresolved epic (repository null) points at an unresolved result.
     Configuration/source failures raise. `epic_dir` and `artifacts_dir`
     are where the caller loaded the epics and results from (submit.py's
     --artifacts-dir), so validation always checks the files being
@@ -336,7 +397,7 @@ def check_epics(strat_id, manifest_path=None, epic_dir="artifacts/epic-tasks",
         name = os.path.basename(path)
         data, _ = read_frontmatter(path)
         data = data or {}
-        key = data.get("repository_key")
+        repo = data.get("repository")
         res_path = data.get("repository_resolution")
         if not res_path:
             errors.append(f"{name}: repository_resolution is not set")
@@ -369,12 +430,17 @@ def check_epics(strat_id, manifest_path=None, epic_dir="artifacts/epic-tasks",
             errors.extend(f"{name}: {res_path}: {e}" for e in result_errors)
             continue
         if result["status"] == "resolved":
-            keys = [r["key"] for r in result["repositories"]]
-            if key not in keys:
-                errors.append(f"{name}: repository_key {key!r} is not in {res_path} "
-                              f"(resolved: {keys})")
-        elif key is not None:
-            errors.append(f"{name}: repository_key {key!r} set, but {res_path} is "
+            coordinates = []
+            for r in result["repositories"]:
+                try:
+                    coordinates.append(repo_str(r["server"], r["org"], r["name"]))
+                except ResolutionError:
+                    coordinates.append(None)
+            if repo not in coordinates:
+                errors.append(f"{name}: repository {repo!r} is not in {res_path} "
+                              f"(resolved: {coordinates})")
+        elif repo is not None:
+            errors.append(f"{name}: repository {repo!r} set, but {res_path} is "
                           "unresolved")
     return errors
 
@@ -397,24 +463,29 @@ def _evidence_md(manifest, evidence_list):
 
 
 def _jira_field_id(config_path=None):
-    """The Jira URL field for published repository URLs (consumer setting).
+    """The Jira field for published repository URLs, or None (consumer setting).
 
-    The skill is consumer-agnostic — it knows nothing about Jira — so this
-    reads the consumer section of epic-creator's own resolver configuration,
-    not the skill's manifest. Raises ValueError when it is not declared.
+    The resolver skill is consumer-agnostic — it knows nothing about Jira —
+    so this reads the `jira` section of the declaration the run actually
+    uses: the bound workload's group skill, resolved exactly as the loader
+    resolves it (declaration_path). Returns None when the group declares
+    no publication field — a group without one publishes no repository
+    URL and fails nowhere (ADR 0184).
     """
-    config_path = config_path or CONFIG_PATH
+    path = config_path or declaration_path()
+    # Parse without schema validation: publication reads one consumer
+    # key, so a declaration that is invalid for other reasons must not
+    # change this error into a schema error (and minimal test configs
+    # are not full declarations).
     try:
-        config = yaml.safe_load(Path(config_path).read_text())
-    except (OSError, yaml.YAMLError) as e:
+        frontmatter = _read_frontmatter(Path(path))
+        data = (frontmatter if frontmatter is not None
+                else Path(path).read_text(encoding="utf-8"))
+        config = yaml.safe_load(data) or {}
+    except (OSError, yaml.YAMLError, SourceConfigError) as e:
         raise ValueError(
-            f"cannot read resolver configuration {config_path}: {e}") from e
-    field_id = ((config or {}).get("jira") or {}).get("repository_url_field")
-    if not field_id:
-        raise ValueError(
-            "resolver configuration declares no jira.repository_url_field; "
-            "epic-creator cannot publish a repository URL without it")
-    return field_id
+            f"cannot read resolver configuration {path}: {e}") from e
+    return ((config or {}).get("jira") or {}).get("repository_url_field") or None
 
 
 def publication(frontmatter, manifest_path=None, manifest_root=None,
@@ -425,7 +496,8 @@ def publication(frontmatter, manifest_path=None, manifest_root=None,
     model-written epic text. Returns a dict:
       status: "resolved" | "unresolved"
       url: canonical repository URL (resolved only)
-      field_id: the configured Jira URL field
+      field_id: the group's declared Jira field, or None when the group
+        declares none (the URL is then simply not published)
       evidence_md: markdown evidence attachment (resolved only)
       comment_md: warning comment (unresolved only)
     Raises ValueError when the epic has no usable result; callers run
@@ -443,14 +515,22 @@ def publication(frontmatter, manifest_path=None, manifest_root=None,
     epic_id = frontmatter.get("epic_id")
 
     if result["status"] == "resolved":
-        key = frontmatter.get("repository_key")
-        repo = next((r for r in result["repositories"] if r["key"] == key), None)
+        coordinate = frontmatter.get("repository")
+        repo = None
+        for r in result["repositories"]:
+            try:
+                if repo_str(r["server"], r["org"], r["name"]) == coordinate:
+                    repo = r
+                    break
+            except ResolutionError:
+                continue
         if repo is None:
-            raise ValueError(f"{epic_id}: repository {key!r} is not in {res_path}")
+            raise ValueError(f"{epic_id}: repository {coordinate!r} is not in {res_path}")
+        url = repo_url(repo["server"], repo["org"], repo["name"])
         md = "\n".join([
             f"# Repository resolution — {epic_id}",
             "",
-            f"Repository: {repo['url']} (key `{repo['key']}`)",
+            f"Repository: {url}",
             f"Phase 1 hint: {repo['hint']}",
             "",
             "## Evidence (cited verbatim from the pinned architecture context)",
@@ -458,18 +538,16 @@ def publication(frontmatter, manifest_path=None, manifest_root=None,
             _evidence_md(manifest, repo["evidence"]),
             "",
         ])
-        return {"status": "resolved", "url": repo["url"], "field_id": field_id,
+        return {"status": "resolved", "url": url, "field_id": field_id,
                 "evidence_md": md, "comment_md": None}
 
     candidates = result.get("candidates") or []
-    try:
-        details = resolve_details(manifest, root, candidates) if candidates else []
-        candidate_lines = [f"- {d['url']} (key `{d['key']}`)" for d in details]
-    except (ResolutionError, SourceError, ValueError, OSError, KeyError):
-        # The fallback exists so an unresolved epic still gets its warning
-        # comment; lookup failures (ResolutionError/SourceError are plain
-        # Exception subclasses, not ValueError) must not block publication.
-        candidate_lines = [f"- `{c}`" for c in candidates]
+    candidate_lines = []
+    for c in candidates:
+        try:
+            candidate_lines.append(f"- {repo_url(*parse_repo(c))}")
+        except ResolutionError:
+            candidate_lines.append(f"- `{c}`")
     md = "\n".join([
         f"**{COMMENT_MARKER}**",
         "",

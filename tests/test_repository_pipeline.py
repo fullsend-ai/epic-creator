@@ -15,6 +15,8 @@ from check_decompose_progress import check_id  # noqa: E402
 from pipeline_state import PHASE_CONFIG, PHASES, advance  # noqa: E402
 from repository_resolution import FLAG, FlagError, repository_mode  # noqa: E402
 
+REPO_COORD = "github.com/opendatahub-io/odh-dashboard"
+
 
 @pytest.fixture
 def workdir(tmp_path, monkeypatch):
@@ -54,8 +56,9 @@ class TestInit:
         assert "resolution_manifest" not in state
 
     def test_flag_off_survives_broken_resolver_config(self, workdir, monkeypatch):
-        (workdir / "config").mkdir()
-        (workdir / "config/resolver.yaml").write_text("sources: [broken\n")
+        (workdir / "skills" / "rhai-group").mkdir(parents=True)
+        (workdir / "skills" / "rhai-group" / "SKILL.md").write_text(
+            "sources: [broken\n")
         monkeypatch.setenv(FLAG, "false")
         assert _init(monkeypatch)["repository_mode"] is False
 
@@ -67,8 +70,10 @@ class TestInit:
 
     def test_flag_on_loads_sources_at_init(self, workdir, monkeypatch):
         monkeypatch.setenv(FLAG, "true")
+        recorded = {}
         monkeypatch.setattr(repository_resolution, "ensure_sources",
-                            lambda: "tmp/repo-resolution/sources/manifest.json")
+                            lambda config=None:
+                                "tmp/repo-resolution/sources/manifest.json")
         state = _init(monkeypatch)
         assert state["repository_mode"] is True
         assert state["resolution_manifest"].endswith("manifest.json")
@@ -77,7 +82,7 @@ class TestInit:
                                                            capsys):
         from repository_resolution import SourceFetchError
 
-        def fail():
+        def fail(config=None):
             raise SourceFetchError("fetching https://example.com/arch failed")
         monkeypatch.setenv(FLAG, "true")
         monkeypatch.setattr(repository_resolution, "ensure_sources", fail)
@@ -194,10 +199,9 @@ class TestVerifyCLI:
         from resolution_fixtures import DASHBOARD_DOC
         return {
             "status": "resolved", "phase1": {"skipped": "no-components"},
-            "repositories": [{"key": "odh-dashboard",
-                              "namespace": "opendatahub-io",
+            "repositories": [{"server": "github.com",
+                              "org": "opendatahub-io",
                               "name": "odh-dashboard",
-                              "url": "https://github.com/opendatahub-io/odh-dashboard",
                               "hint": "none", "evidence": [
                                   {"source": "architecture",
                                    "path": DASHBOARD_DOC, "quote": quote}]}],
@@ -293,7 +297,10 @@ class TestReleaseLoadEndToEnd:
         sources = repository_resolution.sources
         consumer = self._repo(tmp_path / "consumer", {
             "config/mapping.yaml": yaml.safe_dump({"components": {
-                "AI Core Dashboard": ["odh-dashboard", "gone-repo"]}})})
+                "AI Core Dashboard": ["github.com/opendatahub-io/odh-dashboard",
+                                      "github.com/example/gone-repo"]}}),
+            "config/universe.yaml": yaml.safe_dump({"repositories": [
+                "github.com/opendatahub-io/odh-dashboard"]})})
         monkeypatch.setattr(repository_resolution, "ROOT", consumer)
 
         def configure(maps, version=None):
@@ -317,19 +324,23 @@ class TestReleaseLoadEndToEnd:
             release = {"directory": "architecture", "prefix": "rhoai-"}
             if version:
                 release["version"] = version
-            (workdir / "config").mkdir(exist_ok=True)
-            (workdir / "config/resolver.yaml").write_text(yaml.safe_dump({
-                "version": 1, "group": "rhai",
-                "sources": [
-                    {"id": "architecture", "url": self.ARCH_URL, "ref": "main",
-                     "release": release, "paths": ["architecture/{release}/"],
-                     "role": "architecture"},
-                    {"id": "mapping", "url": "self", "ref": "HEAD",
-                     "paths": ["config/mapping.yaml"], "role": "mapping"}],
-                "repository_data": {
-                    "source": "architecture",
-                    "path": "architecture/{release}/component-map.json",
-                    "host": "github.com", "preferred_org": "opendatahub-io"}}))
+            skill_dir = workdir / "skills" / "rhai-group"
+            skill_dir.mkdir(parents=True, exist_ok=True)
+            (skill_dir / "SKILL.md").write_text(
+                "---\n" + yaml.safe_dump({
+                    "name": "test-group",
+                    "description": "test group skill",
+                    "version": 1, "group": "rhai",
+                    "sources": [
+                        {"id": "architecture", "url": self.ARCH_URL,
+                         "ref": "main", "release": release,
+                         "paths": ["architecture/{release}/"],
+                         "role": "architecture"},
+                        {"id": "mapping", "url": "self", "ref": "HEAD",
+                         "paths": ["config/mapping.yaml"], "role": "mapping"},
+                        {"id": "universe", "url": "self", "ref": "HEAD",
+                         "paths": ["config/universe.yaml"],
+                         "role": "inventory"}]}) + "---\n\n# Group\n")
         return configure
 
     def _manifest(self, workdir):
@@ -343,11 +354,11 @@ class TestReleaseLoadEndToEnd:
         assert repository_resolution.main(["load"]) == 0
         err = capsys.readouterr().err
         assert "architecture: release architecture/rhoai-3.7 (newest release)" in err
-        assert ("warning: mapping keys missing from the repository data "
-                "architecture/rhoai-3.7/component-map.json are dropped from "
-                "Phase 1 hints: gone-repo") in err
+        assert ("warning: mapping repositories missing from the declared "
+                "universe are dropped from Phase 1 hints: "
+                "github.com/example/gone-repo") in err
         manifest = self._manifest(workdir)
-        assert manifest["dropped_hint_keys"] == ["gone-repo"]
+        assert manifest["dropped_hint_repos"] == ["github.com/example/gone-repo"]
         assert manifest["sources"][0]["release"] == {
             "directory": "architecture", "selected": "rhoai-3.7",
             "selected_by": "newest"}
@@ -357,11 +368,11 @@ class TestReleaseLoadEndToEnd:
         (res / "RHAISTRAT-9001-request.json").write_text(json.dumps(
             {"description": "work", "components": ["AI Core Dashboard"]}))
         (res / "RHAISTRAT-9001-result.json").write_text(json.dumps({
-            "status": "resolved", "phase1": {"hints": ["odh-dashboard"]},
+            "status": "resolved",
+            "phase1": {"hints": [REPO_COORD]},
             "repositories": [{
-                "key": "odh-dashboard", "namespace": "opendatahub-io",
+                "server": "github.com", "org": "opendatahub-io",
                 "name": "odh-dashboard",
-                "url": "https://github.com/opendatahub-io/odh-dashboard",
                 "hint": "confirmed",
                 "evidence": [{"source": "architecture", "path": self.DOC,
                               "quote": self.QUOTE}]}],
@@ -377,7 +388,10 @@ class TestReleaseLoadEndToEnd:
                 "(explicit version)") in capsys.readouterr().err
         manifest = self._manifest(workdir)
         assert manifest["sources"][0]["release"]["selected_by"] == "version"
-        assert manifest["dropped_hint_keys"] == []
+        # The universe is the group's own declared data (ADR 0184) — it no
+        # longer follows the selected release, so the stale mapping entry
+        # is dropped under any pin.
+        assert manifest["dropped_hint_repos"] == ["github.com/example/gone-repo"]
 
     def test_unknown_version_fails_before_any_snapshot(self, workdir, env, capsys):
         env({"rhoai-3.7": ["odh-dashboard"]}, version="rhoai-9.99")
@@ -385,33 +399,6 @@ class TestReleaseLoadEndToEnd:
         err = capsys.readouterr().err
         assert "ERROR [config]" in err and "is not a directory" in err
         assert not (workdir / "tmp/repo-resolution/sources/architecture").exists()
-
-    def test_selected_release_without_component_map_fails_the_load(
-            self, workdir, env, capsys):
-        env({"rhoai-3.7-ea.1": ["odh-dashboard"], "rhoai-3.7": None})
-        assert repository_resolution.main(["load"]) == 2
-        err = capsys.readouterr().err
-        assert "ERROR [config]" in err
-        assert "architecture/rhoai-3.7/component-map.json" in err
-        assert not (workdir / "tmp/repo-resolution/sources/manifest.json").exists()
-
-    @pytest.mark.parametrize("data", [[], "{}", "{truncated"],
-                             ids=["no-components", "empty-object", "malformed"])
-    def test_unusable_repository_data_fails_the_load(
-            self, workdir, env, capsys, data):
-        """The selected release's data is parsed at load, not just found: an
-        empty or malformed map would otherwise fail only at Phase 1. The
-        failed load leaves no partial output, so a re-run is not blocked."""
-        env({"rhoai-3.7": data})
-        assert repository_resolution.main(["load"]) == 2
-        err = capsys.readouterr().err
-        assert "ERROR [config]" in err
-        assert "architecture/rhoai-3.7/component-map.json" in err
-        assert "is unusable" in err
-        assert not (workdir / "tmp/repo-resolution/sources").exists()
-        env({"rhoai-3.7": ["odh-dashboard"]})
-        assert repository_resolution.main(["load"]) == 0
-
 
 class TestPrepareAndPoll:
     def _strategy(self, workdir, components):
@@ -475,6 +462,7 @@ class TestDecomposeVars:
         assert self._next_action(workdir, False, capsys) == (
             "ID=RHAISTRAT-9001\n"
             "POLICY_FILE=workloads/policies/rhai/v1/decompose.md\n"
+            "GROUP_SKILL_FILE=skills/rhai-group/SKILL.md\n"
             "ARTIFACT_TEMPLATE=workloads/policies/rhai/v1/artifacts.md\n")
 
 
@@ -490,17 +478,17 @@ class TestEpicFrontmatter:
         return read_frontmatter_validated(str(path), "epic-task")[0]
 
     def test_resolved_and_unresolved_fields_validate(self, workdir):
-        data = self._epic(workdir, repository_key="odh-dashboard",
+        data = self._epic(workdir, repository=REPO_COORD,
                           repository_resolution=
                           "artifacts/repo-resolution/RHAISTRAT-9001-result.json")
-        assert data["repository_key"] == "odh-dashboard"
-        data = self._epic(workdir, repository_key=None, repository_resolution=
+        assert data["repository"] == REPO_COORD
+        data = self._epic(workdir, repository=None, repository_resolution=
                           "artifacts/repo-resolution/RHAISTRAT-9001-E002-result.json")
-        assert data["repository_key"] is None
+        assert data["repository"] is None
 
     def test_legacy_epic_has_no_repository(self, workdir):
         data = self._epic(workdir)
-        assert data["repository_key"] is None and data["repository_resolution"] is None
+        assert data["repository"] is None and data["repository_resolution"] is None
 
     def test_resolution_path_outside_resolution_dir_is_rejected(self, workdir):
         from artifact_utils import ValidationError
@@ -523,10 +511,9 @@ class TestCheckEpics:
                  "quote": "The ODH Dashboard is the web UI for OpenShift AI"}
         self._write_pair(res, "RHAISTRAT-9001", {
             "status": "resolved", "phase1": {"skipped": "no-components"},
-            "repositories": [{"key": "odh-dashboard",
-                              "namespace": "opendatahub-io",
+            "repositories": [{"server": "github.com",
+                              "org": "opendatahub-io",
                               "name": "odh-dashboard",
-                              "url": "https://github.com/opendatahub-io/odh-dashboard",
                               "hint": "none", "evidence": [quote]}],
             "overridden_hints": []})
         self._write_pair(res, "RHAISTRAT-9001-E002", {
@@ -546,25 +533,26 @@ class TestCheckEpics:
             {"epic_id": f"RHAISTRAT-9001-E{num:03d}", **fields}) + "---\nbody\n")
 
     def test_consistent_epics_pass(self, workdir, env):
-        self._epic(workdir, 1, repository_key="odh-dashboard", repository_resolution=
+        self._epic(workdir, 1, repository=REPO_COORD, repository_resolution=
                    "artifacts/repo-resolution/RHAISTRAT-9001-result.json")
-        self._epic(workdir, 2, repository_key=None, repository_resolution=
+        self._epic(workdir, 2, repository=None, repository_resolution=
                    "artifacts/repo-resolution/RHAISTRAT-9001-E002-result.json")
         assert repository_resolution.check_epics("RHAISTRAT-9001", env) == []
 
-    def test_key_not_in_result_is_reported(self, workdir, env):
-        self._epic(workdir, 1, repository_key="kserve", repository_resolution=
+    def test_repository_not_in_result_is_reported(self, workdir, env):
+        self._epic(workdir, 1, repository="github.com/opendatahub-io/kserve",
+                   repository_resolution=
                    "artifacts/repo-resolution/RHAISTRAT-9001-result.json")
         [error] = repository_resolution.check_epics("RHAISTRAT-9001", env)
-        assert "'kserve' is not in" in error
+        assert "is not in" in error and "kserve" in error
 
     def test_missing_resolution_is_reported(self, workdir, env):
-        self._epic(workdir, 1, repository_key="odh-dashboard")
+        self._epic(workdir, 1, repository=REPO_COORD)
         [error] = repository_resolution.check_epics("RHAISTRAT-9001", env)
         assert "repository_resolution is not set" in error
 
-    def test_key_on_unresolved_result_is_reported(self, workdir, env):
-        self._epic(workdir, 2, repository_key="odh-dashboard", repository_resolution=
+    def test_repository_on_unresolved_result_is_reported(self, workdir, env):
+        self._epic(workdir, 2, repository=REPO_COORD, repository_resolution=
                    "artifacts/repo-resolution/RHAISTRAT-9001-E002-result.json")
         [error] = repository_resolution.check_epics("RHAISTRAT-9001", env)
         assert "is unresolved" in error
@@ -574,7 +562,7 @@ class TestCheckEpics:
         result = json.loads(path.read_text())
         result["repositories"][0]["evidence"][0]["quote"] = "invented text"
         path.write_text(json.dumps(result))
-        self._epic(workdir, 1, repository_key="odh-dashboard", repository_resolution=
+        self._epic(workdir, 1, repository=REPO_COORD, repository_resolution=
                    "artifacts/repo-resolution/RHAISTRAT-9001-result.json")
         errors = repository_resolution.check_epics("RHAISTRAT-9001", env)
         assert any("quote not found verbatim" in e for e in errors)
@@ -794,6 +782,7 @@ class TestHarnessWiring:
             json.dumps({"sources": [
                 {"id": "architecture", "role": "architecture",
                  "snapshot": "architecture",
+                 "release": {"selected": "rhoai-3.6"},
                  "paths": ["architecture/rhoai-3.6/"]}]}))
         script = os.path.join(self.ROOT, "scripts/fetch-architecture-context.sh")
         env = dict(os.environ, EPIC_CREATOR_REPOSITORY_MODE="true")
@@ -858,15 +847,14 @@ class TestHarnessWiring:
         """resolver.yaml selects the release at load (newest by the shared
         rule, optional pin) instead of hardcoding a version folder; the
         component map is the selected release's."""
-        with open(os.path.join(self.ROOT, "config/resolver.yaml")) as f:
-            config = yaml.safe_load(f)
+        from repository_resolution import sources as resolver_sources
+        config, _ = resolver_sources.read_config(os.path.join(
+            self.ROOT, "skills/rhai-group/SKILL.md"))
         source = next(s for s in config["sources"] if s["id"] == "architecture")
         assert source["release"] == {"directory": "architecture",
                                      "prefix": "rhoai-"}
         assert [p for p in source["paths"] if p.startswith("architecture/")] == \
             ["architecture/{release}/"]
-        assert config["repository_data"]["path"] == \
-            "architecture/{release}/component-map.json"
 
     def test_repository_mode_reads_the_selected_release(self, tmp_path):
         """The repository-mode branch names the release the loader
@@ -940,3 +928,115 @@ class TestHarnessWiring:
     def test_pre_script_stops_on_malformed_flag(self, workdir):
         code, calls = self._pre_script(workdir, "yes")
         assert code != 0 and calls == []
+
+
+class TestJiraFieldId:
+    """The publication field is read through the group skill the run
+    actually uses (review finding: the old plain-YAML read crashed on
+    the skill's frontmatter and ignored the bound workload)."""
+    REPO = os.path.join(os.path.dirname(__file__), "..")
+
+    def test_default_reads_the_shipped_skill(self, monkeypatch):
+        monkeypatch.chdir(self.REPO)
+        assert repository_resolution._jira_field_id() == "customfield_10933"
+
+    def test_explicit_config_path_still_works(self, monkeypatch):
+        monkeypatch.chdir(self.REPO)
+        assert repository_resolution._jira_field_id(
+            "skills/rhai-group/SKILL.md") == "customfield_10933"
+
+    def test_skill_without_jira_section_publishes_nothing(self, tmp_path,
+                                                          monkeypatch):
+        """ADR 0184: a group that declares no field returns None — the
+        URL is simply not published, nothing fails."""
+        skill = tmp_path / "SKILL.md"
+        skill.write_text(
+            "---\nversion: 1\ngroup: test\nsources:\n"
+            "  - id: a\n    url: self\n    ref: HEAD\n"
+            "    paths: [x/]\n    role: architecture\n---\n\n# Manual\n")
+        assert repository_resolution._jira_field_id(config_path=skill) is None
+
+    def test_bound_workload_selects_its_own_skill(self, tmp_path,
+                                                  monkeypatch):
+        """A workload bound to a different group publishes through that
+        group's field, not the default's."""
+        import shutil
+        monkeypatch.chdir(tmp_path)
+        shutil.copytree(os.path.join(self.REPO, "workloads"),
+                        tmp_path / "workloads")
+        # Group-agnostic: every workload binds a group skill, so the whole
+        # skills tree comes along.
+        shutil.copytree(os.path.join(self.REPO, "skills"),
+                        tmp_path / "skills")
+        shutil.copytree(
+            os.path.join(self.REPO, "skills", "rhai-group"),
+            tmp_path / "skills" / "other-group", dirs_exist_ok=True)
+        other = tmp_path / "skills" / "other-group" / "SKILL.md"
+        other.write_text(other.read_text().replace(
+            "repository_url_field: customfield_10933",
+            "repository_url_field: customfield_424242"))
+        raw = (tmp_path / "workloads/rhai-initiative.yaml").read_text()
+        variant = (raw
+                   .replace("id: rhai-initiative", "id: other-group")
+                   .replace("issue_type: Initiative", "issue_type: Other")
+                   .replace("skills/rhai-group/SKILL.md",
+                            "skills/other-group/SKILL.md"))
+        (tmp_path / "workloads/other-group.yaml").write_text(variant)
+        (tmp_path / "tmp").mkdir()
+        (tmp_path / "tmp/pipeline-state.yaml").write_text(
+            yaml.safe_dump({"workload_id": "other-group"}))
+        assert repository_resolution._jira_field_id() == "customfield_424242"
+
+
+class TestDeclarationPath:
+    """ADR 0184: the group skill is the source declaration; a bound
+    workload names it, and the default covers unbound runs."""
+
+    def _workload_env(self, workdir):
+        import shutil
+        repo = os.path.join(os.path.dirname(__file__), "..")
+        shutil.copytree(os.path.join(repo, "workloads"), workdir / "workloads")
+        shutil.copytree(os.path.join(repo, "skills"),
+                        workdir / "skills")
+
+    def test_defaults_to_the_rhai_group_when_unbound(self, workdir):
+        assert repository_resolution.declaration_path() == \
+            "skills/rhai-group/SKILL.md"
+
+    def test_bound_workload_names_the_skill(self, workdir):
+        self._workload_env(workdir)
+        (workdir / "tmp/pipeline-state.yaml").write_text(
+            yaml.safe_dump({"workload_id": "rhai-initiative"}))
+        assert repository_resolution.declaration_path() == \
+            "skills/rhai-group/SKILL.md"
+
+    @pytest.mark.parametrize("task", [
+        "decompose --workload rhai-initiative --headless",
+        "decompose --workload=rhai-initiative",
+    ])
+    def test_host_task_flag_selects_the_workload(self, workdir, task):
+        self._workload_env(workdir)
+        assert repository_resolution.declaration_path(
+            env={"FULLSEND_TASK": task}) == "skills/rhai-group/SKILL.md"
+
+    def test_explicit_workload_skill_is_used(self, workdir):
+        path = "skills/other-group/SKILL.md"
+        (workdir / "skills/other-group").mkdir(parents=True)
+        (workdir / path).write_text("x")
+        assert repository_resolution.declaration_path(
+            workload={"group_skill": path}) == path
+
+    @pytest.mark.parametrize("bad", [
+        "/etc/passwd", "skills/../SKILL.md", "skills/nope/SKILL.md"])
+    def test_unusable_workload_skill_rejects(self, workdir, bad):
+        with pytest.raises(ValueError):
+            repository_resolution.declaration_path(
+                workload={"group_skill": bad})
+
+    def test_unknown_explicit_workload_rejects(self, workdir):
+        """Review finding: a typo in --workload must not silently fall
+        back to the default declaration."""
+        self._workload_env(workdir)
+        with pytest.raises(ValueError, match="unknown workload"):
+            repository_resolution.declaration_path(
+                env={"FULLSEND_TASK": "/epic-decompose X --workload nope"})

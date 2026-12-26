@@ -1,6 +1,7 @@
 schema_version: 1
 org: rhai
 id: rhaistrat-strategy
+group_skill: skills/rhai-group/SKILL.md
 source:
   project: RHAISTRAT
   issue_type: Feature
