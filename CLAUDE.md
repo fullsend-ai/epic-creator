@@ -34,10 +34,11 @@ artifacts/
 
 ### Repository mode (ADR-0176)
 
-Off by default. `EPIC_CREATOR_REPOSITORY_MODE=true` enables it: `config/resolver.yaml`
-(declares the architecture source, its release selection, and the component mapping in
-`config/rhai/component-repositories.yaml`) is loaded once per run into
-`tmp/repo-resolution/sources/`, and the pipeline runs a `RESOLVE_REPOSITORIES` phase
+Off by default. `EPIC_CREATOR_REPOSITORY_MODE=true` enables it: the group skill
+(`skills/rhai-group/SKILL.md` — its frontmatter declares the architecture source, its
+release selection, the tracker settings, and the component mapping in
+`config/rhai/component-repositories.yaml`; its body carries the reading manual) is
+loaded once per run into `tmp/repo-resolution/sources/`, and the pipeline runs a `RESOLVE_REPOSITORIES` phase
 between FETCH and DECOMPOSE. Epic frontmatter gains `repository_key` and
 `repository_resolution` (the result file that justifies the key). The flag accepts only
 unset/empty/`true`/`false`; anything else is a hard error.
@@ -131,7 +132,7 @@ In repository mode, `scripts/submit.py` additionally writes, per epic — only w
 with the flag unset, submit skips repository publishing and prints a loud warning
 when the epics carry repository assignments:
 - the canonical repository URL to the configured URL field (`jira.repository_url_field`
-  in `config/resolver.yaml`, currently `customfield_10933`) — resolved epics only
+  in the group skill, currently `customfield_10933`) — resolved epics only
 - a `*-repository-evidence.md` attachment with the cited, pinned evidence
 - a warning comment on unresolved epics (no repository could be assigned with evidence)
 
@@ -271,7 +272,8 @@ strategies:
 
 ## Architecture Context
 
-The pipeline fetches architecture context from [opendatahub-io/architecture-context](https://github.com/opendatahub-io/architecture-context) into `.context/architecture-context/` at bootstrap. In repository mode, no second fetch happens: `.context/architecture-context` is a symlink to the resolver's already-loaded snapshot (`tmp/repo-resolution/sources/architecture`), so decomposition and resolution read the same commit. The loader selects the release at that commit (the newest `rhoai-X.Y` directory: versions compared numerically, a bare `rhoai-X.Y` above its own `-ea.N` siblings, suffix numbers compared numerically), unless `config/resolver.yaml` pins `release.version`; the manifest records `release.selected` and `selected_by`, the load prints them, a selected release without `component-map.json` fails the load, and mapping keys missing from its component map are reported at load and dropped from Phase 1 hints. With the flag off, it clones the repo and auto-detects the newest `rhoai-*` folder — main's behavior. A component is "in the platform" if it has an architecture context file.
+The pipeline fetches architecture context from [opendatahub-io/architecture-context](https://github.com/opendatahub-io/architecture-context) into `.context/architecture-context/` at bootstrap. In repository mode, no second fetch happens: `.context/architecture-context` is a symlink to the resolver's already-loaded snapshot (`tmp/repo-resolution/sources/architecture`), so decomposition and resolution read the same commit. The loader selects the release at that commit (the newest `rhoai-X.Y` directory: versions compared numerically, a bare `rhoai-X.Y` above its own `-ea.N` siblings, suffix numbers compared numerically), unless the group skill pins `release.version`; the manifest records `release.selected` and `selected_by`, the load prints them, a selected release without `component-map.json` fails the load, and mapping keys missing from its component map are reported at load and dropped from Phase 1 hints. With the flag off, it clones the repo and auto-detects the newest `rhoai-*` folder — main's behavior. What "in the platform" means is defined by the group skill (for rhai, a component
+with an architecture context file).
 
 Architecture context is used during decomposition to:
 - Validate component existence and dependencies

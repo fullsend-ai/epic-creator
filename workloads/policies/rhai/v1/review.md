@@ -32,7 +32,7 @@ Run the deterministic check and read its output:
 python3 scripts/repository_resolution.py check-epics {ID}
 ```
 
-- Exit 0: every epic names a verified result, and its `repository_key`
+- Exit 0: every epic names a verified result, and its `repository`
   matches that result (or is null for an unresolved result).
 - Exit 1: each listed problem is a **critical** issue under Criterion 3
   (Epic Boundaries) — score that criterion 0. This covers a missing or

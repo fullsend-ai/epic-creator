@@ -2,8 +2,8 @@
 """Load the declared sources of a repository-resolution configuration.
 
 Usage:
-    python3 sources.py validate --config config/resolver.yaml
-    python3 sources.py load --config config/resolver.yaml --out <dir>
+    python3 sources.py validate --config <group-skill>/SKILL.md
+    python3 sources.py load --config <group-skill>/SKILL.md --out <dir>
 
 `validate` checks the configuration only; nothing is fetched.
 
@@ -11,14 +11,13 @@ Usage:
 `ref` to a commit SHA, selects the source's release directory when it
 declares one, snapshots the declared paths at that commit into
 `<dir>/<source id>/`, records a content hash, and writes `<dir>/manifest.json`.
-The repository data file must exist in its snapshot. Mapping keys missing
-from the repository data are recorded in the manifest as warnings and
+The repository data file must exist in its snapshot. Mapping repositories missing
+from the declared universe are recorded in the manifest as warnings and
 printed; they never stop the run.
 
 Release selection: a source may declare `release` (the directory holding
 one subdirectory per release, the release name prefix, and an optional
-`version`). Its paths, and `repository_data.path` when it is the data
-source, name the selected release with a whole `{release}` segment. At the
+`version`). Its paths name the selected release with a whole `{release}` segment. At the
 resolved commit the release is the explicit `version` (which must be a
 directory there), else the newest `<prefix>X.Y[.Z][-suffix]` directory:
 version components compare numerically (`<prefix>3.10` after
@@ -58,7 +57,10 @@ import yaml
 MANIFEST_NAME = "manifest.json"
 SELF = "self"
 SELF_REF = "HEAD"
-ROLE_LIMITS = {"architecture": (1, 1), "mapping": (0, 1), "inventory": (0, 1)}
+# A group may declare several architecture sources (ADR 0184): a group
+# whose knowledge spans repositories declares each of them, and evidence
+# may be cited from any.
+ROLE_LIMITS = {"architecture": (1, None), "mapping": (0, 1), "inventory": (0, 1)}
 _FULL_SHA_LEN = 40
 RELEASE_TOKEN = "{release}"
 _RELEASE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -80,29 +82,98 @@ class SourceFetchError(SourceError):
 
 # --- configuration -----------------------------------------------------------
 
+# Keys a SKILL.md frontmatter carries for the skill itself (fullsend ADR
+# 0184). They are not part of the source declaration, so the loader strips
+# them before validation rather than teaching every schema about them.
+SKILL_ONLY_KEYS = frozenset(("name", "description", "allowed-tools"))
+
+
+def _read_frontmatter(config_path):
+    """Parse a SKILL.md frontmatter block. Returns the frontmatter's
+    YAML text, or None for a file without frontmatter.
+
+    A group skill (ADR 0184) carries the source declaration in its
+    frontmatter and the reading manual in its body; the loader reads only
+    the frontmatter.
+    """
+    try:
+        text = Path(config_path).read_text(encoding="utf-8")
+    except OSError as e:
+        raise SourceConfigError(f"cannot read {config_path}: {e.strerror}") from e
+    # Delimiters are complete lines ('---' alone on a line), not
+    # substrings: a YAML value like description: "before---after" must
+    # not truncate the frontmatter (review rounds 4-6).
+    lines = text.split("\n")
+    if not lines or lines[0].rstrip() != "---":
+        return None
+    for i in range(1, len(lines)):
+        if lines[i].rstrip() == "---":
+            frontmatter = "\n".join(lines[1:i])
+            remainder = "\n".join(lines[i + 1:])
+            if not remainder.strip():
+                # A closer with nothing after it: plain YAML wrapped in
+                # document separators, not a skill — read whole.
+                return None
+            return frontmatter
+    # No closer: plain YAML with a leading document separator, not a
+    # broken skill — the plain-YAML path parses the whole file.
+    return None
+
+
 def read_config(config_path, schema_path=None):
-    """Read and validate the configuration. Returns (config, raw_bytes)."""
+    """Read and validate the configuration. Returns (config, raw_bytes).
+
+    The configuration is either a YAML file (the resolver configuration of
+    ADR-0176) or a group skill (ADR 0184): a SKILL.md whose frontmatter
+    holds the same declaration and whose body holds the reading manual.
+    Skill-only frontmatter keys (name, description) are stripped before
+    validation. `raw_bytes` is the whole file either way, so digests cover
+    the manual too — editing the body changes the run's binding.
+    """
     config_path = Path(config_path)
+    frontmatter = _read_frontmatter(config_path)
+    if frontmatter is not None:
+        try:
+            config = yaml.safe_load(frontmatter)
+        except yaml.YAMLError as e:
+            raise SourceConfigError(
+                f"{config_path} has invalid frontmatter: {e}") from e
+        if not isinstance(config, dict):
+            raise SourceConfigError(
+                f"{config_path} frontmatter is not a mapping")
+        for key in SKILL_ONLY_KEYS:
+            config.pop(key, None)
+        config = _validate(config, config_path, schema_path)
+        return config, config_path.read_bytes()
     try:
         raw = config_path.read_bytes()
     except OSError as e:
         raise SourceConfigError(f"cannot read {config_path}: {e.strerror}") from e
     try:
-        config = yaml.safe_load(raw)
+        # The first document, whatever separators it uses: plain YAML
+        # may carry the standard leading '---' or be fully wrapped in
+        # '--- ... ---' (both single-document files; safe_load rejects
+        # the wrapped form as a multi-document stream).
+        config = next(iter(yaml.safe_load_all(raw)), None)
     except yaml.YAMLError as e:
         raise SourceConfigError(f"{config_path} is not valid YAML: {e}") from e
-    validate_config(config, schema_path or _default_schema(config_path))
+    config = _validate(config, config_path, schema_path)
     return config, raw
+
+
+def _validate(config, config_path, schema_path):
+    validate_config(config, schema_path or _default_schema(config_path))
+    return config
 
 
 def _default_schema(config_path):
     """The schema a config is validated against, by default.
 
     The contract the skill enforces ships WITH the skill, so code and
-    schema cannot drift: `skills/repository-resolution/schema/`. A config
-    sitting next to its own `_schema/resolver.schema.json` overrides the
-    shipped one (a consumer tightening validation for its group), and
-    `load()` accepts an explicit schema_path in either case.
+    schema cannot drift: `skills/repository-resolution/schema/`. A group
+    skill or config sitting next to its own `_schema/resolver.schema.json`
+    overrides the shipped one (a consumer extending validation for its
+    group), and `load()` accepts an explicit schema_path in either case.
     """
     # Consumer-side override wins: <config dir>/_schema/resolver.schema.json
     override = Path(config_path).parent / "_schema" / "resolver.schema.json"
@@ -145,7 +216,7 @@ def validate_config(config, schema_path):
         raise SourceConfigError(
             f"resolver configuration must be a mapping, got "
             f"{type(config).__name__}")
-    missing = [key for key in ("version", "group", "sources", "repository_data")
+    missing = [key for key in ("version", "group", "sources")
                if key not in config]
     if missing:
         raise SourceConfigError(
@@ -153,19 +224,12 @@ def validate_config(config, schema_path):
     if not isinstance(config["sources"], list) or not all(
             isinstance(s, dict) for s in config["sources"]):
         raise SourceConfigError("sources must be a list of source declarations")
-    if not isinstance(config["repository_data"], dict):
-        raise SourceConfigError("repository_data must be a mapping")
     for source in config["sources"]:
         missing_keys = [k for k in ("id", "url", "ref", "paths", "role")
                         if k not in source]
         if missing_keys:
             raise SourceConfigError(
                 f"a source declaration is missing: {', '.join(missing_keys)}")
-    missing_keys = [k for k in ("source", "path", "host")
-                    if k not in config["repository_data"]]
-    if missing_keys:
-        raise SourceConfigError(
-            f"repository_data is missing: {', '.join(missing_keys)}")
     for source in config["sources"]:
         if "release" in source:
             _check_release_spec(source["id"], source["release"])
@@ -178,15 +242,12 @@ def validate_config(config, schema_path):
 
     for role, (low, high) in ROLE_LIMITS.items():
         count = sum(1 for s in config["sources"] if s["role"] == role)
-        if not low <= count <= high:
-            expected = str(low) if low == high else f"{low} to {high}"
+        within = count >= low and (high is None or count <= high)
+        if not within:
+            expected = (f"at least {low}" if high is None else
+                        str(low) if low == high else f"{low} to {high}")
             raise SourceConfigError(
                 f"expected {expected} source(s) with role '{role}', found {count}")
-
-    data_source = config["repository_data"]["source"]
-    if data_source not in ids:
-        raise SourceConfigError(
-            f"repository_data.source '{data_source}' is not a declared source")
 
     # `{release}` names the release a source selects at load: only a source
     # declaring `release` may use it, and such a source must use it.
@@ -201,25 +262,6 @@ def validate_config(config, schema_path):
             raise SourceConfigError(
                 f"source '{source['id']}' uses '{RELEASE_TOKEN}' in its paths "
                 f"but declares no release")
-    if _check_template(config["repository_data"]["path"], "repository_data.path") \
-            and "release" not in next(s for s in config["sources"]
-                                      if s["id"] == data_source):
-        raise SourceConfigError(
-            f"repository_data.path uses '{RELEASE_TOKEN}' but source "
-            f"'{data_source}' declares no release")
-    # repository_data.path must live inside its source's declared paths —
-    # the snapshot only contains the declared paths, so anything else
-    # passes validation but fails later in load_component_map.
-    data_path = canonical_path(config["repository_data"]["path"])
-    source_decl = next(s for s in config["sources"] if s["id"] == data_source)
-    if not any(
-            data_path == canonical_path(p).rstrip("/") or
-            data_path.startswith(canonical_path(p).rstrip("/") + "/")
-            for p in source_decl["paths"]):
-        raise SourceConfigError(
-            f"repository_data.path "
-            f"'{config['repository_data']['path']}' is not inside any "
-            f"declared path of source '{data_source}'")
 
     for source in config["sources"]:
         check_url(source["url"])
@@ -229,7 +271,6 @@ def validate_config(config, schema_path):
                 f"{SELF_REF}, got ref '{source['ref']}'")
         for path in source["paths"]:
             canonical_path(path)
-    canonical_path(config["repository_data"]["path"])
 
 
 def _check_release_spec(source_id, spec):
@@ -466,9 +507,33 @@ def snapshot(git_dir, sha, paths, dest):
     for entry in entries:
         meta, rel = entry.split("\t", 1)
         mode, kind, obj = meta.split()
-        if kind != "blob" or mode not in ("100644", "100755"):
+        if kind == "commit":
+            # A submodule reference (git ls-tree mode 160000): a commit
+            # pointer with no snapshot content. Mark the parent path as
+            # found (the path exists — the submodule just contributes no
+            # files) and skip the content hash.
+            rel_canonical = canonical_path(rel)
+            for p in paths:
+                if rel_canonical == p or rel_canonical.startswith(p.rstrip("/") + "/"):
+                    found[p] = True
+            continue
+        if kind != "blob" or mode not in ("100644", "100755", "120000"):
             raise SourceConfigError(
                 f"declared paths contain a non-regular file: {rel} ({mode})")
+        if mode == "120000":
+            # A symlink: git materializes it in the sparse checkout.
+            # Skip the content hash — the link carries no content.
+            # A symlink: git materializes it in the sparse checkout as
+            # a link to its target. Include it in the snapshot (the
+            # target may be outside the declared paths, but the link
+            # itself is data the group declared). Skip the found-path
+            # marking and file listing — symlinks carry no content
+            # hash worth recording.
+            rel_canonical = canonical_path(rel)
+            for p in paths:
+                if rel_canonical == p or rel_canonical.startswith(p.rstrip("/") + "/"):
+                    found[p] = True
+            continue
         rel_canonical = canonical_path(rel)
         for p in paths:
             if rel_canonical == p or rel_canonical.startswith(p.rstrip("/") + "/"):
@@ -524,13 +589,14 @@ def load(config_path, out_dir, repo_root=".", fetcher=fetch_remote, schema_path=
     # A failed load leaves nothing behind: a direct re-run on the same
     # `out_dir` would otherwise stop at "output directory is not empty".
     try:
-        return _load_into(config, raw, out_dir, repo_root, fetcher)
+        return _load_into(config, raw, out_dir, repo_root, fetcher,
+                     config_path=str(config_path))
     except BaseException:
         shutil.rmtree(out_dir, ignore_errors=True)
         raise
 
 
-def _load_into(config, raw, out_dir, repo_root, fetcher):
+def _load_into(config, raw, out_dir, repo_root, fetcher, config_path=""):
     """Snapshot every source into the empty `out_dir` and write the manifest."""
     sources = []
     selected = {}
@@ -598,72 +664,54 @@ def _load_into(config, raw, out_dir, repo_root, fetcher):
             entry["release"] = release
         sources.append(entry)
 
-    data = config["repository_data"]
-    data_path = data["path"]
-    if data["source"] in selected:
-        data_path = expand_release(data_path, selected[data["source"]])
-    data_path = canonical_path(data_path)
-    # The repository data must be in the snapshot: a release (or a pinned
-    # path) without it would only fail later, at the first lookup.
-    data_entry = next(s for s in sources if s["id"] == data["source"])
-    if not (out_dir / data_entry["snapshot"] / data_path).is_file():
-        raise SourceConfigError(
-            f"repository_data.path '{data_path}' not found in source "
-            f"'{data['source']}' at {data_entry['sha']}")
     manifest = {
         "version": 1,
         "group": config["group"],
         "config_digest": hashlib.sha256(raw).hexdigest(),
-        "repository_data": {**data, "path": data_path},
+        # The declaration these snapshots came from (ADR 0184): lets the
+        # pipeline verify a later workload binding matches the loaded
+        # group, instead of handing one group's manual to another
+        # group's snapshots (review finding).
+        "config_path": str(config_path),
         "sources": sources,
     }
-    # Parse the repository data too, not just stat it: a file that cannot be
-    # read, or that holds no components, would only fail later, at Phase 1.
-    # Imported here: lookup imports this module at its top.
-    import lookup
-    try:
-        lookup.load_component_map(manifest, out_dir)
-    # lookup.SourceError too: run as a script, this module is __main__ and
-    # lookup imports its own copy of `sources`.
-    except (lookup.ResolutionError, lookup.SourceError, SourceError) as e:
-        raise SourceConfigError(
-            f"repository_data '{data_path}' in source '{data['source']}' "
-            f"is unusable: {e}") from e
     dropped, warnings = _check_hint_keys(manifest, out_dir)
     if dropped is not None:
-        manifest["dropped_hint_keys"] = dropped
+        manifest["dropped_hint_repos"] = dropped
     manifest["warnings"] = warnings
     (out_dir / MANIFEST_NAME).write_text(json.dumps(manifest, indent=2) + "\n")
     return manifest
 
 
 def _check_hint_keys(manifest, out_dir):
-    """Mapping keys missing from the repository data: (dropped keys, warnings).
+    """Mapping repositories missing from the declared universe:
+    (dropped repositories, warnings).
 
-    Hints are hints: Phase 1 drops a key the selected repository data does
-    not know (lookup.load_mapping), and this reports those keys once, at
-    load, so a stale mapping reduces recall visibly instead of stopping the
-    run. Returns (None, []) without a mapping source. A mapping file that
-    cannot be parsed is not judged here: it is reported as a warning, and
-    the Phase 1 lookup still fails on it. (The repository data was parsed
-    by `load` before this runs.)
+    Hints are hints: Phase 1 drops a repository the declared universe
+    does not know (lookup.load_mapping), and this reports those
+    repositories once, at load, so a stale mapping reduces recall
+    visibly instead of stopping the run. Returns (None, []) without a
+    mapping source; ([], []) when the group declares no universe —
+    nothing is dropped then. A mapping file that cannot be parsed is
+    not judged here: it is reported as a warning, and the Phase 1
+    lookup still fails on it.
     """
     if not any(s["role"] == "mapping" for s in manifest["sources"]):
         return None, []
     # Imported here: lookup imports this module at its top.
     import lookup
     try:
-        dropped = lookup.stale_mapping_keys(manifest, out_dir)
+        dropped = lookup.stale_mapping_repos(manifest, out_dir)
     # lookup.SourceError too: run as a script, this module is __main__ and
     # lookup imports its own copy of `sources`.
     except (lookup.ResolutionError, lookup.SourceError, SourceError) as e:
-        return None, [(f"mapping keys not checked against the repository "
-                       f"data: {e}")]
+        return None, [(f"mapping repositories not checked against the "
+                       f"universe: {e}")]
     if not dropped:
         return [], []
-    return dropped, [(f"mapping keys missing from the repository data "
-                      f"{manifest['repository_data']['path']} are dropped from "
-                      f"Phase 1 hints: {', '.join(dropped)}")]
+    return dropped, [(f"mapping repositories missing from the declared "
+                      f"universe are dropped from Phase 1 hints: "
+                      f"{', '.join(dropped)}")]
 
 
 def report_lines(manifest):
