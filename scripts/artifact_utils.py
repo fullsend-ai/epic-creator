@@ -197,11 +197,12 @@ SCHEMAS = {
             "pattern": r"^[A-Z][A-Z0-9_]*-\d+$",
             "default": None,
         },
-        # Repository mode (ADR-0176). `repository_key` is a key from a
-        # verified resolution result, or null for an unresolved epic;
-        # `repository_resolution` is the path of the result file that holds
-        # the evidence (or the unresolved reason and candidates).
-        "repository_key": {
+        # Repository mode (ADR-0176/0184). `repository` is a coordinate
+        # (server/org/name) from a verified resolution result, or null for
+        # an unresolved epic; `repository_resolution` is the path of the
+        # result file that holds the evidence (or the unresolved reason
+        # and candidates).
+        "repository": {
             "type": "string",
             "required": False,
             "default": None,

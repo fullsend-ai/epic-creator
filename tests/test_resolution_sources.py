@@ -62,9 +62,6 @@ def _config(**overrides):
             "id": "architecture", "url": ARCH_URL, "ref": "main",
             "paths": ["architecture/v1/"], "role": "architecture",
         }],
-        "repository_data": {"source": "architecture",
-                            "path": "architecture/v1/component-map.json",
-                            "host": "github.com"},
     }
     config.update(overrides)
     return config
@@ -129,11 +126,7 @@ class TestGroupSkill:
             "    url: https://github.com/example/arch\n"
             "    ref: main\n"
             "    paths: [architecture/v1/]\n"
-            "    role: architecture\n"
-            "repository_data:\n"
-            "  source: architecture\n"
-            "  path: architecture/v1/component-map.json\n"
-            "  host: github.com\n")
+            "    role: architecture\n")
         skill = tmp_path / "SKILL.md"
         skill.write_text("---\n" + frontmatter + "---\n\n# Manual\n")
         config, raw = sources.read_config(skill)
@@ -168,9 +161,7 @@ class TestGroupSkill:
         cfg2 = tmp_path / "plain.yaml"
         cfg2.write_text("---\nversion: 1\ngroup: test\nsources:\n"
                         "  - id: a\n    url: self\n    ref: HEAD\n"
-                        "    paths: [x/]\n    role: architecture\n"
-                        "repository_data:\n  source: a\n  path: x/m.json\n"
-                        "  host: github.com\n")
+                        "    paths: [x/]\n    role: architecture\n")
         # both must parse as plain YAML, not as skills
         import yaml
         d = yaml.safe_load(cfg2.read_text())
@@ -192,8 +183,6 @@ class TestGroupSkill:
             "---\nversion: 1\ngroup: t\nsources:\n"
             "  - id: a\n    url: self\n    ref: HEAD\n"
             "    paths: [x/]\n    role: architecture\n"
-            "repository_data:\n  source: a\n  path: x/m.json\n"
-            "  host: github.com\n"
             'description: "before---after"\n'
             "---\n\n# Manual\n")
         config, raw = sources.read_config(skill)
@@ -208,8 +197,6 @@ class TestGroupSkill:
             "---\nversion: 1\ngroup: t\nsources:\n"
             "  - id: a\n    url: self\n    ref: HEAD\n"
             "    paths: [x/]\n    role: architecture\n"
-            "repository_data:\n  source: a\n  path: x/m.json\n"
-            "  host: github.com\n"
             "description: |\n  ---\n  indented content\n"
             "---\n\n# Manual\n")
         config, raw = sources.read_config(skill)
@@ -224,9 +211,7 @@ class TestGroupSkill:
         f = tmp_path / "resolver.yaml"
         f.write_text("---\nversion: 1\ngroup: t\nsources:\n"
                      "  - id: a\n    url: self\n    ref: HEAD\n"
-                     "    paths: [x/]\n    role: architecture\n"
-                     "repository_data:\n  source: a\n  path: x/m.json\n"
-                     "  host: github.com\n")
+                     "    paths: [x/]\n    role: architecture\n")
         config, _ = sources.read_config(f)
         assert config["group"] == "t"
 
@@ -287,18 +272,10 @@ class TestSchemaPriority:
             sources.validate_config(["not", "a", "config"], permissive)
         with pytest.raises(SourceConfigError, match="list of source"):
             sources.validate_config({"version": 1, "group": "g",
-                                     "sources": "nope",
-                                     "repository_data": {}}, permissive)
-        with pytest.raises(SourceConfigError, match="repository_data"):
-            sources.validate_config({"version": 1, "group": "g", "sources": [],
-                                     "repository_data": "nope"}, permissive)
+                                     "sources": "nope"}, permissive)
         with pytest.raises(SourceConfigError, match="source declaration"):
             sources.validate_config({"version": 1, "group": "g",
-                                     "sources": [{"url": "x"}],
-                                     "repository_data": {}}, permissive)
-        with pytest.raises(SourceConfigError, match="repository_data is missing"):
-            sources.validate_config({"version": 1, "group": "g", "sources": [],
-                                     "repository_data": {}}, permissive)
+                                     "sources": [{"url": "x"}]}, permissive)
 
 
 class TestValidation:
@@ -349,11 +326,6 @@ class TestValidation:
                                       url="https://github.com/example/other"))
         sources.validate_config(config, SCHEMA)
 
-    def test_repository_data_must_name_declared_source(self):
-        config = _config()
-        config["repository_data"]["source"] = "missing"
-        self._invalid(config, "not a declared source")
-
     def test_self_source_is_pinned_to_head(self):
         config = _config()
         config["sources"].append({"id": "mapping", "url": "self", "ref": "main",
@@ -367,12 +339,13 @@ class TestValidation:
         config["jira"] = {"repository_url_field": "customfield_10933"}
         self._invalid(config, "jira")
 
-    def test_consumer_override_requires_the_jira_field(self):
+    def test_consumer_override_makes_jira_optional_but_complete(self):
         """epic-creator's consumer-side schema (skills/rhai-group/_schema/) is
-        what validates its own config: the jira section is required there, and
-        a jira section without repository_url_field is rejected."""
+        what validates its own config (ADR 0184): a group may declare no
+        jira section at all — one that exists must carry repository_url_field."""
         override = ROOT / "skills" / "rhai-group" / "_schema" / "resolver.schema.json"
         config = _config()
+        sources.validate_config(config, override)
         config["jira"] = {"repository_url_field": "customfield_10933"}
         sources.validate_config(config, override)
         del config["jira"]["repository_url_field"]
@@ -586,7 +559,6 @@ def _release_config(**release):
     config = _config()
     config["sources"][0]["paths"] = ["architecture/{release}/"]
     config["sources"][0]["release"] = {**RELEASE_SPEC, **release}
-    config["repository_data"]["path"] = "architecture/{release}/component-map.json"
     return config
 
 
@@ -741,7 +713,6 @@ class TestReleaseConfig:
     def test_release_needs_a_release_token(self):
         config = _release_config()
         config["sources"][0]["paths"] = ["architecture/v1/"]
-        config["repository_data"]["path"] = "architecture/v1/component-map.json"
         with pytest.raises(SourceConfigError, match="none of its paths"):
             sources.validate_config(config, SCHEMA)
 
@@ -749,14 +720,6 @@ class TestReleaseConfig:
         config = _release_config()
         config["sources"][0]["paths"] = ["architecture/{release}-docs/"]
         with pytest.raises(SourceConfigError, match="whole path segment"):
-            sources.validate_config(config, SCHEMA)
-
-    def test_repository_data_token_needs_its_source_release(self):
-        config = _release_config()
-        config["sources"].append({"id": "other", "url": ARCH_URL, "ref": "main",
-                                  "paths": ["architecture/"], "role": "inventory"})
-        config["repository_data"]["source"] = "other"
-        with pytest.raises(SourceConfigError, match="declares no release"):
             sources.validate_config(config, SCHEMA)
 
     @pytest.mark.parametrize("release", [
@@ -786,8 +749,6 @@ class TestReleaseConfig:
         [arch] = [s for s in config["sources"] if s["role"] == "architecture"]
         assert arch["release"] == {"directory": "architecture", "prefix": "rhoai-"}
         assert arch["paths"] == ["architecture/{release}/", "overlays/"]
-        assert config["repository_data"]["path"] == \
-            "architecture/{release}/component-map.json"
 
 
 class TestLoadRelease:
@@ -802,8 +763,6 @@ class TestLoadRelease:
                                      "selected": "rhoai-3.7",
                                      "selected_by": "newest"}
         assert source["paths"] == ["architecture/rhoai-3.7"]
-        assert manifest["repository_data"]["path"] == \
-            "architecture/rhoai-3.7/component-map.json"
         assert manifest["warnings"] == []
         assert json.loads((out / "manifest.json").read_text()) == manifest
         assert (out / "architecture/architecture/rhoai-3.7/PLATFORM.md").exists()
@@ -838,8 +797,6 @@ class TestLoadRelease:
         assert manifest["sources"][0]["release"] == {
             "directory": "architecture", "selected": "rhoai-3.7-ea.1",
             "selected_by": "version"}
-        assert manifest["repository_data"]["path"] == \
-            "architecture/rhoai-3.7-ea.1/component-map.json"
         assert sources.report_lines(manifest) == [
             "architecture: release architecture/rhoai-3.7-ea.1 (explicit version)"]
 
@@ -852,48 +809,14 @@ class TestLoadRelease:
                          schema_path=SCHEMA)
         assert not out.exists()
 
-    def test_selected_release_without_component_map_fails_the_load(self, tmp_path):
-        repo = _release_repo(tmp_path / "arch", ["rhoai-3.7", "rhoai-3.8-ea.1"],
-                             without_map=["rhoai-3.8-ea.1"])
-        out = tmp_path / "out"
-        with pytest.raises(SourceConfigError,
-                           match="architecture/rhoai-3.8-ea.1/component-map.json"):
-            sources.load(_write_config(tmp_path, _release_config()), out,
-                         fetcher=_local_fetcher({ARCH_URL: repo}),
-                         schema_path=SCHEMA)
-        assert not (out / "manifest.json").exists()
-
-    @pytest.mark.parametrize("data", ['{"components": {}}\n', "{}\n", "[]\n",
-                                      "{truncated"],
-                             ids=["no-components", "empty-object", "list",
-                                  "malformed"])
-    def test_unusable_repository_data_fails_the_load(self, tmp_path, data):
-        """The data file is parsed at load, not just found; the failed load
-        removes its partial output so a direct re-run is not refused."""
-        repo = _release_repo(tmp_path / "arch", ["rhoai-3.7"])
-        (repo / "architecture/rhoai-3.7/component-map.json").write_text(data)
-        _git(repo, "add", "-A")
-        _git(repo, "commit", "--quiet", "-m", "unusable map")
-        out = tmp_path / "out"
-        config = _write_config(tmp_path, _release_config())
-        fetcher = _local_fetcher({ARCH_URL: repo})
-        with pytest.raises(SourceConfigError,
-                           match="architecture/rhoai-3.7/component-map.json"):
-            sources.load(config, out, fetcher=fetcher, schema_path=SCHEMA)
-        assert not out.exists()
-        (repo / "architecture/rhoai-3.7/component-map.json").write_text(
-            '{"components": {"odh-dashboard": {}}}\n')
-        _git(repo, "add", "-A")
-        _git(repo, "commit", "--quiet", "-m", "fix the map")
-        manifest = sources.load(config, out, fetcher=fetcher, schema_path=SCHEMA)
-        assert manifest["sources"][0]["release"]["selected"] == "rhoai-3.7"
-
     def test_failed_load_removes_the_partial_output(self, tmp_path):
         repo = _release_repo(tmp_path / "arch", ["rhoai-3.7"],
                              without_map=["rhoai-3.7"])
         out = tmp_path / "out"
-        with pytest.raises(SourceConfigError, match="component-map.json"):
-            sources.load(_write_config(tmp_path, _release_config()), out,
+        config = _release_config()
+        config["sources"][0]["paths"] = ["architecture/{release}/", "docs/"]
+        with pytest.raises(SourceConfigError, match="docs"):
+            sources.load(_write_config(tmp_path, config), out,
                          fetcher=_local_fetcher({ARCH_URL: repo}),
                          schema_path=SCHEMA)
         assert not out.exists()
@@ -920,44 +843,67 @@ class TestLoadRelease:
 
 
 class TestHintCheckAtLoad:
-    def _load(self, tmp_path, mapping_text):
+    def _load(self, tmp_path, mapping_text, universe_text=None):
         repo = _release_repo(tmp_path / "arch", ["rhoai-3.7-ea.1", "rhoai-3.7"])
-        consumer = _make_repo(tmp_path / "consumer",
-                              {"config/mapping.yaml": mapping_text})
+        files = {"config/mapping.yaml": mapping_text}
+        if universe_text is not None:
+            files["config/universe.yaml"] = universe_text
+        consumer = _make_repo(tmp_path / "consumer", files)
         config = _release_config()
         config["sources"].append({"id": "mapping", "url": "self", "ref": "HEAD",
                                   "paths": ["config/mapping.yaml"],
                                   "role": "mapping"})
+        if universe_text is not None:
+            config["sources"].append({"id": "universe", "url": "self",
+                                      "ref": "HEAD",
+                                      "paths": ["config/universe.yaml"],
+                                      "role": "inventory"})
         return sources.load(_write_config(tmp_path, config), tmp_path / "out",
                             repo_root=consumer,
                             fetcher=_local_fetcher({ARCH_URL: repo}),
                             schema_path=SCHEMA)
 
-    def test_stale_key_is_reported_and_the_load_succeeds(self, tmp_path):
+    def test_stale_repository_is_reported_and_the_load_succeeds(self, tmp_path):
+        universe = yaml.safe_dump({"repositories":
+                                    ["github.com/opendatahub-io/odh-dashboard"]})
         manifest = self._load(tmp_path, yaml.safe_dump({"components": {
-            "AI Core Dashboard": ["odh-dashboard", "gone-repo"],
-            "Retired": ["also-gone"]}}))
-        assert manifest["dropped_hint_keys"] == ["also-gone", "gone-repo"]
+            "AI Core Dashboard": ["github.com/opendatahub-io/odh-dashboard",
+                                  "github.com/example/gone"],
+            "Retired": ["github.com/example/also-gone"]}}),
+            universe_text=universe)
+        assert manifest["dropped_hint_repos"] == ["github.com/example/also-gone",
+                                                  "github.com/example/gone"]
         assert manifest["warnings"] == [
-            "mapping keys missing from the repository data "
-            "architecture/rhoai-3.7/component-map.json are dropped from "
-            "Phase 1 hints: also-gone, gone-repo"]
+            "mapping repositories missing from the declared universe are "
+            "dropped from Phase 1 hints: "
+            "github.com/example/also-gone, github.com/example/gone"]
         assert sources.report_lines(manifest) == [
             "architecture: release architecture/rhoai-3.7 (newest release)",
-            "warning: mapping keys missing from the repository data "
-            "architecture/rhoai-3.7/component-map.json are dropped from "
-            "Phase 1 hints: also-gone, gone-repo"]
+            "warning: mapping repositories missing from the declared universe "
+            "are dropped from Phase 1 hints: "
+            "github.com/example/also-gone, github.com/example/gone"]
 
     def test_current_mapping_has_no_warning(self, tmp_path):
+        universe = yaml.safe_dump({"repositories":
+                                    ["github.com/opendatahub-io/odh-dashboard"]})
         manifest = self._load(tmp_path, yaml.safe_dump({"components": {
-            "AI Core Dashboard": ["odh-dashboard"]}}))
-        assert manifest["dropped_hint_keys"] == []
+            "AI Core Dashboard": ["github.com/opendatahub-io/odh-dashboard"]}}),
+            universe_text=universe)
+        assert manifest["dropped_hint_repos"] == []
+        assert manifest["warnings"] == []
+
+    def test_without_a_universe_nothing_is_stale(self, tmp_path):
+        """No declared universe: the repo-real check is not applied, so the
+        load reports nothing dropped."""
+        manifest = self._load(tmp_path, yaml.safe_dump({"components": {
+            "AI Core Dashboard": ["github.com/opendatahub-io/odh-dashboard"]}}))
+        assert manifest["dropped_hint_repos"] == []
         assert manifest["warnings"] == []
 
     def test_malformed_mapping_is_a_warning_not_a_load_failure(self, tmp_path):
         """A malformed mapping still fails at the first Phase 1 lookup;
-        the load only notes it could not check the keys."""
+        the load only notes it could not check the repositories."""
         manifest = self._load(tmp_path, "committed: true\n")
-        assert "dropped_hint_keys" not in manifest
+        assert "dropped_hint_repos" not in manifest
         [warning] = manifest["warnings"]
         assert "not checked" in warning

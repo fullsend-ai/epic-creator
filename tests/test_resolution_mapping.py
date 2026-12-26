@@ -39,17 +39,20 @@ class TestShippedMapping:
         assert "docs.google.com" in text and "component-map.json" in text
 
 
+DASHBOARD = "github.com/opendatahub-io/odh-dashboard"
+KSERVE = "github.com/opendatahub-io/kserve"
+
+
 def _resolved(hint, overridden=()):
     return {"status": "resolved",
             "phase1": None,
             "repositories": [{
-                "key": "odh-dashboard", "namespace": "opendatahub-io",
+                "server": "github.com", "org": "opendatahub-io",
                 "name": "odh-dashboard",
-                "url": "https://github.com/opendatahub-io/odh-dashboard",
                 "hint": hint,
                 "evidence": [{"source": "architecture", "path": DASHBOARD_DOC,
                               "quote": QUOTE}]}],
-            "overridden_hints": [{"key": k, "reason": "UI-only work"}
+            "overridden_hints": [{"repo": k, "reason": "UI-only work"}
                                  for k in overridden]}
 
 
@@ -67,28 +70,28 @@ class TestFourScenarios:
     """Plan Part C: the mapping's four cases, end to end through verify."""
 
     def test_component_with_correct_mapping_is_confirmed(self, run):
-        manifest, root = run({"components": {"AI Core Dashboard": ["odh-dashboard"]}})
+        manifest, root = run({"components": {"AI Core Dashboard": [DASHBOARD]}})
         result = _resolved("confirmed")
-        result["phase1"] = {"hints": ["odh-dashboard"]}
+        result["phase1"] = {"hints": [DASHBOARD]}
         request = {"description": "x", "components": ["AI Core Dashboard"]}
         assert verify.verify(manifest, root, request, result) == []
 
     def test_component_with_wrong_mapping_is_overridden(self, run):
-        manifest, root = run({"components": {"AI Core Dashboard": ["kserve"]}})
-        result = _resolved("none", overridden=["kserve"])
-        result["phase1"] = {"hints": ["kserve"]}
+        manifest, root = run({"components": {"AI Core Dashboard": [KSERVE]}})
+        result = _resolved("none", overridden=[KSERVE])
+        result["phase1"] = {"hints": [KSERVE]}
         request = {"description": "x", "components": ["AI Core Dashboard"]}
         assert verify.verify(manifest, root, request, result) == []
 
     def test_component_without_mapping_entry_resolves_without_hints(self, run):
-        manifest, root = run({"components": {"Model Serving": ["kserve"]}})
+        manifest, root = run({"components": {"Model Serving": [KSERVE]}})
         result = _resolved("none")
         result["phase1"] = {"hints": []}
         request = {"description": "x", "components": ["AI Core Dashboard"]}
         assert verify.verify(manifest, root, request, result) == []
 
     def test_no_component_skips_phase1(self, run):
-        manifest, root = run({"components": {"AI Core Dashboard": ["odh-dashboard"]}})
+        manifest, root = run({"components": {"AI Core Dashboard": [DASHBOARD]}})
         result = _resolved("none")
         result["phase1"] = {"skipped": "no-components"}
         request = {"description": "x", "components": []}

@@ -43,10 +43,9 @@ def env(tmp_path, monkeypatch):
     pairs = {
         "RHAISTRAT-9001": {
             "status": "resolved", "phase1": {"skipped": "no-components"},
-            "repositories": [{"key": "odh-dashboard",
-                              "namespace": "opendatahub-io",
+            "repositories": [{"server": "github.com",
+                              "org": "opendatahub-io",
                               "name": "odh-dashboard",
-                              "url": "https://github.com/opendatahub-io/odh-dashboard",
                               "hint": "none", "evidence": [evidence]}],
             "overridden_hints": []},
         "RHAISTRAT-9001-E002": {
@@ -62,11 +61,12 @@ def env(tmp_path, monkeypatch):
     epics_dir.mkdir(parents=True)
     base = {"parent_strat": "RHAISTRAT-9001", "component": "Dashboard",
             "team": "UI", "type": "Implementation", "priority": "P1"}
-    for num, key, path in [(1, "odh-dashboard", RESOLVED), (2, None, UNRESOLVED)]:
+    for num, repo, path in [(1, "github.com/opendatahub-io/odh-dashboard",
+                             RESOLVED), (2, None, UNRESOLVED)]:
         epic_id = f"RHAISTRAT-9001-E{num:03d}"
         (epics_dir / f"{epic_id}.md").write_text("---\n" + yaml.safe_dump(
             {**base, "epic_id": epic_id, "title": f"Epic {num}",
-             "repository_key": key, "repository_resolution": path})
+             "repository": repo, "repository_resolution": path})
             + "---\n## Description\nWork.\n")
     return tmp_path
 
@@ -101,7 +101,7 @@ class TestPublication:
         epics = submit._scan_epics("artifacts", "RHAISTRAT-9001")
         plan = submit._build_plan(epics, None)
         problem = submit._attach_repositories("RHAISTRAT-9001", epics, plan)
-        assert "'kserve' is not in" in problem
+        assert "'github.com/opendatahub-io/kserve' is not in" in problem
 
     def test_unresolved_candidate_lookup_failure_still_publishes(self, env):
         """A candidate whose details cannot be looked up (an entry with no
@@ -139,14 +139,18 @@ class TestPublication:
         assert {FIELD: "https://github.com/opendatahub-io/odh-dashboard"} in fields
         assert {FIELD: None} in fields  # unresolved: the old URL is cleared
 
-    def test_config_without_jira_field_blocks_publication(self, env):
-        """A consumer configuration that declares no jira section cannot
-        publish a URL."""
+    def test_config_without_jira_field_publishes_no_url(self, env):
+        """ADR 0184: a group that declares no publication field publishes
+        no repository URL and fails nowhere — the field is None, evidence
+        still attaches."""
         from pathlib import Path
         Path(repository_resolution.CONFIG_PATH).write_text("group: test\n")
         _, data, _ = submit._scan_epics("artifacts", "RHAISTRAT-9001")[0]
-        with pytest.raises(ValueError, match="repository_url_field"):
-            repository_resolution.publication(data)
+        published = repository_resolution.publication(data)
+        assert published["status"] == "resolved"
+        assert published["field_id"] is None
+        assert published["url"] == \
+            "https://github.com/opendatahub-io/odh-dashboard"
 
     def test_missing_manifest_blocks_the_strategy(self, env, monkeypatch):
         monkeypatch.setattr(repository_resolution, "MANIFEST_PATH", "nope.json")
@@ -177,7 +181,7 @@ class TestPublication:
             "epic_id": "RHAISTRAT-9001-E003", "title": "Bad",
             "parent_strat": "RHAISTRAT-9001", "component": "X", "team": "X",
             "type": "Implementation", "priority": "P1",
-            "repository_key": "kserve",
+            "repository": "github.com/opendatahub-io/kserve",
             "repository_resolution": RESOLVED}) + "---\n## Bad\n")
         epics = submit._scan_epics("run-artifacts", "RHAISTRAT-9001")
         plan = submit._build_plan(epics, None)
@@ -189,7 +193,7 @@ class TestPublication:
         plan = submit._build_plan(epics, None)
         problem = submit._attach_repositories(
             "RHAISTRAT-9001", epics, plan, "run-artifacts")
-        assert "'kserve' is not in" in problem
+        assert "'github.com/opendatahub-io/kserve' is not in" in problem
 
 
 class TestFieldCheck:

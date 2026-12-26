@@ -90,11 +90,11 @@ repository yourself. Repository keys come only from verified result files.
 
 Add these two fields to every epic (Step 8b) and every branch epic:
 
-- Resolved epic: `repository_key=<key from the result>`
+- Resolved epic: `repository=<server/org/name from the result>`
   `repository_resolution=<the result file that resolved it>` — the
   strategy's `RESULT` file, or the epic's own
   `artifacts/repo-resolution/{ID}-ENNN-result.json` for a slice.
-- Unresolved epic: `repository_key=null`
+- Unresolved epic: `repository=null`
   `repository_resolution=artifacts/repo-resolution/{ID}-ENNN-result.json`
   (its own unresolved result, which carries the reason and candidates).
 
@@ -103,4 +103,4 @@ the pipeline attaches them from the result file when the epic is
 published.
 
 In the decomposition summary, add a **Repository Map** table: epic ID,
-repository key (or "unresolved"), and the result file.
+repository coordinate (or "unresolved"), and the result file.

@@ -8,11 +8,13 @@ Checks, all deterministic:
 - schema: the result matches the output contract (resolved or unresolved);
 - Phase 1: the recorded hints match a fresh Phase 1 lookup for the request;
   confirmed and overridden hints, and unresolved candidates, come from them;
-- details: every repository's namespace, name, and URL equal the values the
-  repository data gives for its key (the model never builds URLs);
 - citations: every quote exists verbatim in a file of an architecture
   source's pinned snapshot, inside that source's declared paths;
-- inventory: only when the group declares one, every repository is in it.
+- universe: only when the group declares one, every repository is in it.
+
+Nothing else is checked (ADR 0184): the resolver's judgment — including
+group reading conventions such as which fork level a group means — is
+reviewed downstream, not verified here.
 
 Exit codes:
     0  the result is valid
@@ -28,8 +30,8 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lookup import (ResolutionError, load_component_map, phase1_hints,  # noqa: E402
-                    read_request, resolve_details)
+from lookup import (ResolutionError, load_universe, parse_repo, phase1_hints,  # noqa: E402
+                    read_request, repo_str)
 from sources import (SourceConfigError, SourceError, canonical_path,  # noqa: E402
                      read_manifest)
 
@@ -86,22 +88,13 @@ def _check_citation(manifest, root, evidence, where):
     return None
 
 
-def _inventory(manifest, root):
-    """Return the set of approved repository keys, or None when none is declared."""
-    source = next((s for s in manifest["sources"] if s["role"] == "inventory"), None)
-    if source is None:
-        return None
-    if len(source["paths"]) != 1:
-        raise ResolutionError("the inventory source must declare exactly one file")
-    path = Path(root) / source["snapshot"] / source["paths"][0]
-    try:
-        raw = yaml.safe_load(path.read_text())
-    except (OSError, yaml.YAMLError) as e:
-        raise ResolutionError(f"cannot read inventory: {e}") from e
-    keys = raw.get("repositories") if isinstance(raw, dict) else None
-    if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
-        raise ResolutionError("inventory must have a 'repositories' list of keys")
-    return set(keys)
+def _universe(manifest, root):
+    """The group's declared repositories as coordinate strings, or None.
+
+    Delegates to lookup.load_universe: None when the group declares no
+    universe — the repo-real check is then not applied.
+    """
+    return load_universe(manifest, root)
 
 
 def verify(manifest, root, request, result):
@@ -122,12 +115,14 @@ def verify(manifest, root, request, result):
 
     if result["status"] == "unresolved":
         # Candidates may be Phase 1 hints or repositories named by
-        # conflicting architecture evidence; either way they must be known
-        # repository keys, never invented names.
-        known = load_component_map(manifest, root)
-        unknown = sorted(k for k in result["candidates"] if k not in known)
-        if unknown:
-            errors.append(f"candidates: {unknown} are not in the repository data")
+        # conflicting architecture evidence; either way they must be real
+        # repositories, never invented names.
+        universe = _universe(manifest, root)
+        if universe is not None:
+            unknown = sorted(c for c in result["candidates"]
+                             if repo_str(*parse_repo(c)) not in universe)
+            if unknown:
+                errors.append(f"candidates: {unknown} are not in the declared universe")
         for i, ev in enumerate(result["evidence"]):
             error = _check_citation(manifest, root, ev, f"evidence[{i}]")
             if error:
@@ -135,26 +130,26 @@ def verify(manifest, root, request, result):
         return errors
 
     repos = result["repositories"]
-    keys = [r["key"] for r in repos]
-    duplicates = sorted({k for k in keys if keys.count(k) > 1})
-    if duplicates:
-        errors.append(f"repositories: duplicate keys {duplicates}")
-
-    components = load_component_map(manifest, root)
+    coordinates = []
     for i, repo in enumerate(repos):
-        where = f"repositories[{i}] ({repo['key']})"
         try:
-            [expected] = resolve_details(manifest, root, [repo["key"]], components)
+            coordinates.append(repo_str(repo["server"], repo["org"], repo["name"]))
         except ResolutionError as e:
-            errors.append(f"{where}: {e}")
+            errors.append(f"repositories[{i}]: {e}")
             continue
-        for field in ("namespace", "name", "url"):
-            if repo[field] != expected[field]:
-                errors.append(f"{where}: {field} is {repo[field]!r}, repository data "
-                              f"gives {expected[field]!r}")
-        if repo["hint"] == "confirmed" and repo["key"] not in hints:
+    duplicates = sorted({c for c in coordinates if coordinates.count(c) > 1})
+    if duplicates:
+        errors.append(f"repositories: duplicate repositories {duplicates}")
+
+    for i, repo in enumerate(repos):
+        where = f"repositories[{i}]"
+        try:
+            coordinate = repo_str(repo["server"], repo["org"], repo["name"])
+        except ResolutionError:
+            continue
+        if repo["hint"] == "confirmed" and coordinate not in hints:
             errors.append(f"{where}: marked confirmed but it is not a Phase 1 hint")
-        if repo["hint"] == "none" and repo["key"] in hints:
+        if repo["hint"] == "none" and coordinate in hints:
             errors.append(f"{where}: is a Phase 1 hint; mark it confirmed")
         for j, ev in enumerate(repo["evidence"]):
             error = _check_citation(manifest, root, ev, f"{where} evidence[{j}]")
@@ -162,21 +157,32 @@ def verify(manifest, root, request, result):
                 errors.append(error)
 
     for i, override in enumerate(result["overridden_hints"]):
-        if override["key"] not in hints:
-            errors.append(f"overridden_hints[{i}]: {override['key']!r} is not a "
+        try:
+            override_repo = repo_str(*parse_repo(override["repo"]))
+        except ResolutionError as e:
+            errors.append(f"overridden_hints[{i}]: {e}")
+            continue
+        if override_repo not in hints:
+            errors.append(f"overridden_hints[{i}]: {override_repo!r} is not a "
                           "Phase 1 hint")
-        if override["key"] in keys:
-            errors.append(f"overridden_hints[{i}]: {override['key']!r} is also "
+        if override_repo in coordinates:
+            errors.append(f"overridden_hints[{i}]: {override_repo!r} is also "
                           "returned as a repository")
-    unhandled = sorted(hints - set(keys) - {o["key"] for o in result["overridden_hints"]})
+    overridden = set()
+    for o in result["overridden_hints"]:
+        try:
+            overridden.add(repo_str(*parse_repo(o["repo"])))
+        except ResolutionError:
+            pass
+    unhandled = sorted(hints - set(coordinates) - overridden)
     if unhandled:
         errors.append(f"phase1: hints {unhandled} are neither confirmed nor overridden")
 
-    inventory = _inventory(manifest, root)
-    if inventory is not None:
-        outside = sorted(set(keys) - inventory)
+    universe = _universe(manifest, root)
+    if universe is not None:
+        outside = sorted(set(coordinates) - universe)
         if outside:
-            errors.append(f"inventory: {outside} are not in the group's inventory")
+            errors.append(f"universe: {outside} are not in the group's declared repositories")
     return errors
 
 

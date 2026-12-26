@@ -20,11 +20,12 @@ sources:
     paths:
       - config/rhai/component-repositories.yaml
     role: mapping
-repository_data:
-  source: architecture
-  path: architecture/{release}/component-map.json
-  host: github.com
-  preferred_org: opendatahub-io
+  - id: universe
+    url: self
+    ref: HEAD
+    paths:
+      - config/rhai/repositories.yaml
+    role: inventory
 jira:
   repository_url_field: customfield_10933
 ---
@@ -53,11 +54,23 @@ Inside a release:
 - `PLATFORM.md` — platform-level capabilities and constraints.
 - one `<component>.md` per component, with a `**Short**` line stating its
   purpose. The one-line purposes are the component list.
-- `component-map.json` — the structured data repository keys resolve
-  against: namespace, name, fork lineage.
+- `component-map.json` — the structured per-component data: each
+  component's repository, its namespace, and its fork lineage. The
+  resolver does not read it mechanically; use it as reference for where
+  a component's code lives.
 - `overlays/` — dated corrections to the generated per-release docs.
   An overlay amends what the release directory says; when the two
   disagree, the overlay is the newer truth.
+
+**Which repository we mean (reading rule):** a component may have a
+fork lineage — upstream origin, community fork, product fork. The
+repository we mean is the **community fork** (`opendatahub-io`), and
+that is what the resolver returns; the product fork is where code
+lands by sync, not the repository an epic targets. This rule is the
+group's own convention — it is not checked by any code, it is applied
+by reading. The declared universe (`config/rhai/repositories.yaml`)
+lists the community-level repositories and is the boundary a resolved
+repository must be in.
 
 **What "in platform" means here:** a component is in the platform if an
 architecture context file exists for it in the selected release — the

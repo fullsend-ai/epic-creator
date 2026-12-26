@@ -11,14 +11,13 @@ Usage:
 `ref` to a commit SHA, selects the source's release directory when it
 declares one, snapshots the declared paths at that commit into
 `<dir>/<source id>/`, records a content hash, and writes `<dir>/manifest.json`.
-The repository data file must exist in its snapshot. Mapping keys missing
-from the repository data are recorded in the manifest as warnings and
+The repository data file must exist in its snapshot. Mapping repositories missing
+from the declared universe are recorded in the manifest as warnings and
 printed; they never stop the run.
 
 Release selection: a source may declare `release` (the directory holding
 one subdirectory per release, the release name prefix, and an optional
-`version`). Its paths, and `repository_data.path` when it is the data
-source, name the selected release with a whole `{release}` segment. At the
+`version`). Its paths name the selected release with a whole `{release}` segment. At the
 resolved commit the release is the explicit `version` (which must be a
 directory there), else the newest `<prefix>X.Y[.Z][-suffix]` directory:
 version components compare numerically (`<prefix>3.10` after
@@ -217,7 +216,7 @@ def validate_config(config, schema_path):
         raise SourceConfigError(
             f"resolver configuration must be a mapping, got "
             f"{type(config).__name__}")
-    missing = [key for key in ("version", "group", "sources", "repository_data")
+    missing = [key for key in ("version", "group", "sources")
                if key not in config]
     if missing:
         raise SourceConfigError(
@@ -225,19 +224,12 @@ def validate_config(config, schema_path):
     if not isinstance(config["sources"], list) or not all(
             isinstance(s, dict) for s in config["sources"]):
         raise SourceConfigError("sources must be a list of source declarations")
-    if not isinstance(config["repository_data"], dict):
-        raise SourceConfigError("repository_data must be a mapping")
     for source in config["sources"]:
         missing_keys = [k for k in ("id", "url", "ref", "paths", "role")
                         if k not in source]
         if missing_keys:
             raise SourceConfigError(
                 f"a source declaration is missing: {', '.join(missing_keys)}")
-    missing_keys = [k for k in ("source", "path", "host")
-                    if k not in config["repository_data"]]
-    if missing_keys:
-        raise SourceConfigError(
-            f"repository_data is missing: {', '.join(missing_keys)}")
     for source in config["sources"]:
         if "release" in source:
             _check_release_spec(source["id"], source["release"])
@@ -257,11 +249,6 @@ def validate_config(config, schema_path):
             raise SourceConfigError(
                 f"expected {expected} source(s) with role '{role}', found {count}")
 
-    data_source = config["repository_data"]["source"]
-    if data_source not in ids:
-        raise SourceConfigError(
-            f"repository_data.source '{data_source}' is not a declared source")
-
     # `{release}` names the release a source selects at load: only a source
     # declaring `release` may use it, and such a source must use it.
     for source in config["sources"]:
@@ -275,25 +262,6 @@ def validate_config(config, schema_path):
             raise SourceConfigError(
                 f"source '{source['id']}' uses '{RELEASE_TOKEN}' in its paths "
                 f"but declares no release")
-    if _check_template(config["repository_data"]["path"], "repository_data.path") \
-            and "release" not in next(s for s in config["sources"]
-                                      if s["id"] == data_source):
-        raise SourceConfigError(
-            f"repository_data.path uses '{RELEASE_TOKEN}' but source "
-            f"'{data_source}' declares no release")
-    # repository_data.path must live inside its source's declared paths —
-    # the snapshot only contains the declared paths, so anything else
-    # passes validation but fails later in load_component_map.
-    data_path = canonical_path(config["repository_data"]["path"])
-    source_decl = next(s for s in config["sources"] if s["id"] == data_source)
-    if not any(
-            data_path == canonical_path(p).rstrip("/") or
-            data_path.startswith(canonical_path(p).rstrip("/") + "/")
-            for p in source_decl["paths"]):
-        raise SourceConfigError(
-            f"repository_data.path "
-            f"'{config['repository_data']['path']}' is not inside any "
-            f"declared path of source '{data_source}'")
 
     for source in config["sources"]:
         check_url(source["url"])
@@ -303,7 +271,6 @@ def validate_config(config, schema_path):
                 f"{SELF_REF}, got ref '{source['ref']}'")
         for path in source["paths"]:
             canonical_path(path)
-    canonical_path(config["repository_data"]["path"])
 
 
 def _check_release_spec(source_id, spec):
@@ -697,18 +664,6 @@ def _load_into(config, raw, out_dir, repo_root, fetcher, config_path=""):
             entry["release"] = release
         sources.append(entry)
 
-    data = config["repository_data"]
-    data_path = data["path"]
-    if data["source"] in selected:
-        data_path = expand_release(data_path, selected[data["source"]])
-    data_path = canonical_path(data_path)
-    # The repository data must be in the snapshot: a release (or a pinned
-    # path) without it would only fail later, at the first lookup.
-    data_entry = next(s for s in sources if s["id"] == data["source"])
-    if not (out_dir / data_entry["snapshot"] / data_path).is_file():
-        raise SourceConfigError(
-            f"repository_data.path '{data_path}' not found in source "
-            f"'{data['source']}' at {data_entry['sha']}")
     manifest = {
         "version": 1,
         "group": config["group"],
@@ -718,56 +673,45 @@ def _load_into(config, raw, out_dir, repo_root, fetcher, config_path=""):
         # group, instead of handing one group's manual to another
         # group's snapshots (review finding).
         "config_path": str(config_path),
-        "repository_data": {**data, "path": data_path},
         "sources": sources,
     }
-    # Parse the repository data too, not just stat it: a file that cannot be
-    # read, or that holds no components, would only fail later, at Phase 1.
-    # Imported here: lookup imports this module at its top.
-    import lookup
-    try:
-        lookup.load_component_map(manifest, out_dir)
-    # lookup.SourceError too: run as a script, this module is __main__ and
-    # lookup imports its own copy of `sources`.
-    except (lookup.ResolutionError, lookup.SourceError, SourceError) as e:
-        raise SourceConfigError(
-            f"repository_data '{data_path}' in source '{data['source']}' "
-            f"is unusable: {e}") from e
     dropped, warnings = _check_hint_keys(manifest, out_dir)
     if dropped is not None:
-        manifest["dropped_hint_keys"] = dropped
+        manifest["dropped_hint_repos"] = dropped
     manifest["warnings"] = warnings
     (out_dir / MANIFEST_NAME).write_text(json.dumps(manifest, indent=2) + "\n")
     return manifest
 
 
 def _check_hint_keys(manifest, out_dir):
-    """Mapping keys missing from the repository data: (dropped keys, warnings).
+    """Mapping repositories missing from the declared universe:
+    (dropped repositories, warnings).
 
-    Hints are hints: Phase 1 drops a key the selected repository data does
-    not know (lookup.load_mapping), and this reports those keys once, at
-    load, so a stale mapping reduces recall visibly instead of stopping the
-    run. Returns (None, []) without a mapping source. A mapping file that
-    cannot be parsed is not judged here: it is reported as a warning, and
-    the Phase 1 lookup still fails on it. (The repository data was parsed
-    by `load` before this runs.)
+    Hints are hints: Phase 1 drops a repository the declared universe
+    does not know (lookup.load_mapping), and this reports those
+    repositories once, at load, so a stale mapping reduces recall
+    visibly instead of stopping the run. Returns (None, []) without a
+    mapping source; ([], []) when the group declares no universe —
+    nothing is dropped then. A mapping file that cannot be parsed is
+    not judged here: it is reported as a warning, and the Phase 1
+    lookup still fails on it.
     """
     if not any(s["role"] == "mapping" for s in manifest["sources"]):
         return None, []
     # Imported here: lookup imports this module at its top.
     import lookup
     try:
-        dropped = lookup.stale_mapping_keys(manifest, out_dir)
+        dropped = lookup.stale_mapping_repos(manifest, out_dir)
     # lookup.SourceError too: run as a script, this module is __main__ and
     # lookup imports its own copy of `sources`.
     except (lookup.ResolutionError, lookup.SourceError, SourceError) as e:
-        return None, [(f"mapping keys not checked against the repository "
-                       f"data: {e}")]
+        return None, [(f"mapping repositories not checked against the "
+                       f"universe: {e}")]
     if not dropped:
         return [], []
-    return dropped, [(f"mapping keys missing from the repository data "
-                      f"{manifest['repository_data']['path']} are dropped from "
-                      f"Phase 1 hints: {', '.join(dropped)}")]
+    return dropped, [(f"mapping repositories missing from the declared "
+                      f"universe are dropped from Phase 1 hints: "
+                      f"{', '.join(dropped)}")]
 
 
 def report_lines(manifest):
