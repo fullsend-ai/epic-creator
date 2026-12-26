@@ -2736,20 +2736,15 @@ sources:
     paths:
       - skills/red-hat-konflux-teams/references/component-repositories.yaml
     role: mapping
+  # The group's declared universe: every repository the resolver may
+  # return, checked by the repo-real check (ADR 0184). Entries are full
+  # coordinates (github.com/konflux-ci/<name>).
   - id: inventory
     url: https://github.com/konflux-ci/agent-plugins
     ref: main
     paths:
       - skills/red-hat-konflux-teams/references/repositories.yaml
     role: inventory
-# Repository keys are bare repository names; namespace and name come from
-# each entry's single-element lineage. No release directories: no `release`
-# block, no {release} token.
-repository_data:
-  source: ownership
-  path: skills/red-hat-konflux-teams/references/component-map.json
-  host: github.com
-  preferred_org: konflux-ci
 ---
 
 # The konflux configuration group — all-repositories flavor
@@ -2803,22 +2798,23 @@ one-line clarification, plus the generated references (component map,
 repository inventory, component-to-repository hints). Use it for teams
 and one-liners; use the repositories for everything deeper.
 
-## Repository keys
+## Repository coordinates
 
-Repository keys are bare repository names. The component map records
-each as a single-element lineage in the `konflux-ci` organization;
-`tekton-kueue` and `coverport` have since moved, and their map entries
-resolve by redirect.
+A repository is identified by its complete coordinates —
+`github.com/konflux-ci/<name>`: no keys, no lineage, no selection
+rule. The resolver returns coordinates exactly as the declared
+universe (`skills/red-hat-konflux-teams/references/repositories.yaml`)
+lists them.
 
 ## The mapping source
 
 `component-repositories.yaml` maps a Jira component to candidate
-repository keys. Hints only: the resolver's second phase confirms or
-overrides every entry against the repository sources.
+repository coordinates. Hints only: the resolver's second phase
+confirms or overrides every entry against the repository sources.
 
 ## The tracker
 
 KONFLUX has no URL-type field, so this group declares none: no `jira`
-section. Until a publication decision is made, a repository-mode run of
-this group stops at submission with an explicit error rather than
-writing a wrong-shaped field.
+section. A run of this group publishes no repository URL and fails
+nowhere (ADR 0184) — a publication decision is a declaration away
+whenever the konflux team makes one.
