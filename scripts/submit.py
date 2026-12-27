@@ -1093,7 +1093,7 @@ def _recheck_live_source(server, user, token, strat_id, workload,
     # Fields the fetch read, plus components when repository mode may
     # have recorded them: the fingerprint digests exactly these.
     from fetch_strategy import (_jira_fields, content_fingerprint,
-                                 resolve_source_body)
+                                 missing_approval_labels, resolve_source_body)
     from repository_resolution import repository_mode
     try:
         live = get_issue(server, user, token, strat_id,
@@ -1105,10 +1105,7 @@ def _recheck_live_source(server, user, token, strat_id, workload,
         # retry instead of reading "0 submitted, 0 errors" as success.
         raise JiraReadError(
             f"cannot read {strat_id}: {safe_error_message(e)}")
-    live_labels = set((live.get("fields") or {}).get("labels") or [])
-    missing = [label for label in
-               (workload.get("source") or {}).get("ready_labels") or []
-               if label not in live_labels]
+    missing = missing_approval_labels(live.get("fields") or {}, workload)
     if missing:
         return (f"{strat_id} no longer carries approval labels: "
                 f"{', '.join(missing)}")

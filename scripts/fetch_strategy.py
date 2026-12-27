@@ -114,6 +114,18 @@ def _find_strategy_attachment(attachments, key, workload=None):
     return best["filename"], best["content"], best.get("size", 0)
 
 
+def _approval_labels(workload):
+    source = (workload or {}).get("source") or {}
+    return {label.lower(): label for label in source.get("ready_labels") or []}
+
+
+def missing_approval_labels(fields, workload):
+    """Match Jira's case-insensitive label search without rewriting the source."""
+    present = {label.lower() for label in fields.get("labels") or []}
+    return [label for key, label in _approval_labels(workload).items()
+            if key not in present]
+
+
 def _check_intake(issue_data, workload):
     """ADR 0166 door checks: stop the fetch before any artifact or ID is
     published when the issue does not agree with the bound workload.
@@ -141,8 +153,7 @@ def _check_intake(issue_data, workload):
         raise SystemExit(
             f"{key}: issue type {itype!r} does not match workload {wid} "
             f"issue type {src.get('issue_type')}")
-    missing = [label for label in (src.get("ready_labels") or [])
-               if label not in set(fields.get("labels") or [])]
+    missing = missing_approval_labels(fields, workload)
     if missing:
         raise SystemExit(
             f"{key}: missing approval labels for workload {wid}: "
@@ -204,6 +215,8 @@ def content_fingerprint(fields, body, components, workload):
     our own label writes do not. Never a timestamp.
     """
     station_labels = _station_written_labels(workload)
+    # A case-only correction to an approval does not change the approved work.
+    approvals = _approval_labels(workload)
     payload = {
         "title": fields.get("summary", ""),
         "status": (fields.get("status") or {}).get("name", ""),
@@ -211,7 +224,8 @@ def content_fingerprint(fields, body, components, workload):
         "components": sorted(c.get("name") for c in
                              (fields.get("components") or [])
                              if isinstance(c, dict)),
-        "labels": sorted(x for x in (fields.get("labels") or [])
+        "labels": sorted(approvals.get(x.lower(), x)
+                         for x in (fields.get("labels") or [])
                          if x not in station_labels),
         "links": _render_links(fields),
         "body": body,

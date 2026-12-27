@@ -1364,11 +1364,14 @@ class TestLiveSourceRecheck:
             assert _recheck_live_source(
                 "s", "u", "t", "RHAISTRAT-9999", self.WL) is None
 
-    def test_unchanged_source_proceeds(self, tmp_dir):
+    @pytest.mark.parametrize("approval", [
+        "strat-creator-human-sign-off", "Strat-creator-human-sign-off",
+    ])
+    def test_unchanged_source_proceeds(self, tmp_dir, approval):
         from fetch_strategy import content_fingerprint
-        live = self._issue()
+        live = self._issue(labels=[approval])
         self._strat(tmp_dir, content_fingerprint(
-            live["fields"], "The description text", None, self.WL))
+            self._issue()["fields"], "The description text", None, self.WL))
         from submit import _recheck_live_source
         with patch("submit.get_issue", return_value=live), \
              patch("repository_resolution.repository_mode",
