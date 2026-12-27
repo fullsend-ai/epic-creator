@@ -17,7 +17,6 @@ import os
 import re
 import sys
 import tempfile
-import urllib.error
 
 import yaml
 
@@ -266,12 +265,11 @@ def resolve_source_body(issue_data, workload, server=None, user=None,
                 f"{wid})")
         try:
             attach_fn, attach_body = _download(attach_info)
-        except (urllib.error.HTTPError, urllib.error.URLError,
-                ValueError, UnicodeDecodeError) as e:
+        except (OSError, http.client.HTTPException, ValueError) as e:
             raise SourceContentError(
                 f"{key}: failed to download strategy attachment "
                 f"{attach_info[0]} (content mode is attachment for "
-                f"workload {wid}): {e}")
+                f"workload {wid}): {safe_error_message(e)}") from None
         if not attach_body.strip():
             # An empty or whitespace-only attachment is missing content
             # (jctanner E8): planning on an empty document is worse than
@@ -295,10 +293,9 @@ def resolve_source_body(issue_data, workload, server=None, user=None,
                     # rather than planning on an empty document.
                     print(f"  {key}: WARNING: attachment {attach_fn} is "
                           f"empty, using description", file=sys.stderr)
-            except (urllib.error.HTTPError, urllib.error.URLError,
-                    ValueError, UnicodeDecodeError) as e:
+            except (OSError, http.client.HTTPException, ValueError) as e:
                 print(f"  {key}: WARNING: failed to download attachment "
-                      f"{attach_info[0]}: {e}", file=sys.stderr)
+                      f"{attach_info[0]}: {safe_error_message(e)}", file=sys.stderr)
         elif attach_info:
             print(f"  {key}: WARNING: no credentials, using description",
                   file=sys.stderr)
@@ -328,12 +325,11 @@ def resolve_source_body(issue_data, workload, server=None, user=None,
                                           a.get("size", 0)))
                     parts.append(f"--- attachment: {fn} ---\n\n{body}")
                     attachment_names.append(fn)
-                except (urllib.error.HTTPError, urllib.error.URLError,
-                        ValueError, UnicodeDecodeError) as e:
+                except (OSError, http.client.HTTPException, ValueError) as e:
                     raise SystemExit(
                         f"{key}: failed to download attachment {fn} "
                         f"(content mode is combined for workload {wid}): "
-                        f"{e}")
+                        f"{safe_error_message(e)}") from None
         description = "\n\n".join(parts) if parts else description
         if attachment_names:
             attachment_source = ", ".join(attachment_names)
