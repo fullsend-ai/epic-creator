@@ -9,10 +9,12 @@ Environment variables:
 """
 
 import base64
+import email.utils
 import errno
 import http.client
 import json
 import os
+import random
 import re
 import sys
 import time
@@ -77,45 +79,95 @@ def api_call(server, path, user, token, body=None, method=None):
     return make_request(url, user, token, body, method)
 
 
-def api_call_with_retry(server, path, user, token, body=None, method=None,
-                        max_retries=3, retry_ambiguous=True):
-    """Wrap api_call with retry on transient errors.
+_MAX_ATTEMPTS = 6
+_MAX_RETRY_AFTER = 120
+_TRANSIENT_HTTP = {429, 500, 502, 503, 504}
 
-    Ambiguous failures are 502/503/504 and network errors. They are not
-    retried for non-idempotent requests because the server may already have
-    performed the operation.
-    """
-    last_error = None
-    for attempt in range(max_retries):
+
+def _retry_delay(attempt, headers):
+    """Use Jira's delay when supplied, otherwise 2, 4, 8, 16, 32s plus jitter."""
+    value = headers.get("retry-after", "").strip()
+    if value:
         try:
-            return api_call(server, path, user, token, body, method)
-        except urllib.error.HTTPError as e:
-            if e.code == 429:
-                retry_after = int(e.headers.get("Retry-After", 1))
-                wait = max(retry_after, 1)
-                print(f"  Rate limited, waiting {wait}s...", file=sys.stderr)
-                time.sleep(wait)
-                last_error = e
-                continue
-            if e.code in (502, 503, 504):
-                if not retry_ambiguous:
+            if value.isascii() and value.isdigit():
+                return max(1, int(value))
+            when = email.utils.parsedate_to_datetime(value)
+            if when.tzinfo is not None:
+                return max(1, when.timestamp() - time.time())
+        except (ValueError, TypeError, OverflowError, OSError):
+            pass
+    base = 2 ** min(attempt, 5)
+    return base + random.uniform(0, base * 0.2)
+
+
+def _request_ids(headers):
+    # Only log short identifier values, never arbitrary headers or error text.
+    names = ("atl-traceid", "x-arequestid", "x-request-id")
+    return "".join(
+        f" {name}={headers[name]}" for name in names
+        if re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", headers.get(name, ""))
+    )
+
+
+def _with_retries(operation, request, *, max_attempts=_MAX_ATTEMPTS,
+                  retry_ambiguous=True, reconcile=None):
+    """Retry transient errors. Only a 429 unambiguously rejects a write."""
+    if max_attempts < 1:
+        raise ValueError("At least one Jira request attempt is required")
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return request()
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+            headers = {}
+            ambiguous = True
+            if isinstance(error, urllib.error.HTTPError):
+                if error.code not in _TRANSIENT_HTTP:
                     raise
-                wait = 4 ** attempt  # 1, 4, 16
-                print(f"  HTTP {e.code}, retrying in {wait}s...",
-                      file=sys.stderr)
-                time.sleep(wait)
-                last_error = e
-                continue
-            raise
-        except urllib.error.URLError as e:
-            if not retry_ambiguous:
+                ambiguous = error.code != 429
+                headers = {k.lower(): v for k, v in (error.headers or {}).items()}
+            context = (f"  Jira {operation} attempt {attempt}/{max_attempts}"
+                       f"{_request_ids(headers)}: {safe_error_message(error)}")
+            if ambiguous and not retry_ambiguous:
+                print(f"{context}, outcome unknown, not retrying", file=sys.stderr)
                 raise
-            wait = 4 ** attempt
-            print(f"  {safe_error_message(e)}, retrying in {wait}s...",
-                  file=sys.stderr)
-            time.sleep(wait)
-            last_error = e
-    raise last_error
+            if attempt == max_attempts:
+                print(f"{context}, attempts exhausted", file=sys.stderr)
+                raise
+            wait = _retry_delay(attempt, headers)
+            # Never retry earlier than requested or block a CI job indefinitely.
+            if wait > _MAX_RETRY_AFTER:
+                print(f"{context}, Retry-After exceeds {_MAX_RETRY_AFTER}s limit",
+                      file=sys.stderr)
+                raise
+            verify = ambiguous and reconcile is not None
+            action = "verifying upload" if verify else "retrying"
+            print(f"{context}, {action} in {wait:g}s", file=sys.stderr)
+            if isinstance(error, urllib.error.HTTPError):
+                error.close()
+        time.sleep(wait)
+        # A failed verification must never trigger another write.
+        if verify:
+            result = reconcile()
+            if result is not None:
+                print(f"  Jira {operation} already saved", file=sys.stderr)
+                return result
+            print(f"  Jira {operation} absent, retrying", file=sys.stderr)
+
+
+def api_call_with_retry(server, path, user, token, body=None, method=None,
+                        max_retries=_MAX_ATTEMPTS, retry_ambiguous=None):
+    """max_retries counts total attempts, including the first request."""
+    verb = method or ("POST" if body is not None else "GET")
+    if retry_ambiguous is None:
+        retry_ambiguous = verb in ("GET", "PUT", "DELETE")
+    # Keep dynamic path segments and query strings (including JQL) out of logs.
+    route = path.partition("?")[0].split("/")
+    resources = {"myself", "issue", "issueLink", "attachment", "comment",
+                 "search", "jql", "project", "components", "transitions", "createmeta"}
+    operation = verb + " /" + "/".join(part for part in route if part in resources)
+    return _with_retries(
+        operation, lambda: api_call(server, path, user, token, body, method),
+        max_attempts=max_retries, retry_ambiguous=retry_ambiguous)
 
 
 def _validate_server_url(server):
@@ -277,39 +329,55 @@ def download_attachment(url, user, token, server=None, max_bytes=1_048_576):
                 f"Jira server {expected!r}")
     credentials = base64.b64encode(f"{user}:{token}".encode()).decode()
     req = urllib.request.Request(url, headers={
-        "Authorization": f"Basic {credentials}",
         "Accept": "*/*",
         "X-Atlassian-Token": "no-check",
     })
-    last_error = None
-    for attempt in range(3):
-        try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                length = resp.headers.get("Content-Length")
-                if length and int(length) > max_bytes:
-                    raise ValueError(
-                        f"Attachment too large: {int(length)} bytes "
-                        f"(limit {max_bytes})")
-                data = resp.read(max_bytes + 1)
-                if len(data) > max_bytes:
-                    raise ValueError(
-                        f"Attachment too large: >{max_bytes} bytes")
-                return data
-        except urllib.error.HTTPError as e:
-            if e.code < 500 and e.code != 429:
-                raise  # 4xx errors are not transient
-            wait = 4 ** attempt
-            print(f"  Attachment download error: {e}, retrying in {wait}s...",
-                  file=sys.stderr)
-            time.sleep(wait)
-            last_error = e
-        except urllib.error.URLError as e:
-            wait = 4 ** attempt
-            print(f"  Attachment download error: {e}, retrying in {wait}s...",
-                  file=sys.stderr)
-            time.sleep(wait)
-            last_error = e
-    raise last_error
+    # Jira can redirect the download to a signed URL on another host.
+    req.add_unredirected_header("Authorization", f"Basic {credentials}")
+
+    def download():
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            length = resp.headers.get("Content-Length")
+            if length and int(length) > max_bytes:
+                raise ValueError(
+                    f"Attachment too large: {int(length)} bytes "
+                    f"(limit {max_bytes})")
+            data = resp.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                raise ValueError(
+                    f"Attachment too large: >{max_bytes} bytes")
+            return data
+
+    return _with_retries("GET attachment", download)
+
+
+def _check_upload(server, user, token, issue_key, filename, content):
+    """After an ambiguous upload, repeat it only if Jira lists no such file."""
+    issue = get_issue(server, user, token, issue_key, fields=["attachment"])
+    try:
+        attachments = issue["fields"]["attachment"]
+        if not isinstance(attachments, list):
+            raise JiraReadError("Cannot verify Jira attachments after upload.")
+        matches = []
+        for item in attachments:
+            name = item["filename"]
+            if not isinstance(name, str) or not name.strip():
+                raise JiraReadError("Cannot verify Jira attachment filename.")
+            if name == filename:
+                matches.append(item)
+        if not matches:
+            return None
+        if len(matches) == 1:
+            url = matches[0]["content"]
+            if not isinstance(url, str):
+                raise JiraReadError("Cannot verify Jira attachment URL.")
+            saved = download_attachment(url, user, token,
+                                        server=server, max_bytes=len(content))
+            if saved == content:
+                return matches
+    except (KeyError, TypeError, ValueError):
+        raise JiraReadError("Cannot verify Jira attachments after upload.") from None
+    raise JiraReadError("Conflicting Jira attachment after upload, refusing to retry.")
 
 
 def add_attachment(server, user, token, issue_key, filename, content):
@@ -338,35 +406,19 @@ def add_attachment(server, user, token, issue_key, filename, content):
         "Content-Type": f"multipart/form-data; boundary={boundary}",
         "X-Atlassian-Token": "no-check",
     })
-    last_error = None
-    for attempt in range(3):
-        try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                return json.loads(resp.read())
-        except urllib.error.HTTPError as e:
-            if e.code == 429:
-                retry_after = int(e.headers.get("Retry-After", 1))
-                wait = max(retry_after, 1)
-                print(f"  Rate limited, waiting {wait}s...",
-                      file=sys.stderr)
-                time.sleep(wait)
-                last_error = e
-                continue
-            if e.code < 500:
-                raise Exception(
-                    f"Attachment upload failed (HTTP {e.code})") from e
-            wait = 4 ** attempt
-            print(f"  Attachment upload HTTP {e.code}, "
-                  f"retrying in {wait}s...", file=sys.stderr)
-            time.sleep(wait)
-            last_error = e
-        except urllib.error.URLError as e:
-            wait = 4 ** attempt
-            print(f"  Attachment upload error: {e}, retrying in {wait}s...",
-                  file=sys.stderr)
-            time.sleep(wait)
-            last_error = e
-    raise last_error
+
+    def upload():
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return json.loads(resp.read())
+
+    try:
+        return _with_retries(
+            "POST attachment", upload,
+            reconcile=lambda: _check_upload(server, user, token, issue_key,
+                                            filename, content))
+    except (OSError, http.client.HTTPException, ValueError) as error:
+        raise JiraReadError(
+            f"Attachment upload failed ({safe_error_message(error)})") from None
 
 
 def get_comments(server, user, token, issue_key):
@@ -420,7 +472,7 @@ def delete_attachment(server, user, token, attachment_id):
 
 def create_issue(server, user, token, project, issue_type, summary,
                  description_adf, priority, labels=None, components=None,
-                 parent_key=None, assignee_id=None, retry_ambiguous=True,
+                 parent_key=None, assignee_id=None, retry_ambiguous=False,
                  extra_fields=None):
     """POST /rest/api/3/issue — returns the created issue key.
 
@@ -492,7 +544,9 @@ def create_issue_link(server, user, token, type_name, inward_key, outward_key):
         "inwardIssue": {"key": inward_key},
         "outwardIssue": {"key": outward_key},
     }
-    api_call_with_retry(server, "/issueLink", user, token, body=body)
+    # Jira accepts duplicate links. This request carries no comment to duplicate.
+    api_call_with_retry(server, "/issueLink", user, token, body=body,
+                        retry_ambiguous=True)
 
 
 def get_transitions(server, user, token, issue_key):

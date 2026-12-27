@@ -16,7 +16,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(__file__))
-from jira_utils import require_env, api_call_with_retry
+from jira_utils import require_env, api_call_with_retry, safe_error_message
 
 PROJECT = "RHAI"
 OUTPUT_PATH = os.path.join(".context", "rhai-components.txt")
@@ -55,7 +55,7 @@ def main():
     try:
         names = fetch_components(server, user, token)
     except Exception as e:
-        print(f"Error fetching components: {e}", file=sys.stderr)
+        print(f"Error fetching components: {safe_error_message(e)}", file=sys.stderr)
         sys.exit(1)
 
     if not names:

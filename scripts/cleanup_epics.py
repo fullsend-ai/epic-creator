@@ -24,6 +24,7 @@ Environment variables:
 """
 
 import argparse
+import http.client
 import re
 import sys
 import os
@@ -38,6 +39,7 @@ from jira_utils import (
     get_transitions,
     do_transition,
     remove_labels,
+    safe_error_message,
 )
 
 # Legacy fallbacks (pre-ADR single-workload values)
@@ -164,7 +166,7 @@ def cleanup_strategy(server, user, token, strat_id, target,
             print(f"  Unlinked {key} from {strat_id}")
             cleaned += 1
         except Exception as e:
-            print(f"  ERROR on {key}: {e}", file=sys.stderr)
+            print(f"  ERROR on {key}: {safe_error_message(e)}", file=sys.stderr)
             errors += 1
 
     if not dry_run and cleaned > 0 and errors == 0:
@@ -174,8 +176,8 @@ def cleanup_strategy(server, user, token, strat_id, target,
             print(f"  Removed {target['processed_label']} label "
                   f"from {strat_id}")
         except Exception as e:
-            print(f"  ERROR removing label from {strat_id}: {e}",
-                  file=sys.stderr)
+            print(f"  ERROR removing label from {strat_id}: "
+                  f"{safe_error_message(e)}", file=sys.stderr)
             errors += 1
     elif dry_run:
         print(f"  [DRY RUN] Would remove {target['processed_label']} "
@@ -238,8 +240,12 @@ def main():
         print(f"Cleanup: {strat_id}")
         print(f"{'='*60}")
 
-        cleaned, errors = cleanup_strategy(
-            server, user, token, strat_id, target, args.dry_run)
+        try:
+            cleaned, errors = cleanup_strategy(
+                server, user, token, strat_id, target, args.dry_run)
+        except (OSError, http.client.HTTPException, ValueError) as e:
+            print(f"  ERROR looking up epics: {safe_error_message(e)}", file=sys.stderr)
+            sys.exit(1)
         total_cleaned += cleaned
         total_errors += errors
 

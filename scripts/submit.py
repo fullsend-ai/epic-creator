@@ -365,8 +365,8 @@ def _get_strat_assignee(server, user, token, strat_id):
         print("  Strategy assignee: (unassigned)")
         return None
     except Exception as e:
-        print(f"  WARNING: Could not fetch assignee for {strat_id}: {e}",
-              file=sys.stderr)
+        print(f"  WARNING: Could not fetch assignee for {strat_id}: "
+              f"{safe_error_message(e)}", file=sys.stderr)
         return None
 
 
@@ -647,7 +647,8 @@ def _create_epics(server, user, token, plan, strat_id, assignee_id=None, artifac
                 extra_fields=extra_fields,
             )
         except Exception as e:
-            print(f"  ERROR creating {epic_id}: {e}", file=sys.stderr)
+            print(f"  ERROR creating {epic_id}: {safe_error_message(e)}",
+                  file=sys.stderr)
             print(f"  Stopping epic creation for this strategy. "
                   f"Re-run to resume.", file=sys.stderr)
             errors += 1
@@ -724,7 +725,7 @@ def _create_dependency_links(server, user, token, plan, id_to_jira_key):
                 print(f"  Linked: {blocker_key} blocks {blocked_key}")
             except Exception as e:
                 print(f"  ERROR linking {blocker_key} -> {blocked_key}: "
-                      f"{e}", file=sys.stderr)
+                      f"{safe_error_message(e)}", file=sys.stderr)
                 errors += 1
     return errors
 
@@ -747,7 +748,8 @@ def _label_strategy(server, user, token, strat_id, artifacts_dir="artifacts"):
         # re-anchoring.
         return True
     except Exception as e:
-        print(f"  ERROR labeling {strat_id}: {e}", file=sys.stderr)
+        print(f"  ERROR labeling {strat_id}: {safe_error_message(e)}",
+              file=sys.stderr)
         return False
 
 
@@ -832,7 +834,7 @@ def _attach_branch_plans(server, user, token, artifacts_dir, strat_id,
                   f"({len(epics)} conditional epics)")
         except Exception as e:
             print(f"  ERROR attaching branch {branch} plan to "
-                  f"{jira_key}: {e}", file=sys.stderr)
+                  f"{jira_key}: {safe_error_message(e)}", file=sys.stderr)
             errors += 1
     return errors
 
@@ -881,8 +883,8 @@ def _attach_frontmatter(server, user, token, plan, id_to_jira_key):
                 yaml_content, existing)
             print(f"  {action.title()} {filename} on {jira_key}")
         except Exception as e:
-            print(f"  ERROR attaching frontmatter to {jira_key}: {e}",
-                  file=sys.stderr)
+            print(f"  ERROR attaching frontmatter to {jira_key}: "
+                  f"{safe_error_message(e)}", file=sys.stderr)
             errors += 1
     return errors
 
@@ -1064,8 +1066,8 @@ def _publish_repository_info(server, user, token, plan, id_to_jira_key):
                             markdown_to_adf(repo["comment_md"]))
                 print(f"  Added unresolved-repository warning on {jira_key}")
         except Exception as e:
-            print(f"  ERROR publishing repository info on {jira_key}: {e}",
-                  file=sys.stderr)
+            print(f"  ERROR publishing repository info on {jira_key}: "
+                  f"{safe_error_message(e)}", file=sys.stderr)
             errors += 1
     return errors
 
@@ -1266,7 +1268,7 @@ def _submit_strategy(server, user, token, strat_id, plan, dry_run,
 
     failure = None
     recovery = (
-        "Check Jira credentials and access, then retry the same submission with "
+        "Check Jira availability and access, then retry the same submission with "
         "its checks enabled. Preserve the original artifacts and recorded "
         "jira_key values for partial resumes.")
     try:
