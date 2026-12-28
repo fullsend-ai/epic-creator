@@ -231,6 +231,27 @@ class TestDownloadAttachmentValidation:
             "?download=true&other=ok&redirect=false")
         assert allowed_origins == {("jira.example.com", 443)}
 
+    def test_download_appends_redirect_false_when_missing(self):
+        from jira_utils import download_attachment
+
+        mock_resp = MagicMock()
+        mock_resp.headers = {}
+        mock_resp.read.return_value = b"attachment bytes"
+        mock_resp.__enter__ = MagicMock(return_value=mock_resp)
+        mock_resp.__exit__ = MagicMock(return_value=False)
+
+        with patch("jira_utils._open_attachment_request",
+                   return_value=mock_resp) as open_request:
+            download_attachment(
+                "https://jira.example.com/rest/api/3/attachment/content/1"
+                "?download=true&other=ok",
+                "u", "t")
+
+        req = open_request.call_args.args[0]
+        assert req.full_url == (
+            "https://jira.example.com/rest/api/3/attachment/content/1"
+            "?download=true&other=ok&redirect=false")
+
     def test_same_host_jira_redirect_keeps_authorization(self):
         from jira_utils import _JiraAttachmentRedirectHandler
         from urllib.request import Request

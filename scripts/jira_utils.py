@@ -299,6 +299,18 @@ def _open_attachment_request(req, allowed_origins):
     return opener.open(req, timeout=60)
 
 
+def _attachment_url_without_redirect(url):
+    """Request attachment bytes from Jira instead of following its media redirect."""
+    parsed = urlparse(url)
+    query = [
+        (key, value)
+        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+        if key != "redirect"
+    ]
+    query.append(("redirect", "false"))
+    return parsed._replace(query=urlencode(query)).geturl()
+
+
 def download_attachment(url, user, token, server=None, max_bytes=1_048_576):
     """Download attachment content by direct URL. Returns bytes.
 
