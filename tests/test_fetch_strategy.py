@@ -208,28 +208,28 @@ class TestDownloadAttachmentValidation:
             download_attachment("https://evil.com/att/1", "u", "t",
                                server="https://jira.example.com")
 
-    def test_cross_host_media_redirect_drops_credentials(self):
-        from jira_utils import _JiraAttachmentRedirectHandler
-        from urllib.request import Request
+    def test_download_requests_attachment_without_redirect(self):
+        from jira_utils import download_attachment
 
-        handler = _JiraAttachmentRedirectHandler({
-            ("jira.example.com", 443), ("api.media.atlassian.com", 443),
-        })
-        request = Request("https://jira.example.com/att/1", headers={
-            "Authorization": "Basic jira-secret",
-            "Cookie": "jira-session",
-            "Proxy-Authorization": "Basic proxy-secret",
-            "Accept": "*/*",
-        })
+        mock_resp = MagicMock()
+        mock_resp.headers = {}
+        mock_resp.read.return_value = b"attachment bytes"
+        mock_resp.__enter__ = MagicMock(return_value=mock_resp)
+        mock_resp.__exit__ = MagicMock(return_value=False)
 
-        redirected = handler.redirect_request(
-            request, None, 302, "Found", {},
-            "https://api.media.atlassian.com/document")
+        with patch("jira_utils._open_attachment_request",
+                   return_value=mock_resp) as open_request:
+            result = download_attachment(
+                "https://jira.example.com/rest/api/3/attachment/content/1"
+                "?download=true&redirect=true&other=ok",
+                "u", "t")
 
-        assert redirected.get_header("Authorization") is None
-        assert redirected.get_header("Cookie") is None
-        assert redirected.get_header("Proxy-authorization") is None
-        assert redirected.get_header("Accept") == "*/*"
+        assert result == b"attachment bytes"
+        req, allowed_origins = open_request.call_args.args
+        assert req.full_url == (
+            "https://jira.example.com/rest/api/3/attachment/content/1"
+            "?download=true&other=ok&redirect=false")
+        assert allowed_origins == {("jira.example.com", 443)}
 
     def test_same_host_jira_redirect_keeps_authorization(self):
         from jira_utils import _JiraAttachmentRedirectHandler
@@ -248,6 +248,7 @@ class TestDownloadAttachmentValidation:
 
     @pytest.mark.parametrize("target", [
         "http://api.media.atlassian.com/document",
+        "https://api.media.atlassian.com/document",
         "https://evil.example/document",
     ])
     def test_rejects_unapproved_attachment_redirect(self, target):
@@ -255,7 +256,7 @@ class TestDownloadAttachmentValidation:
         from urllib.request import Request
 
         handler = _JiraAttachmentRedirectHandler({
-            ("jira.example.com", 443), ("api.media.atlassian.com", 443),
+            ("jira.example.com", 443),
         })
         request = Request("https://jira.example.com/att/1")
 
@@ -269,7 +270,7 @@ class TestDownloadAttachmentValidation:
         from urllib.request import Request
 
         handler = _JiraAttachmentRedirectHandler({
-            ("jira.example.com", 443), ("api.media.atlassian.com", 443),
+            ("jira.example.com", 443),
         })
         request = Request("https://jira.example.com/att/1")
         with pytest.raises(urllib.error.URLError) as exc_info:

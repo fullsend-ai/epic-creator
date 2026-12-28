@@ -19,7 +19,7 @@ import time
 import unicodedata
 import urllib.error
 import urllib.request
-from urllib.parse import urlencode, urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse
 
 
 class JiraReadError(RuntimeError):
@@ -265,7 +265,7 @@ class _RejectedAttachmentRedirectError(urllib.error.URLError):
 
 
 class _JiraAttachmentRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Allow Jira/media HTTPS redirects without forwarding credentials cross-host."""
+    """Reject redirects that leave the authenticated Jira HTTPS origin."""
 
     def __init__(self, allowed_origins):
         super().__init__()
@@ -286,24 +286,11 @@ class _JiraAttachmentRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         source_origin = self._origin(req.full_url)
         target_origin = self._origin(newurl)
-        if target_origin not in self.allowed_origins:
+        if (source_origin not in self.allowed_origins
+                or target_origin not in self.allowed_origins):
             raise _RejectedAttachmentRedirectError(
-                "Jira attachment redirected outside the approved HTTPS hosts")
-
-        redirected = super().redirect_request(
-            req, fp, code, msg, headers, newurl)
-        if redirected is None:
-            return None
-        if source_origin != target_origin:
-            sensitive_headers = {
-                "authorization", "cookie", "proxy-authorization",
-            }
-            stored_headers = set(redirected.headers) | set(
-                redirected.unredirected_hdrs)
-            for name in stored_headers:
-                if name.lower() in sensitive_headers:
-                    redirected.remove_header(name)
-        return redirected
+                "Jira attachment redirected outside the approved HTTPS host")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def _open_attachment_request(req, allowed_origins):
@@ -330,7 +317,11 @@ def download_attachment(url, user, token, server=None, max_bytes=1_048_576):
     initial_origin = _JiraAttachmentRedirectHandler._origin(url)
     if initial_origin is None:
         raise ValueError("Attachment URL must be a safe HTTPS URL")
-    allowed_origins = {initial_origin, ("api.media.atlassian.com", 443)}
+    # Keep this request on Jira: redirect=false should return the bytes directly.
+    # Rejecting media-host redirects makes the behavior testable and avoids
+    # requiring sandbox access to Atlassian media storage.
+    allowed_origins = {initial_origin}
+    url = _attachment_url_without_redirect(url)
 
     credentials = base64.b64encode(f"{user}:{token}".encode()).decode()
     req = urllib.request.Request(url, headers={
