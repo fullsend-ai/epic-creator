@@ -954,6 +954,15 @@ class TestWorkloadIntake:
         with pytest.raises(SystemExit, match="id_pattern"):
             _write_strategy(issue)
 
+    def test_mixed_case_approvals_preserve_jira_labels(self, workload_run):
+        from artifact_utils import read_frontmatter
+        labels = ["Strat-creator-human-sign-off", "STRAT-CREATOR-RUBRIC-PASS"]
+        issue = self._make_issue(labels=labels, attachments=[self._attach()])
+        with patch("fetch_strategy.download_attachment", return_value=b"body"):
+            path = _write_strategy(issue, server="s", user="u", token="t")
+        metadata, _ = read_frontmatter(path)
+        assert metadata["labels"] == labels
+
     def test_missing_approval_labels_reject(self, workload_run):
         issue = self._make_issue(labels=["some-other-label"])
         with pytest.raises(SystemExit, match="approval labels"):
