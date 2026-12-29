@@ -19,7 +19,7 @@ import time
 import unicodedata
 import urllib.error
 import urllib.request
-from urllib.parse import urlencode, urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse
 
 
 class JiraReadError(RuntimeError):
@@ -260,6 +260,57 @@ def get_issue(server, user, token, key, fields=None):
     return api_call_with_retry(server, path, user, token)
 
 
+class _RejectedAttachmentRedirectError(urllib.error.URLError):
+    """A redirect rejected by policy cannot succeed on a retry."""
+
+
+class _JiraAttachmentRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Reject redirects that leave the authenticated Jira HTTPS origin."""
+
+    def __init__(self, allowed_origins):
+        super().__init__()
+        self.allowed_origins = allowed_origins
+
+    @staticmethod
+    def _origin(url):
+        parsed = urlparse(url)
+        if parsed.scheme.lower() != "https" or not parsed.hostname:
+            return None
+        if parsed.username or parsed.password or parsed.fragment:
+            return None
+        try:
+            return parsed.hostname.lower(), parsed.port or 443
+        except ValueError:
+            return None
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        source_origin = self._origin(req.full_url)
+        target_origin = self._origin(newurl)
+        if (source_origin not in self.allowed_origins
+                or target_origin not in self.allowed_origins):
+            raise _RejectedAttachmentRedirectError(
+                "Jira attachment redirected outside the approved HTTPS host")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open_attachment_request(req, allowed_origins):
+    opener = urllib.request.build_opener(
+        _JiraAttachmentRedirectHandler(allowed_origins))
+    return opener.open(req, timeout=60)
+
+
+def _attachment_url_without_redirect(url):
+    """Request attachment bytes from Jira instead of following its media redirect."""
+    parsed = urlparse(url)
+    query = [
+        (key, value)
+        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+        if key != "redirect"
+    ]
+    query.append(("redirect", "false"))
+    return parsed._replace(query=urlencode(query)).geturl()
+
+
 def download_attachment(url, user, token, server=None, max_bytes=1_048_576):
     """Download attachment content by direct URL. Returns bytes.
 
@@ -275,6 +326,15 @@ def download_attachment(url, user, token, server=None, max_bytes=1_048_576):
             raise ValueError(
                 f"Attachment URL host {parsed.netloc!r} does not match "
                 f"Jira server {expected!r}")
+    initial_origin = _JiraAttachmentRedirectHandler._origin(url)
+    if initial_origin is None:
+        raise ValueError("Attachment URL must be a safe HTTPS URL")
+    # Keep this request on Jira: redirect=false should return the bytes directly.
+    # Rejecting media-host redirects makes the behavior testable and avoids
+    # requiring sandbox access to Atlassian media storage.
+    allowed_origins = {initial_origin}
+    url = _attachment_url_without_redirect(url)
+
     credentials = base64.b64encode(f"{user}:{token}".encode()).decode()
     req = urllib.request.Request(url, headers={
         "Authorization": f"Basic {credentials}",
@@ -284,7 +344,7 @@ def download_attachment(url, user, token, server=None, max_bytes=1_048_576):
     last_error = None
     for attempt in range(3):
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with _open_attachment_request(req, allowed_origins) as resp:
                 length = resp.headers.get("Content-Length")
                 if length and int(length) > max_bytes:
                     raise ValueError(
@@ -303,6 +363,8 @@ def download_attachment(url, user, token, server=None, max_bytes=1_048_576):
                   file=sys.stderr)
             time.sleep(wait)
             last_error = e
+        except _RejectedAttachmentRedirectError:
+            raise
         except urllib.error.URLError as e:
             wait = 4 ** attempt
             print(f"  Attachment download error: {e}, retrying in {wait}s...",
